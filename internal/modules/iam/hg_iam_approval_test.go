@@ -117,6 +117,37 @@ func TestHGApprovalKeepsOtherAdminDecisionBeforeMFA(t *testing.T) {
 	}
 }
 
+// 即使是活动全局超管，审批单过期或已经裁决仍不得通过自审再次变更授权。
+func TestHGApprovalRejectsClosedSuperAdminSelfDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  string
+		expires time.Time
+	}{
+		{name: "已裁决", status: "approved", expires: time.Now().Add(time.Hour)},
+		{name: "已过期", status: "pending", expires: time.Now().Add(-time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, mock := hgTestService(t)
+			mock.ExpectQuery(regexp.QuoteMeta(SQLQueriesPackage.HGSelectIAMManager)).WithArgs("ADMIN").
+				WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+			hgExpectPermission(mock, "ADMIN", "global", "", "iam:role:grant", true)
+			hgExpectPermission(mock, "ADMIN", "global", "", "iam:approval:approve", true)
+			mock.ExpectBegin()
+			mock.ExpectQuery(regexp.QuoteMeta(SQLQueriesPackage.HGSelectIAMApprovalForUpdate)).WithArgs(uint64(9)).
+				WillReturnRows(sqlmock.NewRows([]string{"applicant_id", "action", "payload", "status", "expires_at"}).
+					AddRow("ADMIN", "grant", []byte(`{}`), tc.status, tc.expires))
+			mock.ExpectRollback()
+			if err := service.DecideApproval(context.Background(), "ADMIN", "req-1", "123456", 9, true); !errors.Is(err, ErrHGConflict) {
+				t.Fatalf("过期或已裁决申请不得自审，实际 %v", err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // /bindings/grant 的目标来自请求体，申请人已有全局权限时仍须要求目标为活动管理员。
 func TestHGRequestGrantRejectsInactiveTargetBeforeMFA(t *testing.T) {
 	service, mock := hgTestService(t)

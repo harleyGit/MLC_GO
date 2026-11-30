@@ -103,11 +103,11 @@ const (
 	  FROM media_assets a JOIN media_upload_sessions u
 	    ON u.asset_id=a.asset_id AND u.owner_id=a.owner_id AND u.purpose=a.purpose AND u.object_key=a.object_key
 	  WHERE a.asset_id=?`
-	// 删除与审核、引用和过期清理同为会话→资源的锁顺序；只锁唯一键，事务不直接访问对象存储。
+	// 删除与审核、引用和过期清理同为会话→资源的锁顺序；只锁唯一键，按声明 MIME 核对附件用途，不在事务中访问存储。
 	HGMediaAdminDeleteSessionSQL = `SELECT upload_id,owner_id,purpose,object_key,status,
 	  (expires_at>DATE_ADD(created_at,INTERVAL 24 HOUR) AND expires_at>NOW(3))
 	  FROM media_upload_sessions WHERE asset_id=? FOR UPDATE`
-	HGMediaAdminDeleteAssetSQL = `SELECT owner_id,purpose,object_key,bucket,status,sealed_key FROM media_assets WHERE asset_id=? FOR UPDATE`
+	HGMediaAdminDeleteAssetSQL = `SELECT owner_id,purpose,mime_type,object_key,bucket,status,sealed_key FROM media_assets WHERE asset_id=? FOR UPDATE`
 	// 逻辑标记立即生效；对象至少保留 15 分钟，覆盖此前最长 10 分钟的 PUT 签名及时间偏差。
 	HGMediaAdminDeleteQueueSQL = `INSERT INTO media_delete_jobs (asset_id,bucket,object_key,execute_after,updated_at)
 	  VALUES (?,?,?,DATE_ADD(NOW(3),INTERVAL 15 MINUTE),NOW(3))`

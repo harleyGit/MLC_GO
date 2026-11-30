@@ -18,7 +18,8 @@
 | `GET /api/v1/media/assets/download?asset_id=...` | JWT，仅低敏图片用途的原上传者且 `ready` 可获得 30 秒私有读授权；聊天、实名认证、售后、视频源禁止走此入口，仍须业务鉴权网关。 |
 | `GET /api/v1/media/admin/assets/list` | 活动管理员和全局 `media:inventory:read`。返回新旧元数据、游标、本人新资源标记及服务端是否启用预览/清理；不返回其他人的归属或对象读取地址。 |
 | `GET /api/v1/media/admin/assets/preview?asset_id=...` | 另需全局 `media:asset:preview` 和封存读取身份。已审核低敏图片使用 30 秒签名；新模块 `video_source`、`comment_video`、`chat_audio`、`chat_video` 仅当调用者是原上传者、会话为 `ready` 且未绑定业务时可使用 300 秒签名。旧 IM 及已绑定音视频仍不从此入口读取。 |
-| `POST /api/v1/media/admin/assets/delete` | 另需全局 `media:asset:delete` 和清理 worker；JSON `{ "asset_id": "..." }`。仅接受用途、会话和对象归属一致、无业务引用且已结束审核的合规新资源；音视频草稿限本人，已解绑的资源仍保留 24 小时保护期。 |
+| `GET /api/v1/media/admin/assets/download?asset_id=...` | 另需全局 `media:asset:preview` 和封存读取身份。只为原上传者签发已审核且无业务绑定的 `chat_file`（PDF/ZIP）或 `support_evidence`（PDF）封存附件，返回 `download_url`、`mime_type`、`expires_in`（30 秒）。对象存储以附件方式响应，不开放实名认证文件或旧 IM。 |
+| `POST /api/v1/media/admin/assets/delete` | 另需全局 `media:asset:delete` 和清理 worker；JSON `{ "asset_id": "..." }`。仅接受用途、会话和对象归属一致、无业务引用且已结束审核的合规新资源；音视频草稿限本人，普通附件仅限上述下载用途且为本人已审核资源；已解绑的资源仍保留 24 小时保护期。 |
 
 API Guard 目前只支持固定路径；变更为文档示例中的 `{id}` 路径前，必须一并改造 Guard 并测试动态路径认证。`ready` 需要受信审核器返回与申请一致的 MIME、SHA256、大小、宽高/时长和指定封存键，并由服务器再次 HEAD 校验封存对象长度；真实字节内容的审核责任仍在外部审核器。
 

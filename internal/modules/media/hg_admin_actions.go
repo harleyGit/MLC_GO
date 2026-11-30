@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -17,10 +18,11 @@ import (
 	"github.com/google/uuid"
 )
 
-type hgAdminPreviewResult struct {
-	URL       string `json:"preview_url"` // 封存对象短期 GET URL，不可缓存或落日志。
-	MIME      string `json:"mime_type"`   // 审核与申请均匹配的 MIME；前端仅用对应媒体元素播放。
-	ExpiresIn int    `json:"expires_in"`  // 图片 30 秒，音视频 300 秒，以支持浏览器分段读取。
+// hgAdminReadResult 是管理端单资源读授权，预览和下载的公开 URL 字段由各自入口决定。
+type hgAdminReadResult struct {
+	URL       string // 封存对象短期 GET URL，不可缓存或落日志。
+	MIME      string // 审核与申请均匹配的 MIME。
+	ExpiresIn int    // 签名有效期（秒）；图片/附件 30，音视频 300。
 }
 
 type hgAdminDeleteResult struct {
@@ -43,19 +45,29 @@ func hgAdminAVDraftPurpose(purpose string) bool {
 	}
 }
 
-func (s *HGService) hgPreviewAdminAsset(ctx context.Context, actor, asset string) (hgAdminPreviewResult, error) {
-	var result hgAdminPreviewResult
+// hgAdminFileExtension 只允许聊天文件及客服 PDF 草稿，不把实名认证等用途归为普通文件。
+func hgAdminFileExtension(purpose, contentType string) string {
+	if (purpose == "chat_file" && (contentType == "application/pdf" || contentType == "application/zip")) ||
+		(purpose == "support_evidence" && contentType == "application/pdf") {
+		return hgPolicies[purpose].mimes[contentType]
+	}
+	return ""
+}
+
+// hgReadAdminAsset 复用封存对象和会话校验，下载模式不接受既有的预览用途。
+func (s *HGService) hgReadAdminAsset(ctx context.Context, actor, asset string, attachment bool) (hgAdminReadResult, error) {
+	var result hgAdminReadResult
 	if !hgCanonicalAssetID(asset) || actor == "" {
 		return result, HGErrInvalid
 	}
 	if s.previewRead == nil {
-		return result, errors.New("媒体预览未配置")
+		return result, errors.New("媒体读取未配置")
 	}
-	var owner, purpose, mime, status, bucket, session string
+	var owner, purpose, contentType, status, bucket, session string
 	var key sql.NullString
 	var referenced bool
 	err := s.db.QueryRowContext(ctx, SQL.HGMediaAdminPreviewSQL, asset).
-		Scan(&owner, &purpose, &mime, &status, &bucket, &key, &session, &referenced)
+		Scan(&owner, &purpose, &contentType, &status, &bucket, &key, &session, &referenced)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, HGErrNotFound
 	}
@@ -64,24 +76,31 @@ func (s *HGService) hgPreviewAdminAsset(ctx context.Context, actor, asset string
 	}
 	sealedKey := "sealed/" + strings.ReplaceAll(asset, "-", "")
 	if owner == "" || bucket != s.bucket || status != "ready" || !key.Valid || key.String != sealedKey ||
-		(session != "ready" && session != "attached") || hgPolicies[purpose].mimes[mime] == "" {
+		(session != "ready" && session != "attached") || hgPolicies[purpose].mimes[contentType] == "" {
 		return result, HGErrNotFound
 	}
-	var ttl time.Duration
+	ttl := 30 * time.Second // 图片和附件只需在短窗口内发起一次 GET。
+	var disposition string  // 空值保留预览行为，附件通过 S3 响应头强制下载。
+	ownedDraft := actor == owner && session == "ready" && !referenced
 	switch {
-	case strings.HasPrefix(mime, "image/") && hgOwnerReadPurpose(purpose):
-		ttl = 30 * time.Second
-	case (strings.HasPrefix(mime, "video/") || strings.HasPrefix(mime, "audio/")) &&
-		hgAdminAVDraftPurpose(purpose) && actor == owner && session == "ready" && !referenced:
+	case attachment:
+		ext := hgAdminFileExtension(purpose, contentType)
+		if !ownedDraft || ext == "" {
+			return result, HGErrNotFound
+		}
+		disposition = mime.FormatMediaType("attachment", map[string]string{"filename": "asset-" + asset + "." + ext})
+	case strings.HasPrefix(contentType, "image/") && hgOwnerReadPurpose(purpose):
+	case (strings.HasPrefix(contentType, "video/") || strings.HasPrefix(contentType, "audio/")) &&
+		hgAdminAVDraftPurpose(purpose) && ownedDraft:
 		ttl = 5 * time.Minute
 	default:
 		return result, HGErrNotFound
 	}
-	link, err := s.previewRead.hgSignRead(ctx, sealedKey, ttl)
+	link, err := s.previewRead.hgSignRead(ctx, sealedKey, ttl, disposition)
 	if err != nil {
 		return result, err
 	}
-	return hgAdminPreviewResult{URL: link, MIME: mime, ExpiresIn: int(ttl / time.Second)}, nil
+	return hgAdminReadResult{URL: link, MIME: contentType, ExpiresIn: int(ttl / time.Second)}, nil
 }
 
 // hgDeleteAdminAsset 只登记一项清理申请；复用现有 worker，不在事务中删除对象。
@@ -110,10 +129,10 @@ func (s *HGService) hgDeleteAdminAsset(ctx context.Context, actor, asset string)
 	if err != nil {
 		return result, err
 	}
-	var owner, purpose, key, bucket, status string
+	var owner, purpose, contentType, key, bucket, status string
 	var sealed sql.NullString
 	err = tx.QueryRowContext(ctx, SQL.HGMediaAdminDeleteAssetSQL, asset).
-		Scan(&owner, &purpose, &key, &bucket, &status, &sealed)
+		Scan(&owner, &purpose, &contentType, &key, &bucket, &status, &sealed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, HGErrNotFound
 	}
@@ -122,15 +141,17 @@ func (s *HGService) hgDeleteAdminAsset(ctx context.Context, actor, asset string)
 	}
 	suffix := strings.ReplaceAll(asset, "-", "")
 	sealedKey := "sealed/" + suffix
+	ownedFile := owner == actor && hgAdminFileExtension(purpose, contentType) != ""
 	if owner == "" || owner != sessionOwner || purpose != sessionPurpose || key != sessionKey ||
 		bucket != s.bucket || key != "quarantine/"+suffix || sealed.Valid && sealed.String != sealedKey ||
-		!hgOwnerReadPurpose(purpose) && !(hgAdminAVDraftPurpose(purpose) && owner == actor) {
+		!hgOwnerReadPurpose(purpose) && !(hgAdminAVDraftPurpose(purpose) && owner == actor) && !ownedFile {
 		return result, HGErrNotFound
 	}
 	if status == sessionStatus && (status == "deleting" || status == "deleted") {
 		return hgAdminDeleteResult{AssetID: asset, Status: status}, nil
 	}
-	if protected || status != sessionStatus || (status != "ready" && status != "failed") {
+	if protected || status != sessionStatus || (status != "ready" && (status != "failed" || ownedFile)) ||
+		(ownedFile && !sealed.Valid) {
 		return result, HGErrConflict
 	}
 	var found int
@@ -183,6 +204,15 @@ func hgAdminDeleteTransition(ctx context.Context, tx *sql.Tx, asset, upload stri
 }
 
 func (h *HGHandler) hgAdminPreview(w http.ResponseWriter, r *http.Request) {
+	h.hgAdminRead(w, r, false)
+}
+
+func (h *HGHandler) hgAdminDownload(w http.ResponseWriter, r *http.Request) {
+	h.hgAdminRead(w, r, true)
+}
+
+// hgAdminRead 从鉴权主体申请短时签名，预览与下载返回独立的 URL 字段。
+func (h *HGHandler) hgAdminRead(w http.ResponseWriter, r *http.Request, attachment bool) {
 	actor, ok := h.hgUser(w, r)
 	if !ok {
 		return
@@ -194,13 +224,17 @@ func (h *HGHandler) hgAdminPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	result, err := h.service.hgPreviewAdminAsset(ctx, actor, query.Get("asset_id"))
+	result, err := h.service.hgReadAdminAsset(ctx, actor, query.Get("asset_id"), attachment)
 	if err != nil {
 		hgAdminActionFail(w, r, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	HGResponse.SuccessResult(w, r, result)
+	urlField := "preview_url"
+	if attachment {
+		urlField = "download_url"
+	}
+	HGResponse.SuccessResult(w, r, map[string]any{urlField: result.URL, "mime_type": result.MIME, "expires_in": result.ExpiresIn})
 }
 
 func (h *HGHandler) hgAdminDelete(w http.ResponseWriter, r *http.Request) {
