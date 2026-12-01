@@ -101,9 +101,21 @@ func TestHGSceneMIMERulesMatchValidation(t *testing.T) {
 	}
 	enabled := true
 	if err = hgSceneValidateValues("support_evidence", hgSceneValues{
-		Name: "客服凭证", MIMEs: []string{"image/png", "application/pdf"}, MaxSize: 20 << 20, Enabled: &enabled,
+		Name: "客服凭证", MIMEs: []string{"image/jpeg", "image/png", "image/webp", "video/mp4", "application/pdf"},
+		MaxSize: 20 << 20, Enabled: &enabled,
 	}); err != nil {
-		t.Fatalf("混合场景仍允许 20 MiB 的 PDF，不应把图片的 10 MiB 上限应用到 PDF：%v", err)
+		t.Fatalf("客服凭证种子配置必须能原样通过编辑校验：%v", err)
+	}
+	rules, err = hgSceneMIMERules("support_evidence")
+	if err != nil || !slices.Contains(rules, hgSceneMIMERule{MIME: "image/webp", Max: 10 << 20}) {
+		t.Fatalf("客服凭证编辑表单缺少 WebP 及其上限：%+v %v", rules, err)
+	}
+	job := hgReviewJob{
+		asset: "019ac000-0000-7000-8000-000000000001", purpose: "support_evidence",
+		key: "quarantine/019ac000000070008000000000000001", mime: "image/webp", size: 123, sha: strings.Repeat("a", 64),
+	}
+	if !hgValidReviewRequest(job) {
+		t.Fatal("客服凭证的 WebP 上传必须可以进入审核")
 	}
 }
 
@@ -151,19 +163,22 @@ func TestHGSceneOptionsBoundedAndNoStorageInfo(t *testing.T) {
 func TestHGSceneUploadEnforcesManagedPolicyWithoutFallback(t *testing.T) {
 	for _, tc := range []struct {
 		purpose string
+		mime    string
 		mimes   string
 		want    error
 	}{
-		{"user_avatar", "", HGErrInvalid},              // 缺失、停用和删除都不能回退。
-		{"user_avatar", `["image/png"]`, HGErrInvalid}, // MIME 编辑生效。
-		{"custom_gallery", `["image/jpeg"]`, nil},      // 新分类无需改代码即可隔离上传。
-		{"shop_logo", `["image/jpeg"]`, nil},
+		{"user_avatar", "image/jpeg", "", HGErrInvalid},              // 缺失、停用和删除都不能回退。
+		{"user_avatar", "image/jpeg", `["image/png"]`, HGErrInvalid}, // MIME 编辑生效。
+		{"custom_gallery", "image/jpeg", `["image/jpeg"]`, nil},      // 新分类无需改代码即可隔离上传。
+		{"shop_logo", "image/jpeg", `["image/jpeg"]`, nil},
+		{"support_evidence", "image/webp", `["image/webp"]`, nil},
 	} {
 		t.Run(tc.purpose+tc.mimes, func(t *testing.T) {
 			db, mock := hgMockDB(t)
 			service := &HGService{db: db}
 			req := hgTestRequest()
 			req.Purpose = tc.purpose
+			req.MIME = tc.mime
 			exp := mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaSceneUploadSQL)).WithArgs(tc.purpose)
 			if tc.mimes == "" {
 				exp.WillReturnError(sql.ErrNoRows)
@@ -206,11 +221,39 @@ func TestHGSceneMutationValidationAndVersionAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(SQL.HGMediaSceneUpdateSQL)).
+		WithArgs("已修改的海报", `["image/webp"]`, 4096, false, "custom_test", 1).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta(SQL.HGInsertIAMAudit)).
+		WithArgs("admin", "media.scene.update", "media_scene", "custom_test", "scene-test", nil).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+	disabled := false
+	update := hgSceneUpdate{
+		hgSceneTarget: hgSceneTarget{Purpose: "custom_test", Version: 1},
+		hgSceneValues: hgSceneValues{Name: "已修改的海报", MIMEs: []string{"image/webp"}, MaxSize: 4096, Enabled: &disabled},
+	}
+	if err := service.hgSceneUpdate(ctx, "admin", update); err != nil {
+		t.Fatalf("应允许使用回填版本更新场景：%v", err)
+	}
+
+	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta(SQL.HGMediaSceneDeleteSQL)).WithArgs("custom_test", 1).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectRollback()
 	if err := service.hgSceneDelete(ctx, "admin", hgSceneTarget{Purpose: "custom_test", Version: 1}); !errors.Is(err, HGErrConflict) {
 		t.Fatalf("旧版本不得删除：%v", err)
+	}
+
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(SQL.HGMediaSceneDeleteSQL)).WithArgs("custom_test", 2).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta(SQL.HGInsertIAMAudit)).
+		WithArgs("admin", "media.scene.delete", "media_scene", "custom_test", "scene-test", nil).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+	if err := service.hgSceneDelete(ctx, "admin", hgSceneTarget{Purpose: "custom_test", Version: 2}); err != nil {
+		t.Fatalf("应使用当前版本逻辑删除场景并写入审计：%v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)

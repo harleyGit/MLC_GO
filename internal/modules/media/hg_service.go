@@ -64,7 +64,7 @@ func (s *HGService) HGInit(ctx context.Context, owner string, req HGUploadReques
 	if err := s.hgValidateSceneUpload(ctx, req); err != nil {
 		return HGUploadSession{}, err
 	}
-	// 先签名随机键并不写存储；真正进入事务后才持久化该键。
+	// 在事务提交后才为已持久化的隔离键签发上传授权。
 	asset := uuid.NewString()
 	id := uuid.NewString()
 	// 与受信审核器的严格对象键协议保持一致；purpose/type 仅在 MySQL 中用于业务隔离。
@@ -127,7 +127,10 @@ func (s *HGService) HGInit(ctx context.Context, owner string, req HGUploadReques
 	if err = tx.Commit(); err != nil {
 		return HGUploadSession{}, err
 	}
-	return s.hgSessionResponse(ctx, hgSavedSession{id: id, asset: asset, key: key, mime: req.MIME, status: "pending", expires: time.Now().Add(24 * time.Hour)})
+	return s.hgSessionResponse(ctx, hgSavedSession{
+		id: id, asset: asset, key: key, mime: req.MIME, size: req.Size,
+		status: "pending", expires: time.Now().Add(24 * time.Hour),
+	})
 }
 
 func (s *HGService) hgSessionResponse(ctx context.Context, session hgSavedSession) (HGUploadSession, error) {

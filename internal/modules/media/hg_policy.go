@@ -44,7 +44,7 @@ var hgPolicies = map[string]hgPolicy{
 	"video_subtitle":   {"video", "subtitle", 2 << 20, map[string]string{"text/vtt": "vtt", "application/x-subrip": "srt"}},
 	"comment_image":    {"comment", "image", 10 << 20, map[string]string{"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif"}},
 	"comment_video":    {"comment", "video", 100 << 20, map[string]string{"video/mp4": "mp4"}},
-	"support_evidence": {"support", "evidence", 128 << 20, map[string]string{"image/jpeg": "jpg", "image/png": "png", "video/mp4": "mp4", "application/pdf": "pdf"}},
+	"support_evidence": {"support", "evidence", 128 << 20, map[string]string{"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "video/mp4": "mp4", "application/pdf": "pdf"}},
 	"marketing_poster": {"marketing", "poster", 10 << 20, map[string]string{"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}},
 }
 
