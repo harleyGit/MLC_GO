@@ -2,8 +2,14 @@ package media
 
 import (
 	HGHandlerRegistry "MLC_GO/internal/handler"
+	UserJWT "MLC_GO/internal/modules/user/middleware"
+	UserService "MLC_GO/internal/modules/user/service"
+	HGRouter "MLC_GO/internal/pkg/hg_router"
 	Permission "MLC_GO/internal/pkg/permission"
+	HGResponse "MLC_GO/internal/response"
+	"MLC_GO/internal/response/hgerrors"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -27,29 +33,74 @@ func TestHGInventoryRegistersWithoutObjectStore(t *testing.T) {
 		t.Fatalf("未注册不依赖对象存储的媒体模块: %v", modules)
 	}
 	catalog := HGInventoryRouteCatalog()
-	if len(catalog) != 1+len(hgSceneRoutes(nil)) || catalog[0].Path != hgBasePath+"/admin/assets/list" || len(catalog[0].Permissions) != 1 || catalog[0].Permissions[0] != Permission.HGMediaInventoryRead {
+	if len(catalog) == 0 || catalog[0].Path != hgBasePath+"/admin/assets/list" || len(catalog[0].Permissions) != 1 || catalog[0].Permissions[0] != Permission.HGMediaInventoryRead {
 		t.Fatalf("盘点与场景路由目录和 IAM 权限未保持一致: %v", catalog)
 	}
+	root := HGHandlerRegistry.NewBusinessRootHandler(catalog)
 	for _, tc := range []struct {
-		path string
-		want int
+		method string // 请求使用的 HTTP 方法。
+		path   string // 相对媒体模块前缀的路径。
+		want   int    // 未提供客户端头和令牌时的 HTTP 状态。
 	}{
-		{"/admin/assets/list", http.StatusBadRequest}, // 未提供客户端头或令牌时不得访问数据库。
-		{"/scenes", http.StatusBadRequest},
-		{"/admin/scenes/list", http.StatusBadRequest},
-		{"/uploads/init", http.StatusNotFound},
-		{"/assets/status", http.StatusNotFound},
-		{"/assets/download", http.StatusNotFound},
+		{http.MethodGet, "/admin/assets/list", http.StatusBadRequest},
+		{http.MethodGet, "/scenes", http.StatusBadRequest},
+		{http.MethodGet, "/admin/scenes/list", http.StatusBadRequest},
+		{http.MethodPost, "/uploads/init", http.StatusBadRequest},
+		{http.MethodPost, "/uploads/complete", http.StatusBadRequest},
+		{http.MethodGet, "/uploads/init", http.StatusMethodNotAllowed},
+		{http.MethodGet, "/assets/status", http.StatusNotFound},
+		{http.MethodGet, "/assets/download", http.StatusNotFound},
 	} {
-		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req := httptest.NewRequest(tc.method, hgBasePath+tc.path, nil)
 		w := httptest.NewRecorder()
-		modules[0].Handler().ServeHTTP(w, req)
+		root.ServeHTTP(w, req)
 		if w.Code != tc.want {
-			t.Errorf("%s: 状态 %d，期望 %d", tc.path, w.Code, tc.want)
+			t.Errorf("%s %s: 状态 %d，期望 %d", tc.method, tc.path, w.Code, tc.want)
 		}
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestHGUploadRoutesUnavailableWithoutObjectStore 验证上传目录、绑定以及两种响应协议。
+func TestHGUploadRoutesUnavailableWithoutObjectStore(t *testing.T) {
+	catalog := HGInventoryRouteCatalog()
+	mux := http.NewServeMux()
+	HGRouter.BindRouteSpecs(mux, hgInventoryOnlyRoutes(HGNewHandler(nil)))
+	for _, path := range []string{"/uploads/init", "/uploads/complete"} {
+		var found bool
+		for _, route := range catalog {
+			if route.Path == hgBasePath+path && route.Method == http.MethodPost && route.NeedAuth {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%s 未出现在需要登录的上传目录", path)
+		}
+		for _, tc := range []struct {
+			accept  string                 // 空值使用旧协议，指定业务媒体类型时使用新版。
+			code    HGResponse.HGErrorCode // 对应响应协议的服务不可用码。
+			message string                 // 对应响应协议的公开文案。
+		}{
+			{"", HGResponse.ServiceUnavailableCode, "当前环境未启用媒体隔离上传"},
+			{HGResponse.HGBusinessMediaType, HGResponse.HGErrorCode(hgerrors.HGCommonUnavailable), hgerrors.HGCommonUnavailable.Definition().Message},
+		} {
+			req := httptest.NewRequest(http.MethodPost, path, nil)
+			req.Header.Set("Accept", tc.accept)
+			// 绑定层依赖 JWT 中间件注入的身份；根入口的 Guard 由上面的用例独立验证。
+			ctx := context.WithValue(req.Context(), UserJWT.UserIDKey, &UserService.HGClaims{UserID: "owner-fixture"})
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req.WithContext(ctx))
+			var response struct {
+				Code    HGResponse.HGErrorCode `json:"code"`    // 客户端可见的错误码。
+				Message string                 `json:"message"` // 客户端可见的错误文案。
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || w.Code != http.StatusServiceUnavailable ||
+				response.Code != tc.code || response.Message != tc.message {
+				t.Errorf("%s (%s): HTTP %d，响应 %s，解码错误 %v", path, tc.accept, w.Code, w.Body, err)
+			}
+		}
 	}
 }
 

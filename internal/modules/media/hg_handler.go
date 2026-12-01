@@ -42,6 +42,14 @@ func hgFail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
+// hgUploadUnavailable 在未装配隔离存储时报告停用；请求签名和 JWT 由路由组校验。
+func hgUploadUnavailable(w http.ResponseWriter, r *http.Request) {
+	HGResponse.HGFailStatus(w, r, http.StatusServiceUnavailable, HGResponse.HGErrorResult{
+		Code:    HGResponse.ServiceUnavailableCode,
+		Message: "当前环境未启用媒体隔离上传",
+	})
+}
+
 // HGInitUpload 要求显式上传业务类型；JSON 限制为 4 KiB，不接收任意额外字段。
 func (h *HGHandler) HGInitUpload(w http.ResponseWriter, r *http.Request) {
 	owner, ok := h.hgUser(w, r)

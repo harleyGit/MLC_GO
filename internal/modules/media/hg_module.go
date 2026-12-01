@@ -37,15 +37,21 @@ func hgRoutes(h *HGHandler) []HGRouter.RouteSpec {
 	if h != nil {
 		init, complete, status, download = h.HGInitUpload, h.HGCompleteUpload, h.HGAssetStatus, h.HGOwnerDownload
 	}
-	routes := []HGRouter.RouteSpec{
-		HGRouter.NewRouteSpec("media", http.MethodPost, hgBasePath, "/uploads/init", true, "按业务用途创建隔离上传", init),
-		HGRouter.NewRouteSpec("media", http.MethodPost, hgBasePath, "/uploads/complete", true, "确认本人隔离对象大小，等待内容审核", complete),
+	routes := append(hgUploadRoutes(init, complete),
 		HGRouter.NewRouteSpec("media", http.MethodGet, hgBasePath, "/assets/status", true, "查询本人资源审核状态", status),
 		HGRouter.NewRouteSpec("media", http.MethodGet, hgBasePath, "/assets/download", true, "获取本人已审核私有文件短时读授权", download),
-	}
+	)
 	routes = append(routes, hgInventoryRoutes(h)...)
 	routes = append(routes, hgSceneRoutes(h)...)
 	return append(routes, hgAdminActionRoutes(h)...)
+}
+
+// hgUploadRoutes 在启用与停用对象存储时声明相同的签名、方法和登录要求。
+func hgUploadRoutes(hgInit, hgComplete http.HandlerFunc) []HGRouter.RouteSpec {
+	return []HGRouter.RouteSpec{
+		HGRouter.NewRouteSpec("media", http.MethodPost, hgBasePath, "/uploads/init", true, "按业务用途创建隔离上传", hgInit),
+		HGRouter.NewRouteSpec("media", http.MethodPost, hgBasePath, "/uploads/complete", true, "确认本人隔离对象大小，等待内容审核", hgComplete),
+	}
 }
 
 func hgAdminActionRoutes(h *HGHandler) []HGRouter.RouteSpec {
@@ -65,7 +71,7 @@ func HGRouteCatalog() []HGRouter.RouteCatalogItem {
 	return HGRouter.BuildRouteCatalogItems(hgRoutes(nil))
 }
 
-// HGInventoryModule 提供不依赖对象存储的盘点及场景管理，不启用文件上传及私有读取。
+// HGInventoryModule 提供不依赖对象存储的盘点、场景管理和上传停用响应。
 type HGInventoryModule struct {
 	handler    *HGHandler                 // 只使用数据库查询的管理盘点入口。
 	authorizer HGRouter.HGRouteAuthorizer // 活动管理员和全局 IAM 权限，缺失时拒绝访问。
@@ -74,8 +80,13 @@ type HGInventoryModule struct {
 func (m *HGInventoryModule) Name() string     { return "media" }
 func (m *HGInventoryModule) BasePath() string { return hgBasePath }
 func (m *HGInventoryModule) Handler() http.Handler {
-	routes := append(hgInventoryRoutes(m.handler), hgSceneRoutes(m.handler)...)
-	return HGRouter.NewRouteGroup(HGRouter.RouteGroupConfig{BasePath: hgBasePath, Authorizer: m.authorizer, AuthMiddleware: UserJWT.AuthMiddleware}, routes)
+	return HGRouter.NewRouteGroup(HGRouter.RouteGroupConfig{BasePath: hgBasePath, Authorizer: m.authorizer, AuthMiddleware: UserJWT.AuthMiddleware}, hgInventoryOnlyRoutes(m.handler))
+}
+
+// hgInventoryOnlyRoutes 保持上传入口可发现，由鉴权后的停用处理器返回实际服务状态。
+func hgInventoryOnlyRoutes(h *HGHandler) []HGRouter.RouteSpec {
+	routes := append(hgInventoryRoutes(h), hgSceneRoutes(h)...)
+	return append(routes, hgUploadRoutes(hgUploadUnavailable, hgUploadUnavailable)...)
 }
 
 func hgInventoryRoutes(h *HGHandler) []HGRouter.RouteSpec {
@@ -88,9 +99,9 @@ func hgInventoryRoutes(h *HGHandler) []HGRouter.RouteSpec {
 	}
 }
 
-// HGInventoryRouteCatalog 声明未启用对象存储时实际挂载的盘点与场景路由。
+// HGInventoryRouteCatalog 返回未启用对象存储时挂载的路由及鉴权要求。
 func HGInventoryRouteCatalog() []HGRouter.RouteCatalogItem {
-	return HGRouter.BuildRouteCatalogItems(append(hgInventoryRoutes(nil), hgSceneRoutes(nil)...))
+	return HGRouter.BuildRouteCatalogItems(hgInventoryOnlyRoutes(nil))
 }
 
 // HGConfigured 检查是否显式启用媒体隔离桶；缺失配置时不挂载半初始化模块。
@@ -102,7 +113,7 @@ func HGRegister(db *sql.DB) (*HGRuntime, error) {
 		if db == nil {
 			return nil, errors.New("媒体盘点数据库未配置")
 		}
-		// 盘点与场景配置不依赖隔离桶凭据；不创建 S3 客户端、后台 worker 或上传路由。
+		// 盘点与场景配置继续可用；上传入口经过鉴权后返回停用响应。
 		authorizer := IAM.NewHGAssetAuthorizer(IAM.NewHGService(IAM.NewHGRepository(db)))
 		HGHandlerRegistry.RegisterModule(&HGInventoryModule{handler: HGNewHandler(&HGService{db: db}), authorizer: authorizer})
 		return nil, nil

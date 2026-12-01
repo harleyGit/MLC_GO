@@ -6,7 +6,7 @@
 
 在获准环境按顺序审查并部署 `000070_media_assets`、`000071_media_review_cleanup`、`000072_media_asset_refs`；本模块不会自动执行迁移。新增表缺失时，显式启用媒体模块会启动失败。旧环境与新表并行，不自动回填现有数据。2026-11-13 已获准在本机独占 debug `HG_MLC_DB` 执行 `000070`～`000072`，只读复核 `migration_version=72 dirty=false`；这不代表其他环境已应用。
 
-通过进程环境注入 `MLC_MEDIA_S3_ENDPOINT`、`MLC_MEDIA_S3_REGION`、`MLC_MEDIA_S3_BUCKET`、`MLC_MEDIA_S3_ACCESS_KEY`、`MLC_MEDIA_S3_SECRET_KEY`、`MLC_MEDIA_CLEANUP_S3_ACCESS_KEY`、`MLC_MEDIA_CLEANUP_S3_SECRET_KEY`、`MLC_MEDIA_REVIEW_URL`、`MLC_MEDIA_REVIEW_TOKEN`。上传身份仅需隔离键 PUT/HEAD 和封存键 HEAD；SeaweedFS 的 HEAD 授权等同 `s3:GetObject`。独立清理身份仅授予目标私有桶 `quarantine/`、`sealed/` 的 `s3:DeleteObject`，不授予 PUT/GET；服务端组合两种身份复查与回收。可选只读身份 `MLC_MEDIA_READ_S3_ACCESS_KEY` / `MLC_MEDIA_READ_S3_SECRET_KEY` 专供低敏图片的封存短时 GET 签名；缺少时下载入口失败关闭。所有身份分离，不能复用上传或审核身份。无 S3 端点时不注册模块；配置 S3 但缺清理身份或审核器时启动失败。非 debug 环境必须使用 HTTPS。**不要提交真实凭据或带签名 URL**。S3 Gateway 的域名/Host 须与预签名 URL 一致；私有桶禁止匿名读写，签名 Content-Length/Content-Type 及封存条件写入 `If-None-Match` 必须在隔离环境实测。`MLC_MEDIA_REVIEW_URL` 采用现有 IM 审核器的 JSON 协议：它必须真实计算摘要、探测格式、做安全扫描并将文件幂等复制到 `sealed/{asset_id去连字符}`，拒绝覆盖封存键；服务端不能仅回显上传者声明。对审核器的 HTTP 调用沿用 `internal/modules/im/transport` 的既有受信协议客户端，不复用 IM 的业务授权。
+通过进程环境注入 `MLC_MEDIA_S3_ENDPOINT`、`MLC_MEDIA_S3_REGION`、`MLC_MEDIA_S3_BUCKET`、`MLC_MEDIA_S3_ACCESS_KEY`、`MLC_MEDIA_S3_SECRET_KEY`、`MLC_MEDIA_CLEANUP_S3_ACCESS_KEY`、`MLC_MEDIA_CLEANUP_S3_SECRET_KEY`、`MLC_MEDIA_REVIEW_URL`、`MLC_MEDIA_REVIEW_TOKEN`。上传身份仅需隔离键 PUT/HEAD 和封存键 HEAD；SeaweedFS 的 HEAD 授权等同 `s3:GetObject`。独立清理身份仅授予目标私有桶 `quarantine/`、`sealed/` 的 `s3:DeleteObject`，不授予 PUT/GET；服务端组合两种身份复查与回收。可选只读身份 `MLC_MEDIA_READ_S3_ACCESS_KEY` / `MLC_MEDIA_READ_S3_SECRET_KEY` 专供低敏图片的封存短时 GET 签名；缺少时下载入口失败关闭。所有身份分离，不能复用上传或审核身份。无 S3 端点时仍提供盘点与场景配置。上传申请和完成确认经过签名及 JWT 校验后返回 HTTP 503，旧协议错误码为 `500007`。配置 S3 但缺清理身份或审核器时启动失败。非 debug 环境必须使用 HTTPS。**不要提交真实凭据或带签名 URL**。S3 Gateway 的域名/Host 须与预签名 URL 一致；私有桶禁止匿名读写，签名 Content-Length/Content-Type 及封存条件写入 `If-None-Match` 必须在隔离环境实测。`MLC_MEDIA_REVIEW_URL` 采用现有 IM 审核器的 JSON 协议：它必须真实计算摘要、探测格式、做安全扫描并将文件幂等复制到 `sealed/{asset_id去连字符}`，拒绝覆盖封存键；服务端不能仅回显上传者声明。对审核器的 HTTP 调用沿用 `internal/modules/im/transport` 的既有受信协议客户端，不复用 IM 的业务授权。
 
 ## HTTP 接口
 
@@ -27,7 +27,7 @@
 
 API Guard 目前只支持固定路径；变更为文档示例中的 `{id}` 路径前，必须一并改造 Guard 并测试动态路径认证。`ready` 需要受信审核器返回与申请一致的 MIME、SHA256、大小、宽高/时长和指定封存键，并由服务器再次 HEAD 校验封存对象长度；真实字节内容的审核责任仍在外部审核器。
 
-发布管理操作前须在获准环境应用 `000089_media_admin_actions`，仅向活动超级管理员引导独立权限。未启用 S3 时仍只挂载盘点接口。删除事务标记 `deleting`、登记双对象清理任务和操作审计，至少等待 15 分钟后由现有任务尝试删除，保留上传签名到期窗口；重复提交不重复入队。签名预览不能即时撤销；浏览器音视频分段请求须在签名有效期内，超时需重新打开。旧资源必须由各业务按原授权处理。
+发布管理操作前须在获准环境应用 `000089_media_admin_actions`，仅向活动超级管理员引导独立权限。管理预览、下载和删除仅在启用 S3 时挂载。删除事务标记 `deleting`、登记双对象清理任务和操作审计，至少等待 15 分钟后由现有任务尝试删除，保留上传签名到期窗口；重复提交不重复入队。签名预览不能即时撤销；浏览器音视频分段请求须在签名有效期内，超时需重新打开。旧资源必须由各业务按原授权处理。
 
 ## 事务与后台
 
