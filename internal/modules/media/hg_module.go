@@ -44,6 +44,7 @@ func hgRoutes(h *HGHandler) []HGRouter.RouteSpec {
 		HGRouter.NewRouteSpec("media", http.MethodGet, hgBasePath, "/assets/download", true, "获取本人已审核私有文件短时读授权", download),
 	}
 	routes = append(routes, hgInventoryRoutes(h)...)
+	routes = append(routes, hgSceneRoutes(h)...)
 	return append(routes, hgAdminActionRoutes(h)...)
 }
 
@@ -64,7 +65,7 @@ func HGRouteCatalog() []HGRouter.RouteCatalogItem {
 	return HGRouter.BuildRouteCatalogItems(hgRoutes(nil))
 }
 
-// HGInventoryModule 仅挂载 IAM 管理元数据盘点；缺少对象存储配置时不启用上传及私有读取。
+// HGInventoryModule 提供不依赖对象存储的盘点及场景管理，不启用文件上传及私有读取。
 type HGInventoryModule struct {
 	handler    *HGHandler                 // 只使用数据库查询的管理盘点入口。
 	authorizer HGRouter.HGRouteAuthorizer // 活动管理员和全局 IAM 权限，缺失时拒绝访问。
@@ -73,7 +74,8 @@ type HGInventoryModule struct {
 func (m *HGInventoryModule) Name() string     { return "media" }
 func (m *HGInventoryModule) BasePath() string { return hgBasePath }
 func (m *HGInventoryModule) Handler() http.Handler {
-	return HGRouter.NewRouteGroup(HGRouter.RouteGroupConfig{BasePath: hgBasePath, Authorizer: m.authorizer, AuthMiddleware: UserJWT.AuthMiddleware}, hgInventoryRoutes(m.handler))
+	routes := append(hgInventoryRoutes(m.handler), hgSceneRoutes(m.handler)...)
+	return HGRouter.NewRouteGroup(HGRouter.RouteGroupConfig{BasePath: hgBasePath, Authorizer: m.authorizer, AuthMiddleware: UserJWT.AuthMiddleware}, routes)
 }
 
 func hgInventoryRoutes(h *HGHandler) []HGRouter.RouteSpec {
@@ -86,9 +88,9 @@ func hgInventoryRoutes(h *HGHandler) []HGRouter.RouteSpec {
 	}
 }
 
-// HGInventoryRouteCatalog 只声明未启用对象存储时实际挂载的管理路由。
+// HGInventoryRouteCatalog 声明未启用对象存储时实际挂载的盘点与场景路由。
 func HGInventoryRouteCatalog() []HGRouter.RouteCatalogItem {
-	return HGRouter.BuildRouteCatalogItems(hgInventoryRoutes(nil))
+	return HGRouter.BuildRouteCatalogItems(append(hgInventoryRoutes(nil), hgSceneRoutes(nil)...))
 }
 
 // HGConfigured 检查是否显式启用媒体隔离桶；缺失配置时不挂载半初始化模块。
@@ -100,7 +102,7 @@ func HGRegister(db *sql.DB) (*HGRuntime, error) {
 		if db == nil {
 			return nil, errors.New("媒体盘点数据库未配置")
 		}
-		// 只读盘点不依赖隔离桶凭据；不创建 S3 客户端、后台 worker 或上传路由。
+		// 盘点与场景配置不依赖隔离桶凭据；不创建 S3 客户端、后台 worker 或上传路由。
 		authorizer := IAM.NewHGAssetAuthorizer(IAM.NewHGService(IAM.NewHGRepository(db)))
 		HGHandlerRegistry.RegisterModule(&HGInventoryModule{handler: HGNewHandler(&HGService{db: db}), authorizer: authorizer})
 		return nil, nil

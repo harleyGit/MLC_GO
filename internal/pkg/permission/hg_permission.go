@@ -69,6 +69,8 @@ const (
 	HGMediaInventoryRead          HGPermission = "media:inventory:read"          // 全平台新旧媒体元数据只读盘点；不授予内容读取或删除。
 	HGMediaAssetPreview           HGPermission = "media:asset:preview"           // 管理预览独立授权；仍须校验审核状态、用途和归属。
 	HGMediaAssetDelete            HGPermission = "media:asset:delete"            // 单个无引用新资源的异步清理；不授予旧链路删除权限。
+	HGMediaSceneRead              HGPermission = "media:scene:read"              // 查阅文件场景及规划配置。
+	HGMediaSceneWrite             HGPermission = "media:scene:write"             // 创建、修改、停用文件场景；不授予存储访问。
 )
 
 // hgPermissions 是编译期权限字典；新增权限须同步受控迁移，不在路由注册时写库。
@@ -127,6 +129,8 @@ var hgPermissions = [...]HGPermission{
 	HGMediaInventoryRead,
 	HGMediaAssetPreview,
 	HGMediaAssetDelete,
+	HGMediaSceneRead,
+	HGMediaSceneWrite,
 }
 
 // HGKnown 判断是否为已登记的路由权限；仅用于启动配置校验，不代替 IAM 授权查询。

@@ -14,6 +14,9 @@
 | --- | --- |
 | `POST /api/v1/media/uploads/init` | JWT，本人申请上传；JSON 必填 `purpose`、`mime_type`、`file_size`、`sha256`、`idempotency_key`，直传授权十分钟。 |
 | `POST /api/v1/media/uploads/complete` | JWT，JSON `{ "upload_id": "..." }`；真实长度符合后进入 `processing`，仍不可引用。 |
+| `GET /api/v1/media/scenes` | JWT，分页读取已启用场景；支持 `module`、`cursor`、`limit`，无桶、前缀或访问策略。 |
+| `GET /api/v1/media/admin/scenes/list` / `detail` | 活动管理员和全局 `media:scene:read`；列表支持模块、编码前缀与游标，详情按 `purpose` 点查。 |
+| `POST /api/v1/media/admin/scenes/create` / `update` / `delete` | 另需 `media:scene:write`。修改与删除须回传 `config_version`；删除是停用并保留编码，不删除资产。 |
 | `GET /api/v1/media/assets/status?asset_id=...` | JWT，查询本人申请元数据和状态。 |
 | `GET /api/v1/media/assets/download?asset_id=...` | JWT，仅低敏图片用途的原上传者且 `ready` 可获得 30 秒私有读授权；聊天、实名认证、售后、视频源禁止走此入口，仍须业务鉴权网关。 |
 | `GET /api/v1/media/admin/assets/list` | 活动管理员和全局 `media:inventory:read`。返回新旧元数据、游标、本人新资源标记及服务端是否启用预览/清理；不返回其他人的归属或对象读取地址。 |
@@ -26,6 +29,13 @@ API Guard 目前只支持固定路径；变更为文档示例中的 `{id}` 路�
 发布管理操作前须在获准环境应用 `000089_media_admin_actions`，仅向活动超级管理员引导独立权限。未启用 S3 时仍只挂载盘点接口。删除事务标记 `deleting`、登记双对象清理任务和操作审计，至少等待 15 分钟后由现有任务尝试删除，保留上传签名到期窗口；重复提交不重复入队。签名预览不能即时撤销；浏览器音视频分段请求须在签名有效期内，超时需重新打开。旧资源必须由各业务按原授权处理。
 
 ## 事务与后台
+
+### 文件场景配置
+
+- 发布前应用 `000091_media_scenes`，种入原文件管理页的十个选项，沿用其 MIME 和大小（视频源 50 MiB、客服凭证 20 MiB）。应用后它们对新 `init` 生效；其他既有后端用途保留原规则。未配置对象存储时仍可查询和管理场景，不能上传。
+- 自定义编码使用 `custom_` 前缀、最多 32 字符，不得更名或复用。只有名称、允许 MIME、大小与启用状态可修改，且受审核器硬上限约束。配置写入带版本比较和审计；查询用有界主键游标。无进程或 Redis 缓存，新查询读取 MySQL 当前数据。
+- 禁用或删除拒绝后续新申请，不撤销已签发的直传地址；已开始的会话仍可完成和审核。场景不赋予新的预览、下载或业务绑定权限。
+- Bucket、Prefix、可见性与保护期仅保存受控规划。现有文件及新上传仍走原隔离桶与审核封存键；不迁移对象、不自动公开、不改变现有清理任务。正式启用多桶发布、分片上传或场景级回收另行设计验收。
 
 - 审核使用行级 `SKIP LOCKED` 与 330 秒租约。失败有退避，最多 12 次；过期会话不进入 ready。新建资源无业务引用时，超过 24 小时进入回收；引用后标记 `attached`，最后一个引用解除后再保留 24 小时。
 - 内部 `HGReplaceReferenceTx` / `HGDetachReferenceTx` **不是通用公网 API**：必须由具体业务服务在同一 MySQL 事务内先核验主体、租户、业务行和版本，再绑定 `ready` 资源或解除引用；跨数据库实例不得假装原子性。旧资源仍被 SKU/消息/订单等引用时不能删除。当前未新增任何业务模块调用方，故原业务路径仍不受影响。

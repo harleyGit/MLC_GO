@@ -58,9 +58,11 @@ type hgSavedSession struct {
 
 // HGInit 创建幂等上传会话：同一调用人及重试键必须有相同业务语义；活动会话数和字节数有界。
 func (s *HGService) HGInit(ctx context.Context, owner string, req HGUploadRequest) (HGUploadSession, error) {
-	_, _, err := hgValidateRequest(req)
-	if err != nil || owner == "" || len(owner) > 64 {
+	if owner == "" || len(owner) > 64 {
 		return HGUploadSession{}, HGErrInvalid
+	}
+	if err := s.hgValidateSceneUpload(ctx, req); err != nil {
+		return HGUploadSession{}, err
 	}
 	// 先签名随机键并不写存储；真正进入事务后才持久化该键。
 	asset := uuid.NewString()

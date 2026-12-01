@@ -104,7 +104,10 @@ func hgReviewValid(job hgReviewJob, result Transport.HGReviewResult) bool {
 func hgValidReviewRequest(job hgReviewJob) bool {
 	policy, ok := hgPolicies[job.purpose]
 	_, allowed := policy.mimes[job.mime]
-	if !ok || !allowed || uuid.Validate(job.asset) != nil || job.size < 1 || job.size > policy.max || !hgReviewerSupportedMIME(job.mime, job.size) || job.key != "quarantine/"+strings.ReplaceAll(job.asset, "-", "") || len(job.sha) != 64 {
+	// 自定义场景在创建会话时已用数据库策略核验；审核只使用持久化快照和审核器硬上限，避免编辑/删除场景改变在途任务。
+	if !hgSceneCustom(job.purpose) && (!ok || !allowed || job.size > policy.max) ||
+		uuid.Validate(job.asset) != nil || job.size < 1 || !hgReviewerSupportedMIME(job.mime, job.size) ||
+		job.key != "quarantine/"+strings.ReplaceAll(job.asset, "-", "") || len(job.sha) != 64 {
 		return false
 	}
 	for _, c := range job.sha {

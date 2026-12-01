@@ -24,17 +24,19 @@ func TestHGInventoryRegistersWithoutObjectStore(t *testing.T) {
 	}
 	modules := HGHandlerRegistry.GetRegisteredModules()
 	if len(modules) != 1 || modules[0].BasePath() != hgBasePath {
-		t.Fatalf("未注册只读媒体模块: %v", modules)
+		t.Fatalf("未注册不依赖对象存储的媒体模块: %v", modules)
 	}
 	catalog := HGInventoryRouteCatalog()
-	if len(catalog) != 1 || catalog[0].Path != hgBasePath+"/admin/assets/list" || len(catalog[0].Permissions) != 1 || catalog[0].Permissions[0] != Permission.HGMediaInventoryRead {
-		t.Fatalf("只读路由目录和 IAM 权限未保持一致: %v", catalog)
+	if len(catalog) != 1+len(hgSceneRoutes(nil)) || catalog[0].Path != hgBasePath+"/admin/assets/list" || len(catalog[0].Permissions) != 1 || catalog[0].Permissions[0] != Permission.HGMediaInventoryRead {
+		t.Fatalf("盘点与场景路由目录和 IAM 权限未保持一致: %v", catalog)
 	}
 	for _, tc := range []struct {
 		path string
 		want int
 	}{
 		{"/admin/assets/list", http.StatusBadRequest}, // 未提供客户端头或令牌时不得访问数据库。
+		{"/scenes", http.StatusBadRequest},
+		{"/admin/scenes/list", http.StatusBadRequest},
 		{"/uploads/init", http.StatusNotFound},
 		{"/assets/status", http.StatusNotFound},
 		{"/assets/download", http.StatusNotFound},

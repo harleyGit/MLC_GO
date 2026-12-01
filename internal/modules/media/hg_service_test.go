@@ -52,6 +52,8 @@ func TestHGInitIdempotentReplayAndPayloadConflict(t *testing.T) {
 			if conflict {
 				purpose = "shop_logo"
 			}
+			mock.ExpectQuery("SELECT allowed_mimes,max_size FROM media_scenes").WithArgs(req.Purpose).
+				WillReturnRows(sqlmock.NewRows([]string{"mimes", "max"}).AddRow(`["image/jpeg"]`, 10485760))
 			mock.ExpectBegin()
 			mock.ExpectExec("INSERT IGNORE INTO media_upload_quota").WithArgs("owner").WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectQuery("SELECT owner_id FROM media_upload_quota").WithArgs("owner").WillReturnRows(sqlmock.NewRows([]string{"owner_id"}).AddRow("owner"))
@@ -81,6 +83,8 @@ func TestHGInitPersistsBeforeSigning(t *testing.T) {
 	store := &hgFakeStore{}
 	service, _ := HGNewService(db, store, "mlc-temp")
 	req := hgTestRequest()
+	mock.ExpectQuery("SELECT allowed_mimes,max_size FROM media_scenes").WithArgs(req.Purpose).
+		WillReturnRows(sqlmock.NewRows([]string{"mimes", "max"}).AddRow(`["image/jpeg"]`, 10485760))
 	mock.ExpectBegin()
 	mock.ExpectExec("INSERT IGNORE INTO media_upload_quota").WithArgs("owner").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery("SELECT owner_id FROM media_upload_quota").WithArgs("owner").WillReturnRows(sqlmock.NewRows([]string{"owner_id"}).AddRow("owner"))

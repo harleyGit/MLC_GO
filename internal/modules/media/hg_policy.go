@@ -51,20 +51,27 @@ var hgPolicies = map[string]hgPolicy{
 func hgValidateRequest(req HGUploadRequest) (hgPolicy, string, error) {
 	policy, ok := hgPolicies[req.Purpose]
 	ext, okMIME := policy.mimes[req.MIME]
-	if !ok || !okMIME || req.Size < 1 || req.Size > policy.max || !hgReviewerSupportedMIME(req.MIME, req.Size) || len(req.SHA256) != 64 || len(req.IdempotencyKey) < 1 || len(req.IdempotencyKey) > 64 {
+	if !ok || !okMIME || req.Size < 1 || req.Size > policy.max || !hgReviewerSupportedMIME(req.MIME, req.Size) || !hgValidUploadFields(req) {
 		return hgPolicy{}, "", HGErrInvalid
+	}
+	return policy, ext, nil
+}
+
+func hgValidUploadFields(req HGUploadRequest) bool {
+	if len(req.SHA256) != 64 || len(req.IdempotencyKey) < 1 || len(req.IdempotencyKey) > 64 {
+		return false
 	}
 	for _, c := range req.SHA256 {
 		if !strings.ContainsRune("0123456789abcdef", c) {
-			return hgPolicy{}, "", HGErrInvalid
+			return false
 		}
 	}
 	for _, c := range req.IdempotencyKey {
 		if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-", c) {
-			return hgPolicy{}, "", HGErrInvalid
+			return false
 		}
 	}
-	return policy, ext, nil
+	return true
 }
 
 // hgReviewerSupportedMIME 与现有 IM 审核器的实际接受列表对齐；未获审核支持的 GIF/字幕失败关闭。
