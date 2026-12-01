@@ -15,7 +15,7 @@
 | `POST /api/v1/media/uploads/init` | JWT，本人申请上传；JSON 必填 `purpose`、`mime_type`、`file_size`、`sha256`、`idempotency_key`，直传授权十分钟。 |
 | `POST /api/v1/media/uploads/complete` | JWT，JSON `{ "upload_id": "..." }`；真实长度符合后进入 `processing`，仍不可引用。 |
 | `GET /api/v1/media/scenes` | JWT，分页读取已启用场景；支持 `module`、`cursor`、`limit`，无桶、前缀或访问策略。 |
-| `GET /api/v1/media/admin/scenes/rules` | 场景读写权限；返回可配置 MIME 及各自的字节上限，编辑时可传 `purpose` 查询该场景的限制。 |
+| `GET /api/v1/media/admin/scenes/rules` | 场景读写权限；返回可配置类型的标准 MIME（`mime_type`）、中文展示名（`label`）与字节上限（`max`），编辑时可传 `purpose` 查询该场景的限制。保存时仍提交标准 MIME。 |
 | `GET /api/v1/media/admin/scenes/list` / `detail` | 活动管理员和全局 `media:scene:read`；列表支持模块、编码前缀与游标，详情按 `purpose` 点查。 |
 | `POST /api/v1/media/admin/scenes/create` / `update` / `delete` | 另需 `media:scene:write`。修改与删除须回传 `config_version`；删除是停用并保留编码，不删除资产。 |
 | `GET /api/v1/media/assets/status?asset_id=...` | JWT，查询本人申请元数据和状态。 |

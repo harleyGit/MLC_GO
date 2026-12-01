@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/DATA-DOG/go-sqlmock"
 )
@@ -90,12 +91,12 @@ func TestHGSceneStickerCreateExplainsMIMEAndSize(t *testing.T) {
 
 func TestHGSceneMIMERulesMatchValidation(t *testing.T) {
 	rules, err := hgSceneMIMERules("user_avatar")
-	if err != nil || len(rules) != 3 || !slices.Contains(rules, hgSceneMIMERule{MIME: "image/png", Max: 10 << 20}) ||
+	if err != nil || len(rules) != 3 || !slices.Contains(rules, hgSceneMIMERule{MIME: "image/png", Label: "PNG 图片", Max: 10 << 20}) ||
 		slices.ContainsFunc(rules, func(rule hgSceneMIMERule) bool { return rule.MIME == "application/pdf" }) {
 		t.Fatalf("内置场景规则不正确：%+v %v", rules, err)
 	}
 	rules, err = hgSceneMIMERules("")
-	if err != nil || !slices.Contains(rules, hgSceneMIMERule{MIME: "application/pdf", Max: 128 << 20}) ||
+	if err != nil || !slices.Contains(rules, hgSceneMIMERule{MIME: "application/pdf", Label: "PDF 文档", Max: 128 << 20}) ||
 		slices.ContainsFunc(rules, func(rule hgSceneMIMERule) bool { return rule.MIME == "image/pdf" }) {
 		t.Fatalf("自定义场景规则不正确：%+v %v", rules, err)
 	}
@@ -107,7 +108,7 @@ func TestHGSceneMIMERulesMatchValidation(t *testing.T) {
 		t.Fatalf("客服凭证种子配置必须能原样通过编辑校验：%v", err)
 	}
 	rules, err = hgSceneMIMERules("support_evidence")
-	if err != nil || !slices.Contains(rules, hgSceneMIMERule{MIME: "image/webp", Max: 10 << 20}) {
+	if err != nil || !slices.Contains(rules, hgSceneMIMERule{MIME: "image/webp", Label: "WebP 图片", Max: 10 << 20}) {
 		t.Fatalf("客服凭证编辑表单缺少 WebP 及其上限：%+v %v", rules, err)
 	}
 	job := hgReviewJob{
@@ -127,7 +128,7 @@ func TestHGSceneRulesHTTPReturnsCompleteMIMEOptions(t *testing.T) {
 
 	var response struct {
 		Code  int               `json:"code"`   // 现有客户端使用的成功码。
-		Rules []hgSceneMIMERule `json:"result"` // 表单多选使用的全部 MIME 和上限。
+		Rules []hgSceneMIMERule `json:"result"` // 表单多选使用的全部 MIME、中文名和上限。
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || rec.Code != http.StatusOK ||
 		response.Code != 200 || len(response.Rules) != len(hgReviewerMIMELimits) {
@@ -136,6 +137,9 @@ func TestHGSceneRulesHTTPReturnsCompleteMIMEOptions(t *testing.T) {
 	for _, rule := range response.Rules {
 		if want := hgReviewerMIMELimits[rule.MIME]; want <= 0 || want != rule.Max {
 			t.Fatalf("下拉选项与上传白名单不一致：%+v，预期上限 %d", rule, want)
+		}
+		if !strings.ContainsFunc(rule.Label, func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
+			t.Fatalf("MIME %s 缺少中文展示名：%q", rule.MIME, rule.Label)
 		}
 	}
 }

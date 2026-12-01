@@ -73,9 +73,27 @@ type hgSceneUpdate struct {
 	hgSceneValues
 }
 
+// hgSceneMIMERule 是管理端 GET /admin/scenes/rules 返回的 MIME 表单选项，不用于提交场景配置。
 type hgSceneMIMERule struct {
-	MIME string `json:"mime_type"` // 服务端允许配置且审核器支持的标准 MIME。
-	Max  int64  `json:"max"`       // 此类型的最大字节数，包含内置场景硬上限。
+	MIME  string `json:"mime_type"` // 服务端允许配置且审核器支持的标准 MIME，也是表单提交值。
+	Label string `json:"label"`     // 中文展示名，只用于下拉框，不参与上传校验。
+	Max   int64  `json:"max"`       // 此类型的最大字节数，包含内置场景硬上限。
+}
+
+// hgSceneMIMELabels 仅为审核器已支持的 MIME 提供中文展示名，不决定哪些类型可选。
+var hgSceneMIMELabels = map[string]string{
+	"application/pdf": "PDF 文档",
+	"application/vnd.openxmlformats-officedocument.wordprocessingml.document": "Word 文档（DOCX）",
+	"application/zip": "ZIP 压缩包",
+	"audio/aac":       "AAC 音频",
+	"audio/mp4":       "MP4 音频（M4A）",
+	"audio/mpeg":      "MP3 音频",
+	"audio/ogg":       "OGG 音频",
+	"image/jpeg":      "JPEG 图片",
+	"image/png":       "PNG 图片",
+	"image/webp":      "WebP 图片",
+	"video/mp4":       "MP4 视频",
+	"video/quicktime": "QuickTime 视频（MOV）",
 }
 
 type hgSceneInputError struct {
@@ -120,7 +138,7 @@ func hgSceneMIMERules(purpose string) ([]hgSceneMIMERule, error) {
 	items := make([]hgSceneMIMERule, 0, len(hgReviewerMIMELimits))
 	for _, mime := range slices.Sorted(maps.Keys(hgReviewerMIMELimits)) {
 		if limit := hgSceneMIMECap(purpose, mime); limit > 0 {
-			items = append(items, hgSceneMIMERule{MIME: mime, Max: limit})
+			items = append(items, hgSceneMIMERule{MIME: mime, Label: hgSceneMIMELabels[mime], Max: limit})
 		}
 	}
 	return items, nil
