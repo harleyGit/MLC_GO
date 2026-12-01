@@ -1,6 +1,8 @@
 package media
 
 import (
+	UserJWT "MLC_GO/internal/modules/user/middleware"
+	UserService "MLC_GO/internal/modules/user/service"
 	HGRouter "MLC_GO/internal/pkg/hg_router"
 	SQL "MLC_GO/internal/pkg/mysql/queries"
 	Permission "MLC_GO/internal/pkg/permission"
@@ -23,13 +25,15 @@ func TestHGSceneRoutesProtectedWithoutStorage(t *testing.T) {
 	catalog := HGInventoryRouteCatalog()
 	root := http.NewServeMux()
 	root.Handle(hgBasePath+"/", http.StripPrefix(hgBasePath, (&HGInventoryModule{handler: HGNewHandler(nil)}).Handler()))
-	for _, path := range []string{"/scenes", "/admin/scenes/list", "/admin/scenes/detail", "/admin/scenes/create", "/admin/scenes/update", "/admin/scenes/delete"} {
+	for _, path := range []string{"/scenes", "/admin/scenes/list", "/admin/scenes/detail", "/admin/scenes/rules", "/admin/scenes/create", "/admin/scenes/update", "/admin/scenes/delete"} {
 		method := http.MethodGet
 		var permissions []Permission.HGPermission
 		if strings.HasPrefix(path, "/admin/") {
 			permissions = []Permission.HGPermission{Permission.HGMediaSceneRead}
 		}
-		if path != "/scenes" && !strings.HasSuffix(path, "/list") && !strings.HasSuffix(path, "/detail") {
+		if strings.HasSuffix(path, "/rules") {
+			permissions = append(permissions, Permission.HGMediaSceneWrite)
+		} else if path != "/scenes" && !strings.HasSuffix(path, "/list") && !strings.HasSuffix(path, "/detail") {
 			method = http.MethodPost
 			permissions = append(permissions, Permission.HGMediaSceneWrite)
 		}
@@ -41,6 +45,85 @@ func TestHGSceneRoutesProtectedWithoutStorage(t *testing.T) {
 		root.ServeHTTP(rec, httptest.NewRequest(method, hgBasePath+path, nil))
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("缺少请求头的请求必须由 Guard 拦截：%s = %d", path, rec.Code)
+		}
+	}
+}
+
+func TestHGSceneStickerCreateExplainsMIMEAndSize(t *testing.T) {
+	for _, tc := range []struct {
+		name    string // 测试的输入修正阶段。
+		mimes   string // JSON MIME 数组。
+		max     string // JSON 字节数。
+		want    int    // 预期 HTTP 状态。
+		message string // 客户端可见的具体原因，空表示只检查成功。
+	}{
+		{"非法 PDF", `["image/pdf","image/png","image/webp"]`, "20971520", http.StatusBadRequest, "application/pdf"},
+		{"图片超限", `["image/png","image/webp"]`, "20971520", http.StatusBadRequest, "10 MiB"},
+		{"合法表情包", `["image/png","image/webp"]`, "10485760", http.StatusOK, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := hgMockDB(t)
+			if tc.want == http.StatusOK {
+				mock.ExpectBegin()
+				mock.ExpectExec(regexp.QuoteMeta(SQL.HGMediaSceneCreateSQL)).
+					WithArgs("custom_chat_sticker", "chat", "表情包", "upload/custom_chat_sticker", tc.mimes, 10485760, true).
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectExec(regexp.QuoteMeta(SQL.HGInsertIAMAudit)).
+					WithArgs("admin", "media.scene.create", "media_scene", "custom_chat_sticker", "sticker-fixture", nil).
+					WillReturnResult(sqlmock.NewResult(1, 1))
+				mock.ExpectCommit()
+			}
+			body := `{"purpose":"custom_chat_sticker","label":"表情包","mimes":` + tc.mimes + `,"max":` + tc.max + `,"enabled":true,"module":"chat"}`
+			req := httptest.NewRequest(http.MethodPost, hgBasePath+"/admin/scenes/create", strings.NewReader(body))
+			ctx := context.WithValue(req.Context(), UserJWT.UserIDKey, &UserService.HGClaims{UserID: "admin"})
+			rec := httptest.NewRecorder()
+			HGNewHandler(&HGService{db: db}).hgSceneCreate(rec, req.WithContext(Utils.InjectTID(ctx, "sticker-fixture")))
+			if rec.Code != tc.want || tc.message != "" && !strings.Contains(rec.Body.String(), tc.message) {
+				t.Fatalf("状态=%d，响应=%s", rec.Code, rec.Body.String())
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestHGSceneMIMERulesMatchValidation(t *testing.T) {
+	rules, err := hgSceneMIMERules("user_avatar")
+	if err != nil || len(rules) != 3 || !slices.Contains(rules, hgSceneMIMERule{MIME: "image/png", Max: 10 << 20}) ||
+		slices.ContainsFunc(rules, func(rule hgSceneMIMERule) bool { return rule.MIME == "application/pdf" }) {
+		t.Fatalf("内置场景规则不正确：%+v %v", rules, err)
+	}
+	rules, err = hgSceneMIMERules("")
+	if err != nil || !slices.Contains(rules, hgSceneMIMERule{MIME: "application/pdf", Max: 128 << 20}) ||
+		slices.ContainsFunc(rules, func(rule hgSceneMIMERule) bool { return rule.MIME == "image/pdf" }) {
+		t.Fatalf("自定义场景规则不正确：%+v %v", rules, err)
+	}
+	enabled := true
+	if err = hgSceneValidateValues("support_evidence", hgSceneValues{
+		Name: "客服凭证", MIMEs: []string{"image/png", "application/pdf"}, MaxSize: 20 << 20, Enabled: &enabled,
+	}); err != nil {
+		t.Fatalf("混合场景仍允许 20 MiB 的 PDF，不应把图片的 10 MiB 上限应用到 PDF：%v", err)
+	}
+}
+
+func TestHGSceneRulesHTTPReturnsCompleteMIMEOptions(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, hgBasePath+"/admin/scenes/rules", nil)
+	ctx := context.WithValue(req.Context(), UserJWT.UserIDKey, &UserService.HGClaims{UserID: "admin"})
+	rec := httptest.NewRecorder()
+	HGNewHandler(nil).hgSceneRules(rec, req.WithContext(ctx))
+
+	var response struct {
+		Code  int               `json:"code"`   // 现有客户端使用的成功码。
+		Rules []hgSceneMIMERule `json:"result"` // 表单多选使用的全部 MIME 和上限。
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || rec.Code != http.StatusOK ||
+		response.Code != 200 || len(response.Rules) != len(hgReviewerMIMELimits) {
+		t.Fatalf("规则接口未返回全部支持类型：HTTP %d，响应=%s，解码错误=%v", rec.Code, rec.Body.String(), err)
+	}
+	for _, rule := range response.Rules {
+		if want := hgReviewerMIMELimits[rule.MIME]; want <= 0 || want != rule.Max {
+			t.Fatalf("下拉选项与上传白名单不一致：%+v，预期上限 %d", rule, want)
 		}
 	}
 }

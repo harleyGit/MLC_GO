@@ -16,15 +16,16 @@ import (
 )
 
 func hgSceneRoutes(h *HGHandler) []HGRouter.RouteSpec {
-	var options, list, detail, create, update, remove http.HandlerFunc
+	var options, list, detail, rules, create, update, remove http.HandlerFunc
 	if h != nil {
-		options, list, detail = h.hgSceneOptions, h.hgSceneList, h.hgSceneDetail
+		options, list, detail, rules = h.hgSceneOptions, h.hgSceneList, h.hgSceneDetail, h.hgSceneRules
 		create, update, remove = h.hgSceneCreate, h.hgSceneUpdate, h.hgSceneDelete
 	}
 	return []HGRouter.RouteSpec{
 		HGRouter.NewRouteSpec("media", http.MethodGet, hgBasePath, "/scenes", true, "分页查询已启用的上传场景", options),
 		HGRouter.NewRouteSpec("media", http.MethodGet, hgBasePath, "/admin/scenes/list", true, "分页盘点文件场景", list, Permission.HGMediaSceneRead),
 		HGRouter.NewRouteSpec("media", http.MethodGet, hgBasePath, "/admin/scenes/detail", true, "查询单个文件场景", detail, Permission.HGMediaSceneRead),
+		HGRouter.NewRouteSpec("media", http.MethodGet, hgBasePath, "/admin/scenes/rules", true, "查询场景表单可选的 MIME 类型和大小上限", rules, Permission.HGMediaSceneRead, Permission.HGMediaSceneWrite),
 		HGRouter.NewRouteSpec("media", http.MethodPost, hgBasePath, "/admin/scenes/create", true, "创建自定义文件场景", create, Permission.HGMediaSceneRead, Permission.HGMediaSceneWrite),
 		HGRouter.NewRouteSpec("media", http.MethodPost, hgBasePath, "/admin/scenes/update", true, "修改文件场景的名称和上传限制", update, Permission.HGMediaSceneRead, Permission.HGMediaSceneWrite),
 		HGRouter.NewRouteSpec("media", http.MethodPost, hgBasePath, "/admin/scenes/delete", true, "逻辑删除文件场景，不删除文件", remove, Permission.HGMediaSceneRead, Permission.HGMediaSceneWrite),
@@ -114,6 +115,19 @@ func (h *HGHandler) hgSceneCreate(w http.ResponseWriter, r *http.Request) {
 	hgSceneMutation(h, w, r, h.service.hgSceneCreate)
 }
 
+func (h *HGHandler) hgSceneRules(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.hgUser(w, r); !ok {
+		return
+	}
+	query, err := hgSceneQuery(r, "purpose")
+	if err != nil {
+		hgFailScene(w, r, err)
+		return
+	}
+	items, err := hgSceneMIMERules(query.Get("purpose"))
+	hgSceneResult(w, r, items, err)
+}
+
 func (h *HGHandler) hgSceneUpdate(w http.ResponseWriter, r *http.Request) {
 	hgSceneMutation(h, w, r, h.service.hgSceneUpdate)
 }
@@ -151,7 +165,11 @@ func hgSceneResult[T any](w http.ResponseWriter, r *http.Request, data T, err er
 
 func hgFailScene(w http.ResponseWriter, r *http.Request, err error) {
 	status, result := http.StatusServiceUnavailable, Response.DatabaseError
+	var inputErr *hgSceneInputError
 	switch {
+	case errors.As(err, &inputErr):
+		status, result = http.StatusBadRequest, Response.InvalidParam
+		result.Message = inputErr.message
 	case errors.Is(err, HGErrInvalid):
 		status, result = http.StatusBadRequest, Response.InvalidParam
 		result.Message = "场景编码、名称、文件类型或大小不符合规则"

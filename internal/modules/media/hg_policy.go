@@ -74,16 +74,16 @@ func hgValidUploadFields(req HGUploadRequest) bool {
 	return true
 }
 
-// hgReviewerSupportedMIME 与现有 IM 审核器的实际接受列表对齐；未获审核支持的 GIF/字幕失败关闭。
+// hgReviewerMIMELimits 与现有 IM 审核器对齐，单位字节；未获审核支持的格式不在表内。
+var hgReviewerMIMELimits = map[string]int64{
+	"image/jpeg": 10 << 20, "image/png": 10 << 20, "image/webp": 10 << 20,
+	"video/mp4": 300 << 20, "video/quicktime": 300 << 20,
+	"audio/mpeg": 128 << 20, "audio/ogg": 128 << 20, "audio/mp4": 128 << 20, "audio/aac": 128 << 20,
+	"application/pdf": 128 << 20, "application/zip": 128 << 20,
+	"application/vnd.openxmlformats-officedocument.wordprocessingml.document": 128 << 20,
+}
+
 func hgReviewerSupportedMIME(mime string, size int64) bool {
-	switch mime {
-	case "image/jpeg", "image/png", "image/webp":
-		return size <= 10<<20
-	case "video/mp4", "video/quicktime":
-		return size <= 300<<20
-	case "audio/mpeg", "audio/ogg", "audio/mp4", "audio/aac", "application/pdf", "application/zip", "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
-		return size <= 128<<20
-	default:
-		return false
-	}
+	limit := hgReviewerMIMELimits[mime]
+	return limit > 0 && size <= limit
 }

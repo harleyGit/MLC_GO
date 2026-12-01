@@ -7,6 +7,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -71,6 +73,18 @@ type hgSceneUpdate struct {
 	hgSceneValues
 }
 
+type hgSceneMIMERule struct {
+	MIME string `json:"mime_type"` // 服务端允许配置且审核器支持的标准 MIME。
+	Max  int64  `json:"max"`       // 此类型的最大字节数，包含内置场景硬上限。
+}
+
+type hgSceneInputError struct {
+	message string // 只包含固定公开规则与服务端计算的限制，不包含底层错误。
+}
+
+func (e *hgSceneInputError) Error() string { return e.message }
+func (e *hgSceneInputError) Unwrap() error { return HGErrInvalid }
+
 // hgSceneSeeded 只接管已迁移的十个页面场景；其余既有内部用途保留原有后端行为。
 func hgSceneSeeded(purpose string) bool {
 	switch purpose {
@@ -86,27 +100,59 @@ func hgSceneCustom(purpose string) bool {
 	return strings.HasPrefix(purpose, "custom_") && len(purpose) > len("custom_") && hgSceneCode.MatchString(purpose)
 }
 
+func hgSceneMIMECap(purpose, mime string) int64 {
+	limit := hgReviewerMIMELimits[mime]
+	if purpose == "" || hgSceneCustom(purpose) {
+		return limit
+	}
+	policy := hgPolicies[purpose]
+	if policy.mimes[mime] == "" {
+		return 0
+	}
+	return min(limit, policy.max)
+}
+
+// hgSceneMIMERules 从校验所用的同一白名单构造表单选项，不读场景数据或存储信息。
+func hgSceneMIMERules(purpose string) ([]hgSceneMIMERule, error) {
+	if purpose != "" && !hgSceneCustom(purpose) && !hgSceneSeeded(purpose) {
+		return nil, HGErrInvalid
+	}
+	items := make([]hgSceneMIMERule, 0, len(hgReviewerMIMELimits))
+	for _, mime := range slices.Sorted(maps.Keys(hgReviewerMIMELimits)) {
+		if limit := hgSceneMIMECap(purpose, mime); limit > 0 {
+			items = append(items, hgSceneMIMERule{MIME: mime, Max: limit})
+		}
+	}
+	return items, nil
+}
+
 func hgSceneValidateValues(purpose string, values hgSceneValues) error {
 	name := strings.TrimSpace(values.Name)
 	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 128 || strings.ContainsFunc(name, unicode.IsControl) ||
 		len(values.MIMEs) < 1 || len(values.MIMEs) > 16 || values.MaxSize < 1 || values.Enabled == nil {
 		return HGErrInvalid
 	}
-	policy := hgPolicies[purpose]
-	if !hgSceneCustom(purpose) && (!hgSceneSeeded(purpose) || values.MaxSize > policy.max) {
+	if !hgSceneCustom(purpose) && !hgSceneSeeded(purpose) {
 		return HGErrInvalid
 	}
 	seen := make(map[string]bool, len(values.MIMEs))
-	limitSupported := false
+	var limit int64
 	for _, mime := range values.MIMEs {
-		if seen[mime] || !hgReviewerSupportedMIME(mime, 1) || !hgSceneCustom(purpose) && policy.mimes[mime] == "" {
-			return HGErrInvalid
+		if mime == "image/pdf" {
+			return &hgSceneInputError{message: "PDF 的 MIME 类型是 application/pdf，不是 image/pdf；若仅上传图片，请移除 PDF"}
+		}
+		if seen[mime] {
+			return &hgSceneInputError{message: "文件 MIME 类型不能重复"}
+		}
+		mimeLimit := hgSceneMIMECap(purpose, mime)
+		if mimeLimit == 0 {
+			return &hgSceneInputError{message: "场景包含不支持的 MIME 类型，请从允许类型中选择"}
 		}
 		seen[mime] = true
-		limitSupported = limitSupported || hgReviewerSupportedMIME(mime, values.MaxSize)
+		limit = max(limit, mimeLimit)
 	}
-	if !limitSupported {
-		return HGErrInvalid
+	if values.MaxSize > limit {
+		return &hgSceneInputError{message: fmt.Sprintf("所选文件类型的场景上限最多为 %d MiB，请降低文件大小上限", limit/(1<<20))}
 	}
 	return nil
 }
@@ -219,8 +265,11 @@ func (s *HGService) hgSceneDetail(ctx context.Context, purpose string) (hgSceneR
 }
 
 func (s *HGService) hgSceneCreate(ctx context.Context, actor string, req hgSceneCreate) error {
-	if !hgSceneCustom(req.Purpose) || !slices.Contains(hgSceneModules, req.Module) || hgSceneValidateValues(req.Purpose, req.hgSceneValues) != nil {
+	if !hgSceneCustom(req.Purpose) || !slices.Contains(hgSceneModules, req.Module) {
 		return HGErrInvalid
+	}
+	if err := hgSceneValidateValues(req.Purpose, req.hgSceneValues); err != nil {
+		return err
 	}
 	raw, err := json.Marshal(req.MIMEs)
 	if err != nil {
@@ -231,8 +280,11 @@ func (s *HGService) hgSceneCreate(ctx context.Context, actor string, req hgScene
 }
 
 func (s *HGService) hgSceneUpdate(ctx context.Context, actor string, req hgSceneUpdate) error {
-	if req.Version == 0 || hgSceneValidateValues(req.Purpose, req.hgSceneValues) != nil {
+	if req.Version == 0 {
 		return HGErrInvalid
+	}
+	if err := hgSceneValidateValues(req.Purpose, req.hgSceneValues); err != nil {
+		return err
 	}
 	raw, err := json.Marshal(req.MIMEs)
 	if err != nil {
