@@ -13,14 +13,15 @@ import (
 
 // HGInventoryItem 是管理端元数据盘点协议；旧来源只报告记录，不授予对象读取、引用或迁移权限。
 type HGInventoryItem struct {
-	Source    string `json:"source"`                // new 或四种 legacy_* 来源；每一来源独立按主键倒序分页。
-	ID        string `json:"id"`                    // 来源内主键（新资源 UUID、旧 IM 十六进制 ID 或旧表数字 ID），不可用于跨来源操作。
-	Kind      string `json:"kind"`                  // image/video/audio/file；由 MIME 或旧来源分类，不代表审核通过。
-	Purpose   string `json:"purpose"`               // 新媒体业务用途；旧来源为对应的 legacy_* 标记。
-	MIME      string `json:"mime_type"`             // 声明 MIME；旧头像/商品没有此字段时为空，不能据此预览。
-	Size      uint64 `json:"file_size"`             // 已登记字节数；旧头像/商品未知时为零，不表示空文件。
-	Status    string `json:"status"`                // 新媒体状态或 legacy: 原来源状态；旧状态绝不等同新媒体 ready。
-	OwnedByMe bool   `json:"owned_by_me,omitempty"` // 只在本人新资源显示；不会返回其他人的归属信息。
+	Source    string `json:"source"`                  // new 或四种 legacy_* 来源；每一来源独立按主键倒序分页。
+	ID        string `json:"id"`                      // 来源内主键（新资源 UUID、旧 IM 十六进制 ID 或旧表数字 ID），不可用于跨来源操作。
+	Kind      string `json:"kind"`                    // image/video/audio/file；由 MIME 或旧来源分类，不代表审核通过。
+	Purpose   string `json:"purpose"`                 // 新媒体业务用途；旧来源为对应的 legacy_* 标记。
+	MIME      string `json:"mime_type"`               // 声明 MIME；旧头像/商品没有此字段时为空，不能据此预览。
+	Size      uint64 `json:"file_size"`               // 已登记字节数；旧头像/商品未知时为零，不表示空文件。
+	Status    string `json:"status"`                  // 新媒体状态或 legacy: 原来源状态；旧状态绝不等同新媒体 ready。
+	OwnedByMe bool   `json:"owned_by_me,omitempty"`   // 只在本人新资源显示；不会返回其他人的归属信息。
+	UndoUntil int64  `json:"undo_until_ms,omitempty"` // 管理删除的撤销截止 Unix 毫秒；不适用或已过期时不返回。
 }
 
 // HGInventoryPage 按固定来源顺序逐来源主键倒序游标分页；next_cursor 为空表示已遍历已知来源。
@@ -205,9 +206,11 @@ func hgScanInventoryRow(rows *sql.Rows, source int) (HGInventoryItem, error) {
 	item := HGInventoryItem{Source: hgInventorySources[source]}
 	switch source {
 	case 0:
-		if err := rows.Scan(&item.ID, &item.Purpose, &item.MIME, &item.Size, &item.Status, &item.OwnedByMe); err != nil {
+		var undoUntil sql.NullInt64
+		if err := rows.Scan(&item.ID, &item.Purpose, &item.MIME, &item.Size, &item.Status, &item.OwnedByMe, &undoUntil); err != nil {
 			return item, err
 		}
+		item.UndoUntil = undoUntil.Int64
 		item.Kind = hgInventoryMIMEKind(item.MIME)
 	case 1:
 		var id uint64

@@ -80,10 +80,11 @@ const (
 	HGMediaLegacyIMSampleSQL     = `SELECT owner_id,conversation_id,object_key,immutable_key,state FROM im_private_attachment ORDER BY id LIMIT 100`
 	// 盘点按固定来源顺序和各自主键倒序推进，每次 LIMIT 由服务端限制 <= 51；不扫描对象内容或返回 owner/key/URL。
 	// 新媒体无类别走 PRIMARY(asset_id)，按种类走 idx_media_inventory_kind(media_kind,asset_id)；迁移 000073 未执行时失败关闭。
-	HGMediaInventoryNewAllFirstSQL  = `SELECT asset_id,purpose,mime_type,file_size,status,(owner_id=?) FROM media_assets ORDER BY asset_id DESC LIMIT ?`
-	HGMediaInventoryNewAllSQL       = `SELECT asset_id,purpose,mime_type,file_size,status,(owner_id=?) FROM media_assets WHERE asset_id<? ORDER BY asset_id DESC LIMIT ?`
-	HGMediaInventoryNewKindFirstSQL = `SELECT asset_id,purpose,mime_type,file_size,status,(owner_id=?) FROM media_assets WHERE media_kind=? ORDER BY asset_id DESC LIMIT ?`
-	HGMediaInventoryNewKindSQL      = `SELECT asset_id,purpose,mime_type,file_size,status,(owner_id=?) FROM media_assets WHERE media_kind=? AND asset_id<? ORDER BY asset_id DESC LIMIT ?`
+	hgMediaInventoryColumnsSQL      = `SELECT asset_id,purpose,mime_type,file_size,status,(owner_id=?),` + hgMediaUndoUntilColumnSQL + ` FROM media_assets`
+	HGMediaInventoryNewAllFirstSQL  = hgMediaInventoryColumnsSQL + ` ORDER BY asset_id DESC LIMIT ?`
+	HGMediaInventoryNewAllSQL       = hgMediaInventoryColumnsSQL + ` WHERE asset_id<? ORDER BY asset_id DESC LIMIT ?`
+	HGMediaInventoryNewKindFirstSQL = hgMediaInventoryColumnsSQL + ` WHERE media_kind=? ORDER BY asset_id DESC LIMIT ?`
+	HGMediaInventoryNewKindSQL      = hgMediaInventoryColumnsSQL + ` WHERE media_kind=? AND asset_id<? ORDER BY asset_id DESC LIMIT ?`
 	// 旧商品与视频均按 PRIMARY(id) 游标；视频源只对应 video 类型，商品图片只对应 image。
 	HGMediaInventoryMallFirstSQL  = `SELECT id,status FROM mall_product_image ORDER BY id DESC LIMIT ?`
 	HGMediaInventoryMallSQL       = `SELECT id,status FROM mall_product_image WHERE id<? ORDER BY id DESC LIMIT ?`
@@ -111,12 +112,35 @@ const (
 	HGMediaAdminDeleteAssetSQL = `SELECT owner_id,purpose,mime_type,object_key,bucket,status,sealed_key FROM media_assets WHERE asset_id=? FOR UPDATE`
 	// 逻辑标记立即生效；对象至少保留 15 分钟，覆盖此前最长 10 分钟的 PUT 签名及时间偏差。
 	HGMediaAdminDeleteQueueSQL = `INSERT INTO media_delete_jobs (asset_id,bucket,object_key,execute_after,updated_at)
-	  VALUES (?,?,?,DATE_ADD(NOW(3),INTERVAL 15 MINUTE),NOW(3))`
+	  VALUES (?,?,?,DATE_ADD(NOW(3),INTERVAL 15 MINUTE),NOW(3)),(?,?,?,DATE_ADD(NOW(3),INTERVAL 15 MINUTE),NOW(3))`
 	// 管理申请与任务同事务落审计；通过 idx_iam_audit_target_time 点查单资源，旧申请与自动过期不含硬删除意图。
-	HGMediaAdminPurgeRequestedSQL = `SELECT EXISTS(SELECT 1 FROM iam_audit_logs WHERE target_type=? AND target_id=? AND action=?
-	  AND JSON_CONTAINS(detail,'{"purge_asset":true}') LIMIT 1)`
+	hgMediaLastDeleteAuditSQL     = ` FROM iam_audit_logs WHERE target_type='media_asset' AND target_id=`
+	hgMediaLastDeleteOrderSQL     = ` AND action IN ('media.asset.delete','media.asset.delete.undo') ORDER BY created_at DESC,id DESC LIMIT 1`
+	HGMediaAdminPurgeRequestedSQL = `SELECT COALESCE((SELECT action='media.asset.delete' AND JSON_CONTAINS(detail,'{"purge_asset":true}')` +
+		hgMediaLastDeleteAuditSQL + `?` + hgMediaLastDeleteOrderSQL + `),0)`
 	// 仅对有管理删除历史的资源补删；不把自动过期记录改成硬删除。
-	HGMediaAdminDeleteHistorySQL = `SELECT EXISTS(SELECT 1 FROM iam_audit_logs WHERE target_type=? AND target_id=? AND action=? LIMIT 1)`
+	HGMediaAdminDeleteHistorySQL = `SELECT COALESCE((SELECT action='media.asset.delete'` +
+		hgMediaLastDeleteAuditSQL + `?` + hgMediaLastDeleteOrderSQL + `),0)`
+	HGMediaAdminUndoStateSQL = `SELECT (SELECT IF(action='media.asset.delete',JSON_UNQUOTE(JSON_EXTRACT(detail,'$.previous_status')),NULL)` +
+		hgMediaLastDeleteAuditSQL + `?` + hgMediaLastDeleteOrderSQL + `)`
+	// 每次只点查单资源的两件任务；盘点仅对 deleting 行求值，不对每行单独发请求。
+	hgMediaUndoDeadlineSQL = `SELECT IF(COUNT(*)=2,CAST(UNIX_TIMESTAMP(MIN(j.execute_after))*1000 AS UNSIGNED),NULL)
+	  FROM media_delete_jobs j WHERE j.status='pending' AND j.attempts=0 AND j.execute_after>NOW(3) AND j.asset_id=`
+	hgMediaUndoUntilColumnSQL = `CASE WHEN media_assets.status='deleting' AND
+	  (SELECT action='media.asset.delete' AND JSON_UNQUOTE(JSON_EXTRACT(detail,'$.previous_status')) IN ('ready','failed')` +
+		hgMediaLastDeleteAuditSQL + `media_assets.asset_id` + hgMediaLastDeleteOrderSQL + `)
+	  THEN (` + hgMediaUndoDeadlineSQL + `media_assets.asset_id) END`
+	HGMediaAdminUndoDeadlineSQL = `SELECT ` + hgMediaUndoUntilColumnSQL + ` FROM media_assets WHERE asset_id=?`
+	// 先锁资源，再按唯一对象键锁两件任务；当前租约或任何重试都禁止撤销。
+	HGMediaAdminUndoLockJobsSQL = `SELECT job_id FROM media_delete_jobs
+	  WHERE bucket=? AND object_key IN (?,?) AND asset_id=? AND status='pending' AND attempts=0
+	  ORDER BY job_id FOR UPDATE`
+	// 持有两件任务的锁后重新按数据库时间判断；使用截止时间作为请求版本，拒绝过期页面撤销新的删除申请。
+	HGMediaAdminUndoDeleteJobsSQL = `DELETE FROM media_delete_jobs WHERE job_id IN (?,?) AND asset_id=?
+	  AND status='pending' AND attempts=0 AND execute_after>NOW(3)
+	  AND CAST(UNIX_TIMESTAMP(execute_after)*1000 AS UNSIGNED)=?`
+	HGMediaAdminUndoAssetSQL   = `UPDATE media_assets SET status=?,updated_at=NOW(3) WHERE asset_id=? AND status='deleting'`
+	HGMediaAdminUndoSessionSQL = `UPDATE media_upload_sessions SET status=? WHERE asset_id=? AND status='deleting'`
 	// 通过 uk_media_delete_object 核对当前桶内的两件已成功任务，再按资源主键硬删除；引用保护走 idx_media_ref_asset。
 	HGMediaAdminPurgeDoneObjectsSQL = `SELECT COUNT(*) FROM media_delete_jobs WHERE asset_id=? AND bucket=? AND object_key IN (?,?) AND status='done'`
 	HGMediaAdminPurgeAssetSQL       = `DELETE FROM media_assets WHERE asset_id=? AND status=?

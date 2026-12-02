@@ -47,6 +47,7 @@ func TestHGMediaAdminActionsProtectedRoutes(t *testing.T) {
 		{hgBasePath + "/admin/assets/preview", http.MethodGet, Permission.HGMediaAssetPreview},
 		{hgBasePath + "/admin/assets/download", http.MethodGet, Permission.HGMediaAssetPreview},
 		{hgBasePath + "/admin/assets/delete", http.MethodPost, Permission.HGMediaAssetDelete},
+		{hgBasePath + "/admin/assets/delete/undo", http.MethodPost, Permission.HGMediaAssetDelete},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			match := slices.IndexFunc(full, func(item HGRouter.RouteCatalogItem) bool { return item.Path == tc.path })
@@ -251,23 +252,27 @@ func TestHGMediaAdminDeleteQueuesAndAuditsOrLeavesStateUnchanged(t *testing.T) {
 				mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaHasRefSQL)).WithArgs(hgAdminActionAsset).
 					WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
 				mock.ExpectRollback()
-			case tc.want != nil || tc.status == "deleting":
+			case tc.want != nil:
+				mock.ExpectRollback()
+			case tc.status == "deleting":
+				mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaAdminUndoDeadlineSQL)).WithArgs(hgAdminActionAsset).
+					WillReturnRows(sqlmock.NewRows([]string{"deadline"}).AddRow(1796200000000))
 				mock.ExpectRollback()
 			default:
 				mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaHasRefSQL)).WithArgs(hgAdminActionAsset).WillReturnError(sql.ErrNoRows)
 				mock.ExpectExec(regexp.QuoteMeta(SQL.HGMediaExpireAssetSQL)).WithArgs(hgAdminActionAsset).WillReturnResult(sqlmock.NewResult(0, 1))
 				mock.ExpectExec(regexp.QuoteMeta(SQL.HGMediaExpireSessionSQL)).WithArgs("upload").WillReturnResult(sqlmock.NewResult(0, 1))
-				for _, object := range []string{key, sealed} {
-					mock.ExpectExec(regexp.QuoteMeta(SQL.HGMediaAdminDeleteQueueSQL)).
-						WithArgs(hgAdminActionAsset, "mlc-temp", object).WillReturnResult(sqlmock.NewResult(1, 1))
-				}
+				mock.ExpectExec(regexp.QuoteMeta(SQL.HGMediaAdminDeleteQueueSQL)).
+					WithArgs(hgAdminActionAsset, "mlc-temp", key, hgAdminActionAsset, "mlc-temp", sealed).WillReturnResult(sqlmock.NewResult(1, 2))
 				mock.ExpectExec(regexp.QuoteMeta(SQL.HGInsertIAMAudit)).
-					WithArgs(tc.actor, "media.asset.delete", "media_asset", hgAdminActionAsset, "test-request", `{"status":"deleting","purge_asset":true}`).
+					WithArgs(tc.actor, "media.asset.delete", "media_asset", hgAdminActionAsset, "test-request", `{"status":"deleting","purge_asset":true,"previous_status":"`+tc.status+`"}`).
 					WillReturnResult(sqlmock.NewResult(1, 1))
+				mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaAdminUndoDeadlineSQL)).WithArgs(hgAdminActionAsset).
+					WillReturnRows(sqlmock.NewRows([]string{"deadline"}).AddRow(1796200000000))
 				mock.ExpectCommit()
 			}
 			result, err := service.hgDeleteAdminAsset(Utils.InjectTID(context.Background(), "test-request"), tc.actor, hgAdminActionAsset)
-			if !errors.Is(err, tc.want) || tc.want == nil && (result.AssetID != hgAdminActionAsset || result.Status != "deleting") {
+			if !errors.Is(err, tc.want) || tc.want == nil && (result.AssetID != hgAdminActionAsset || result.Status != "deleting" || result.UndoUntil != 1796200000000) {
 				t.Fatalf("删除结果=%+v，错误=%v，期望错误=%v", result, err, tc.want)
 			}
 			if err := mock.ExpectationsWereMet(); err != nil {
@@ -305,12 +310,12 @@ func TestHGMediaAdminDeleteCompletedAsset(t *testing.T) {
 				assetQuery.WillReturnRows(sqlmock.NewRows([]string{"owner", "purpose", "mime", "key", "bucket", "status", "sealed"}).
 					AddRow("owner", tc.purpose, tc.mime, key, "mlc-temp", "deleted", sealed))
 				mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaAdminDeleteHistorySQL)).
-					WithArgs("media_asset", asset, "media.asset.delete").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(tc.managed))
+					WithArgs(asset).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(tc.managed))
 			default:
 				assetQuery.WillReturnError(sql.ErrNoRows)
 				if tc.purpose != "chat_file" {
 					mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaAdminPurgeRequestedSQL)).
-						WithArgs("media_asset", asset, "media.asset.delete").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(tc.managed))
+						WithArgs(asset).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(tc.managed))
 				}
 			}
 			if tc.assetExists && tc.managed {

@@ -55,14 +55,16 @@ func hgUploadRoutes(hgInit, hgComplete http.HandlerFunc) []HGRouter.RouteSpec {
 }
 
 func hgAdminActionRoutes(h *HGHandler) []HGRouter.RouteSpec {
-	var preview, download, deleteAsset http.HandlerFunc
+	var preview, download, deleteAsset, undoDelete http.HandlerFunc
 	if h != nil {
 		preview, download, deleteAsset = h.hgAdminPreview, h.hgAdminDownload, h.hgAdminDelete
+		undoDelete = h.hgAdminUndoDelete
 	}
 	return []HGRouter.RouteSpec{
 		HGRouter.NewRouteSpec("media", http.MethodGet, hgBasePath, "/admin/assets/preview", true, "预览符合归属和审核要求的新媒体", preview, Permission.HGMediaInventoryRead, Permission.HGMediaAssetPreview),
 		HGRouter.NewRouteSpec("media", http.MethodGet, hgBasePath, "/admin/assets/download", true, "下载本人已审核且未绑定业务的新媒体附件", download, Permission.HGMediaInventoryRead, Permission.HGMediaAssetPreview),
 		HGRouter.NewRouteSpec("media", http.MethodPost, hgBasePath, "/admin/assets/delete", true, "申请单个无引用的新媒体异步清理", deleteAsset, Permission.HGMediaInventoryRead, Permission.HGMediaAssetDelete),
+		HGRouter.NewRouteSpec("media", http.MethodPost, hgBasePath, "/admin/assets/delete/undo", true, "在保护期内撤销单个媒体删除申请", undoDelete, Permission.HGMediaInventoryRead, Permission.HGMediaAssetDelete),
 	}
 }
 

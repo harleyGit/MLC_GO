@@ -290,7 +290,7 @@ func TestHGMediaDeleteWorkerOnlyPurgesAfterBothObjects(t *testing.T) {
 			mock.ExpectExec(regexp.QuoteMeta(SQL.HGMediaMarkDeleteJobFinalizedSQL)).WithArgs(jobID).WillReturnResult(sqlmock.NewResult(0, 1))
 		} else {
 			remaining.WillReturnError(sql.ErrNoRows)
-			mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaAdminPurgeRequestedSQL)).WithArgs("media_asset", asset, "media.asset.delete").
+			mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaAdminPurgeRequestedSQL)).WithArgs(asset).
 				WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 			mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaAdminPurgeDoneObjectsSQL)).WithArgs(asset, "mlc-temp", keys[0], keys[1]).
 				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
@@ -333,7 +333,7 @@ func TestHGMediaDeleteRecoveryRetainsExpiredAndIncompleteAssets(t *testing.T) {
 				WillReturnRows(sqlmock.NewRows([]string{"job_id", "asset_id"}).AddRow(1, asset))
 			hgExpectDeletingAsset(mock, asset)
 			mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaDeleteRemainingSQL)).WithArgs(asset).WillReturnError(sql.ErrNoRows)
-			mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaAdminPurgeRequestedSQL)).WithArgs("media_asset", asset, "media.asset.delete").
+			mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaAdminPurgeRequestedSQL)).WithArgs(asset).
 				WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(tc.managed))
 			if tc.managed {
 				mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaAdminPurgeDoneObjectsSQL)).

@@ -26,8 +26,9 @@ type hgAdminReadResult struct {
 }
 
 type hgAdminDeleteResult struct {
-	AssetID string `json:"asset_id"` // 本次提交的新媒体 UUID。
-	Status  string `json:"status"`   // deleting 表示已入队，deleted 表示此前已清理；不是同步删除。
+	AssetID   string `json:"asset_id"`                // 本次提交的新媒体 UUID。
+	Status    string `json:"status"`                  // deleting 表示已入队，deleted 表示此前已清理；不是同步删除。
+	UndoUntil int64  `json:"undo_until_ms,omitempty"` // 可撤销管理申请的 Unix 毫秒截止时间；不可撤销时省略。
 }
 
 const (
@@ -67,7 +68,7 @@ func hgAdminCanDeletePurpose(actor, owner, purpose, contentType string) bool {
 // hgAdminPurgeRequested 从与任务原子提交的审计识别管理端硬删除请求，自动清理不带此意图。
 func hgAdminPurgeRequested(ctx context.Context, tx *sql.Tx, asset string) (bool, error) {
 	var requested bool
-	err := tx.QueryRowContext(ctx, SQL.HGMediaAdminPurgeRequestedSQL, hgAdminAssetDeleteTarget, asset, hgAdminAssetDeleteAction).Scan(&requested)
+	err := tx.QueryRowContext(ctx, SQL.HGMediaAdminPurgeRequestedSQL, asset).Scan(&requested)
 	return requested, err
 }
 
@@ -170,13 +171,13 @@ func (s *HGService) hgDeleteAdminAsset(ctx context.Context, actor, asset string)
 	}
 	sealedKey := "sealed/" + suffix
 	ownedFile := owner == actor && hgAdminFileExtension(purpose, contentType) != ""
-	if owner == "" || owner != sessionOwner || purpose != sessionPurpose || key != sessionKey ||
+	if owner == "" || owner != sessionOwner || purpose != sessionPurpose || contentType != sessionMIME || key != sessionKey ||
 		bucket != s.bucket || key != "quarantine/"+suffix || sealed.Valid && sealed.String != sealedKey ||
 		!hgAdminCanDeletePurpose(actor, owner, purpose, contentType) {
 		return result, HGErrNotFound
 	}
 	if status == sessionStatus && status == "deleting" {
-		return hgAdminDeleteResult{AssetID: asset, Status: status}, nil
+		return hgAdminPendingDelete(ctx, tx, asset)
 	}
 	if status == sessionStatus && status == "deleted" {
 		return s.hgPurgePreviouslyDeleted(ctx, tx, actor, asset)
@@ -196,24 +197,33 @@ func (s *HGService) hgDeleteAdminAsset(ctx context.Context, actor, asset string)
 	if err = hgAdminDeleteTransition(ctx, tx, asset, upload); err != nil {
 		return result, err
 	}
-	for _, object := range [...]string{key, sealedKey} {
-		if _, err = tx.ExecContext(ctx, SQL.HGMediaAdminDeleteQueueSQL, asset, bucket, object); err != nil {
-			return result, err
-		}
+	if _, err = tx.ExecContext(ctx, SQL.HGMediaAdminDeleteQueueSQL, asset, bucket, key, asset, bucket, sealedKey); err != nil {
+		return result, err
 	}
-	if err = hgAuditAdminPurge(ctx, tx, actor, asset, `{"status":"deleting","purge_asset":true}`); err != nil {
+	detail := `{"status":"deleting","purge_asset":true,"previous_status":"` + status + `"}` // 仅 ready/failed 可走到这里。
+	if err = hgAuditAdminDelete(ctx, tx, actor, asset, hgAdminAssetDeleteAction, detail); err != nil {
+		return result, err
+	}
+	result, err = hgAdminPendingDelete(ctx, tx, asset)
+	if err != nil {
 		return result, err
 	}
 	if err = tx.Commit(); err != nil {
 		return result, err
 	}
-	return hgAdminDeleteResult{AssetID: asset, Status: "deleting"}, nil
+	return result, nil
+}
+
+func hgAdminPendingDelete(ctx context.Context, tx *sql.Tx, asset string) (hgAdminDeleteResult, error) {
+	var deadline sql.NullInt64
+	err := tx.QueryRowContext(ctx, SQL.HGMediaAdminUndoDeadlineSQL, asset).Scan(&deadline)
+	return hgAdminDeleteResult{AssetID: asset, Status: "deleting", UndoUntil: deadline.Int64}, err
 }
 
 // hgPurgePreviouslyDeleted 仅在显式重提历史管理删除时补删主记录，不重新提交 S3 删除。
 func (s *HGService) hgPurgePreviouslyDeleted(ctx context.Context, tx *sql.Tx, actor, asset string) (hgAdminDeleteResult, error) {
 	var managed bool
-	err := tx.QueryRowContext(ctx, SQL.HGMediaAdminDeleteHistorySQL, hgAdminAssetDeleteTarget, asset, hgAdminAssetDeleteAction).Scan(&managed)
+	err := tx.QueryRowContext(ctx, SQL.HGMediaAdminDeleteHistorySQL, asset).Scan(&managed)
 	if err != nil {
 		return hgAdminDeleteResult{}, err
 	}
@@ -224,7 +234,7 @@ func (s *HGService) hgPurgePreviouslyDeleted(ctx context.Context, tx *sql.Tx, ac
 	if err = s.hgPurgeAdminAsset(ctx, tx, asset, "deleted"); err != nil {
 		return hgAdminDeleteResult{}, err
 	}
-	if err = hgAuditAdminPurge(ctx, tx, actor, asset, `{"status":"deleted","purge_asset":true}`); err != nil {
+	if err = hgAuditAdminDelete(ctx, tx, actor, asset, hgAdminAssetDeleteAction, `{"status":"deleted","purge_asset":true}`); err != nil {
 		return hgAdminDeleteResult{}, err
 	}
 	if _, err = tx.ExecContext(ctx, SQL.HGMediaMarkFinalizedSQL, asset); err != nil {
@@ -236,12 +246,12 @@ func (s *HGService) hgPurgePreviouslyDeleted(ctx context.Context, tx *sql.Tx, ac
 	return result, nil
 }
 
-func hgAuditAdminPurge(ctx context.Context, tx *sql.Tx, actor, asset, detail string) error {
+func hgAuditAdminDelete(ctx context.Context, tx *sql.Tx, actor, asset, action, detail string) error {
 	trace := Utils.From(ctx)
 	if trace == "" || len(trace) > 64 {
 		trace = Utils.GenerateTID()
 	}
-	_, err := tx.ExecContext(ctx, SQL.HGInsertIAMAudit, actor, hgAdminAssetDeleteAction, hgAdminAssetDeleteTarget, asset, trace, detail)
+	_, err := tx.ExecContext(ctx, SQL.HGInsertIAMAudit, actor, action, hgAdminAssetDeleteTarget, asset, trace, detail)
 	return err
 }
 
