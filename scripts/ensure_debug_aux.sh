@@ -12,6 +12,11 @@ if [[ "${SERVER_ENV:-debug}" != "debug" ]]; then
     exit 1
 fi
 
+if ! python3 --version >/dev/null 2>&1; then
+    echo "[ERROR] debug 辅助服务检查需要可用的 Python 3" >&2
+    exit 1
+fi
+
 # 只读取所需的非敏感开关和监听地址，不 source 含凭据的本机配置文件。
 hg_setting() {
     local name="$1" file value
@@ -39,8 +44,26 @@ hg_ready() {
         result="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 "${url}" 2>/dev/null)" || return 1
         [[ "${result}" == "204" ]]
     else
-        result="$(curl -fsS --max-time 2 "${url}" 2>/dev/null)" || return 1
-        [[ "${result}" == *'"status":"healthy"'* ]]
+        # 直连本机 /healthz，按默认的 JSON 响应信封判断，不依赖缩进。
+        curl -q --noproxy '*' -fsS --max-time 2 -w '\n%{http_code}' "${url}" 2>/dev/null | python3 -c '
+import json
+import sys
+
+# 正文和 curl 追加的 HTTP 状态行合计不得超过 4 KiB。
+raw = sys.stdin.buffer.read(4097)
+body, _, status = raw.rpartition(b"\n")
+if len(raw) > 4096 or status != b"200":
+    sys.exit(1)
+
+try:
+    payload = json.loads(body)
+except (ValueError, RecursionError):
+    sys.exit(1)
+if not isinstance(payload, dict) or payload.get("code") != 200:
+    sys.exit(1)
+health = payload.get("result")
+sys.exit(0 if isinstance(health, dict) and health.get("status") == "healthy" else 1)
+'
     fi
 }
 
