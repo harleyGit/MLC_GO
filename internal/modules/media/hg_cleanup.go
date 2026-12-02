@@ -184,19 +184,29 @@ func (s *HGService) hgFinishDelete(ctx context.Context, job hgDeleteJob, status 
 	if status != "done" {
 		return nil
 	}
-	// 不在持有 job 锁时获取 asset 锁，避免与过期任务的 asset -> job 顺序形成环。
-	return s.hgFinalizeDeleted(ctx, job.asset)
+	// 不在持有 job 锁时获取会话和资源锁，避免与过期任务的会话 -> 资源 -> job 锁顺序形成环。
+	return s.hgFinalizeDeleted(ctx, job.id, job.asset)
 }
 
-func (s *HGService) hgFinalizeDeleted(ctx context.Context, asset string) error {
+func (s *HGService) hgFinalizeDeleted(ctx context.Context, jobID uint64, asset string) error {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	// 与管理删除、审核、绑定和过期清理保持相同锁顺序。
+	var sessionState string
+	if err = tx.QueryRowContext(ctx, SQL.HGMediaReferenceSessionSQL, asset).Scan(&sessionState); err != nil {
+		return err
+	}
 	var state string
 	var sealed sql.NullString
-	if err = tx.QueryRowContext(ctx, SQL.HGMediaExpireAssetLockSQL, asset).Scan(&state, &sealed); err != nil {
+	err = tx.QueryRowContext(ctx, SQL.HGMediaExpireAssetLockSQL, asset).Scan(&state, &sealed)
+	if errors.Is(err, sql.ErrNoRows) && sessionState == "deleted" {
+		// 另一 worker 已提交硬删除；同事务已核对全部任务。
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	if state == "deleted" {
@@ -205,13 +215,14 @@ func (s *HGService) hgFinalizeDeleted(ctx context.Context, asset string) error {
 		}
 		return tx.Commit()
 	}
-	if state != "deleting" {
+	if state != "deleting" || sessionState != "deleting" {
 		return HGErrConflict
 	}
 	var remaining int
 	err = tx.QueryRowContext(ctx, SQL.HGMediaDeleteRemainingSQL, asset).Scan(&remaining)
 	if err == nil {
-		if _, err = tx.ExecContext(ctx, SQL.HGMediaMarkFinalizedSQL, asset); err != nil {
+		// 只确认当前任务。其他任务可能刚变成 done，须留待其 worker 或修复循环完成资源清理。
+		if _, err = tx.ExecContext(ctx, SQL.HGMediaMarkDeleteJobFinalizedSQL, jobID); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -219,7 +230,15 @@ func (s *HGService) hgFinalizeDeleted(ctx context.Context, asset string) error {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, SQL.HGMediaDeleteFinalAssetSQL, asset); err != nil {
+	purge, err := hgAdminPurgeRequested(ctx, tx, asset)
+	if err != nil {
+		return err
+	}
+	if purge {
+		if err = s.hgPurgeAdminAsset(ctx, tx, asset, state); err != nil {
+			return err
+		}
+	} else if _, err = tx.ExecContext(ctx, SQL.HGMediaDeleteFinalAssetSQL, asset); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, SQL.HGMediaDeleteFinalSessionSQL, asset); err != nil {
@@ -231,15 +250,39 @@ func (s *HGService) hgFinalizeDeleted(ctx context.Context, asset string) error {
 	return tx.Commit()
 }
 
+func (s *HGService) hgPurgeAdminAsset(ctx context.Context, tx *sql.Tx, asset, state string) error {
+	suffix := strings.ReplaceAll(asset, "-", "")
+	var done int
+	if err := tx.QueryRowContext(ctx, SQL.HGMediaAdminPurgeDoneObjectsSQL, asset, s.bucket, "quarantine/"+suffix, "sealed/"+suffix).Scan(&done); err != nil {
+		return err
+	}
+	if done != 2 {
+		return HGErrConflict
+	}
+	res, err := tx.ExecContext(ctx, SQL.HGMediaAdminPurgeAssetSQL, asset, state, asset)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return HGErrConflict
+	}
+	return nil
+}
+
 // hgRecoverFinalized 修复“最后一个 S3 删除成功、DB 标记完成后进程退出”的一致性窗口。
 func (s *HGService) hgRecoverFinalized(ctx context.Context) error {
+	var jobID uint64
 	var asset string
-	err := s.db.QueryRowContext(ctx, SQL.HGMediaDeleteRecoverSQL).Scan(&asset)
+	err := s.db.QueryRowContext(ctx, SQL.HGMediaDeleteRecoverSQL).Scan(&jobID, &asset)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return s.hgFinalizeDeleted(ctx, asset)
+	return s.hgFinalizeDeleted(ctx, jobID, asset)
 }

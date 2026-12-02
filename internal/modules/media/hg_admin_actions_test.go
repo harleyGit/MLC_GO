@@ -241,8 +241,8 @@ func TestHGMediaAdminDeleteQueuesAndAuditsOrLeavesStateUnchanged(t *testing.T) {
 			}
 			mock.ExpectBegin()
 			mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaAdminDeleteSessionSQL)).WithArgs(hgAdminActionAsset).
-				WillReturnRows(sqlmock.NewRows([]string{"id", "owner", "purpose", "key", "status", "protected"}).
-					AddRow("upload", "owner", tc.purpose, key, tc.status, tc.protected))
+				WillReturnRows(sqlmock.NewRows([]string{"id", "owner", "purpose", "mime", "key", "status", "protected"}).
+					AddRow("upload", "owner", tc.purpose, contentType, key, tc.status, tc.protected))
 			mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaAdminDeleteAssetSQL)).WithArgs(hgAdminActionAsset).
 				WillReturnRows(sqlmock.NewRows([]string{"owner", "purpose", "mime", "key", "bucket", "status", "sealed"}).
 					AddRow("owner", tc.purpose, contentType, key, "mlc-temp", tc.status, sealed))
@@ -262,12 +262,72 @@ func TestHGMediaAdminDeleteQueuesAndAuditsOrLeavesStateUnchanged(t *testing.T) {
 						WithArgs(hgAdminActionAsset, "mlc-temp", object).WillReturnResult(sqlmock.NewResult(1, 1))
 				}
 				mock.ExpectExec(regexp.QuoteMeta(SQL.HGInsertIAMAudit)).
-					WithArgs(tc.actor, "media.asset.delete", "media_asset", hgAdminActionAsset, "test-request", `{"status":"deleting"}`).
+					WithArgs(tc.actor, "media.asset.delete", "media_asset", hgAdminActionAsset, "test-request", `{"status":"deleting","purge_asset":true}`).
 					WillReturnResult(sqlmock.NewResult(1, 1))
 				mock.ExpectCommit()
 			}
 			result, err := service.hgDeleteAdminAsset(Utils.InjectTID(context.Background(), "test-request"), tc.actor, hgAdminActionAsset)
 			if !errors.Is(err, tc.want) || tc.want == nil && (result.AssetID != hgAdminActionAsset || result.Status != "deleting") {
+				t.Fatalf("删除结果=%+v，错误=%v，期望错误=%v", result, err, tc.want)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestHGMediaAdminDeleteCompletedAsset(t *testing.T) {
+	asset := hgAdminActionAsset
+	suffix := strings.ReplaceAll(asset, "-", "")
+	key, sealed := "quarantine/"+suffix, "sealed/"+suffix
+	for _, tc := range []struct {
+		name, purpose, mime, actor string
+		assetExists, managed       bool
+		want                       error
+	}{
+		{"重复请求仍返回完成", "product_main", "image/jpeg", "admin", false, true, nil},
+		{"缺失记录没有硬删除证明", "product_main", "image/jpeg", "admin", false, false, HGErrNotFound},
+		{"删除他人私有附件仍拒绝", "chat_file", "application/pdf", "admin", false, true, HGErrNotFound},
+		{"重提历史管理删除时补删主记录", "product_main", "image/jpeg", "admin", true, true, nil},
+		{"自动过期记录仍保留", "product_main", "image/jpeg", "admin", true, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := hgMockDB(t)
+			service := &HGService{db: db, bucket: "mlc-temp", sealed: &hgFakeSealed{}}
+			mock.ExpectBegin()
+			mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaAdminDeleteSessionSQL)).WithArgs(asset).
+				WillReturnRows(sqlmock.NewRows([]string{"id", "owner", "purpose", "mime", "key", "status", "protected"}).
+					AddRow("upload", "owner", tc.purpose, tc.mime, key, "deleted", false))
+			assetQuery := mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaAdminDeleteAssetSQL)).WithArgs(asset)
+			switch {
+			case tc.assetExists:
+				assetQuery.WillReturnRows(sqlmock.NewRows([]string{"owner", "purpose", "mime", "key", "bucket", "status", "sealed"}).
+					AddRow("owner", tc.purpose, tc.mime, key, "mlc-temp", "deleted", sealed))
+				mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaAdminDeleteHistorySQL)).
+					WithArgs("media_asset", asset, "media.asset.delete").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(tc.managed))
+			default:
+				assetQuery.WillReturnError(sql.ErrNoRows)
+				if tc.purpose != "chat_file" {
+					mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaAdminPurgeRequestedSQL)).
+						WithArgs("media_asset", asset, "media.asset.delete").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(tc.managed))
+				}
+			}
+			if tc.assetExists && tc.managed {
+				mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaAdminPurgeDoneObjectsSQL)).WithArgs(asset, "mlc-temp", key, sealed).
+					WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+				mock.ExpectExec(regexp.QuoteMeta(SQL.HGMediaAdminPurgeAssetSQL)).WithArgs(asset, "deleted", asset).
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectExec(regexp.QuoteMeta(SQL.HGInsertIAMAudit)).
+					WithArgs(tc.actor, "media.asset.delete", "media_asset", asset, "test-request", `{"status":"deleted","purge_asset":true}`).
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectExec(regexp.QuoteMeta(SQL.HGMediaMarkFinalizedSQL)).WithArgs(asset).WillReturnResult(sqlmock.NewResult(0, 0))
+				mock.ExpectCommit()
+			} else {
+				mock.ExpectRollback()
+			}
+			result, err := service.hgDeleteAdminAsset(Utils.InjectTID(context.Background(), "test-request"), tc.actor, asset)
+			if !errors.Is(err, tc.want) || tc.want == nil && (result.AssetID != asset || result.Status != "deleted") {
 				t.Fatalf("删除结果=%+v，错误=%v，期望错误=%v", result, err, tc.want)
 			}
 			if err := mock.ExpectationsWereMet(); err != nil {

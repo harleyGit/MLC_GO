@@ -47,8 +47,9 @@ const (
 	HGMediaDeleteFinalAssetSQL   = `UPDATE media_assets SET status='deleted',updated_at=NOW(3) WHERE asset_id=? AND status='deleting'`
 	HGMediaDeleteFinalSessionSQL = `UPDATE media_upload_sessions SET status='deleted' WHERE asset_id=? AND status='deleting'`
 	// (status,finalized_at,job_id) 游标只访问未核对的已删任务，不在亿级资源表上轮询。
-	HGMediaDeleteRecoverSQL = `SELECT asset_id FROM media_delete_jobs WHERE status='done' AND finalized_at IS NULL ORDER BY job_id LIMIT 1`
-	HGMediaMarkFinalizedSQL = `UPDATE media_delete_jobs SET finalized_at=NOW(3) WHERE asset_id=? AND status='done' AND finalized_at IS NULL`
+	HGMediaDeleteRecoverSQL          = `SELECT job_id,asset_id FROM media_delete_jobs WHERE status='done' AND finalized_at IS NULL ORDER BY job_id LIMIT 1`
+	HGMediaMarkFinalizedSQL          = `UPDATE media_delete_jobs SET finalized_at=NOW(3) WHERE asset_id=? AND status='done' AND finalized_at IS NULL`
+	HGMediaMarkDeleteJobFinalizedSQL = `UPDATE media_delete_jobs SET finalized_at=NOW(3) WHERE job_id=? AND status='done' AND finalized_at IS NULL`
 	// 业务服务须先锁定/核实业务主表；以下只借助 (biz_type,biz_id,slot) 唯一键锁定单个业务槽。
 	HGMediaReferenceSlotSQL    = `SELECT asset_id FROM media_asset_refs WHERE biz_type=? AND biz_id=? AND slot=? FOR UPDATE`
 	HGMediaReferenceSessionSQL = `SELECT status FROM media_upload_sessions WHERE asset_id=? FOR UPDATE`
@@ -104,11 +105,20 @@ const (
 	    ON u.asset_id=a.asset_id AND u.owner_id=a.owner_id AND u.purpose=a.purpose AND u.object_key=a.object_key
 	  WHERE a.asset_id=?`
 	// 删除与审核、引用和过期清理同为会话→资源的锁顺序；只锁唯一键，按声明 MIME 核对附件用途，不在事务中访问存储。
-	HGMediaAdminDeleteSessionSQL = `SELECT upload_id,owner_id,purpose,object_key,status,
+	HGMediaAdminDeleteSessionSQL = `SELECT upload_id,owner_id,purpose,mime_type,object_key,status,
 	  (expires_at>DATE_ADD(created_at,INTERVAL 24 HOUR) AND expires_at>NOW(3))
 	  FROM media_upload_sessions WHERE asset_id=? FOR UPDATE`
 	HGMediaAdminDeleteAssetSQL = `SELECT owner_id,purpose,mime_type,object_key,bucket,status,sealed_key FROM media_assets WHERE asset_id=? FOR UPDATE`
 	// 逻辑标记立即生效；对象至少保留 15 分钟，覆盖此前最长 10 分钟的 PUT 签名及时间偏差。
 	HGMediaAdminDeleteQueueSQL = `INSERT INTO media_delete_jobs (asset_id,bucket,object_key,execute_after,updated_at)
 	  VALUES (?,?,?,DATE_ADD(NOW(3),INTERVAL 15 MINUTE),NOW(3))`
+	// 管理申请与任务同事务落审计；通过 idx_iam_audit_target_time 点查单资源，旧申请与自动过期不含硬删除意图。
+	HGMediaAdminPurgeRequestedSQL = `SELECT EXISTS(SELECT 1 FROM iam_audit_logs WHERE target_type=? AND target_id=? AND action=?
+	  AND JSON_CONTAINS(detail,'{"purge_asset":true}') LIMIT 1)`
+	// 仅对有管理删除历史的资源补删；不把自动过期记录改成硬删除。
+	HGMediaAdminDeleteHistorySQL = `SELECT EXISTS(SELECT 1 FROM iam_audit_logs WHERE target_type=? AND target_id=? AND action=? LIMIT 1)`
+	// 通过 uk_media_delete_object 核对当前桶内的两件已成功任务，再按资源主键硬删除；引用保护走 idx_media_ref_asset。
+	HGMediaAdminPurgeDoneObjectsSQL = `SELECT COUNT(*) FROM media_delete_jobs WHERE asset_id=? AND bucket=? AND object_key IN (?,?) AND status='done'`
+	HGMediaAdminPurgeAssetSQL       = `DELETE FROM media_assets WHERE asset_id=? AND status=?
+	  AND NOT EXISTS(SELECT 1 FROM media_asset_refs WHERE asset_id=? LIMIT 1)`
 )
