@@ -216,6 +216,7 @@ func (s *HGService) hgDeleteAdminAsset(ctx context.Context, actor, asset string)
 
 func hgAdminPendingDelete(ctx context.Context, tx *sql.Tx, asset string) (hgAdminDeleteResult, error) {
 	var deadline sql.NullInt64
+	// 这段SQL的用意是：根据资源 ID（asset_id），判断该媒体资源是否还可以撤销删除。如果可以，返回撤销删除的截止时间（毫秒级时间戳）；否则返回 NULL
 	err := tx.QueryRowContext(ctx, SQL.HGMediaAdminUndoDeadlineSQL, asset).Scan(&deadline)
 	return hgAdminDeleteResult{AssetID: asset, Status: "deleting", UndoUntil: deadline.Int64}, err
 }
