@@ -23,7 +23,11 @@ func hgCommerceLocalDB(t *testing.T, minimum uint64) (*sql.DB, context.Context) 
 	if os.Getenv("SERVER_ENV") != "debug" {
 		t.Fatal("集成验收只能在显式 debug 进程运行")
 	}
-	t.Setenv("MLC_CONFIG_DIR", "../../../config")
+	dir := os.Getenv("MLC_COMMERCE_TEST_CONFIG_DIR")
+	if dir == "" {
+		dir = "../../../config"
+	}
+	t.Setenv("MLC_CONFIG_DIR", dir)
 	if err := cfg.LoadConfig("debug"); err != nil {
 		t.Fatal("本机 debug 配置不可用")
 	}

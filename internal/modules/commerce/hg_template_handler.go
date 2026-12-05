@@ -26,7 +26,7 @@ func (h *HGHandler) hgTemplateRead(w http.ResponseWriter, r *http.Request, admin
 	if text := query.Get("version"); text != "" {
 		var err error
 		version, err = strconv.ParseUint(text, 10, 32)
-		if err != nil || version == 0 || admin {
+		if err != nil || version == 0 {
 			hgError(w, r, ErrHGTemplateInvalid)
 			return
 		}
@@ -39,6 +39,44 @@ func (h *HGHandler) hgTemplateRead(w http.ResponseWriter, r *http.Request, admin
 		return
 	}
 	resp.SuccessResult(w, r, item)
+}
+
+// HGAdminTemplateHistory 分页返回指定类目、类型的模板版本时间线。
+func (h *HGHandler) HGAdminTemplateHistory(w http.ResponseWriter, r *http.Request) {
+	actor, ok := hgAuth(w, r)
+	if !ok {
+		return
+	}
+	query := r.URL.Query()
+	var before uint64
+	var err error
+	if raw := query.Get("before"); raw != "" {
+		before, err = strconv.ParseUint(raw, 10, 32)
+		if err != nil || before == 0 {
+			hgError(w, r, ErrHGTemplateInvalid)
+			return
+		}
+	}
+	ctx, cancel := hgContext(r)
+	defer cancel()
+	result, err := h.service.HGTemplateHistory(ctx, actor, query.Get("categoryId"), query.Get("productType"), uint32(before))
+	hgCommerceResult(w, r, result, err)
+}
+
+// HGAdminTemplateValidate 预览同一类目和类型的完整编译结果，不写库。
+func (h *HGHandler) HGAdminTemplateValidate(w http.ResponseWriter, r *http.Request) {
+	actor, ok := hgAuth(w, r)
+	if !ok {
+		return
+	}
+	var req HGTemplateWrite
+	if !hgDecode(w, r, &req) {
+		return
+	}
+	ctx, cancel := hgContext(r)
+	defer cancel()
+	result, err := h.service.HGValidateTemplatePreview(ctx, actor, req)
+	hgCommerceResult(w, r, result, err)
 }
 
 // HGAdminTemplateSave 保存不可变的新模板草稿，不改变线上表单。

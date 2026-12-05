@@ -32,16 +32,19 @@ var (
 const (
 	hgMallCoinParentCategoryID = "VIRT-0013"     // 已启用的普通类目父节点；不存在或层级已满时不返回虚拟入口。
 	hgMallCoinCategoryID       = "MALL-COIN-ALL" // 仅导航使用，不写入 commerce_category 或商品表。
+	hgMaxCategoryDepth         = 5               // 运行时与 MySQL 层级约束一致；原一级至三级 ID 不变。
 )
 
 // HGCategory 是服务端管理的普通类目；管理员可见父子节点，商家仅可见普通叶子节点。
 type HGCategory struct {
-	ID          string `json:"categoryId"`            // 类目业务 ID，1-64 位 ASCII 字母、数字、连字符或下划线。
-	ParentID    string `json:"parentId"`              // 上级类目业务 ID；空表示一级类目。
-	Name        string `json:"name"`                  // 平台类目名称。
-	Depth       uint8  `json:"depth"`                 // 所在层级，1-3。
-	ImageURL    string `json:"imageURL"`              // 已绑定的可选类目图片 URL，空表示无图。
-	CatalogType string `json:"catalogType,omitempty"` // 仅虚拟 M币导航节点返回 MLC_COIN；缺省为普通 CNY 类目，不可作为服务端商品归属依据。
+	ID             string `json:"categoryId"`               // 类目业务 ID，1-64 位 ASCII 字母、数字、连字符或下划线。
+	ParentID       string `json:"parentId"`                 // 上级类目业务 ID；空表示一级类目。
+	Name           string `json:"name"`                     // 平台类目名称。
+	Depth          uint8  `json:"depth"`                    // 所在层级，1-5。
+	Regulated      bool   `json:"regulated,omitempty"`      // 运维分页视图：需经营资质，本期禁止 CNY 发布。
+	NavigationOnly bool   `json:"navigationOnly,omitempty"` // 运维分页视图：保留浏览，不开放 CNY 履约。
+	ImageURL       string `json:"imageURL"`                 // 已绑定的可选类目图片 URL，空表示无图。
+	CatalogType    string `json:"catalogType,omitempty"`    // 仅虚拟 M币导航节点返回 MLC_COIN；缺省为普通 CNY 类目，不可作为服务端商品归属依据。
 }
 
 // HGCategoryRequest 是平台管理员创建类目的请求；受监管类目创建后仍不可发布。
@@ -81,16 +84,17 @@ type HGSKUInput struct {
 
 // HGDraftInput 是生产 CNY 商品内容请求；服务端从登录态获取商家身份，不接收商家 ID 或应付金额。
 type HGDraftInput struct {
-	CategoryID      string             `json:"categoryId"`                // 可经营的叶子类目业务 ID。
-	ProductType     string             `json:"productType"`               // PHYSICAL 实物、MEMBERSHIP_CARD 会员卡。
-	Title           string             `json:"title"`                     // 1-120 字符纯文本。
-	Subtitle        string             `json:"subtitle"`                  // 最多 200 字符纯文本，空表示无副标题。
-	Description     string             `json:"description"`               // 最多 4096 字符纯文本，空表示无介绍。
-	ImageURLs       []string           `json:"imageURLs"`                 // 1-5 张本人上传的资产 URL；首张为主图。
-	SKUs            []HGSKUInput       `json:"skus"`                      // 1-500 个选择保留的规格组合；旧协议最多 200。
-	TemplateVersion uint32             `json:"templateVersion,omitempty"` // 固定已发布模板；0 为旧协议。
-	Attributes      []HGAttributeValue `json:"attributes,omitempty"`      // 基础及履约属性，以模板 ID 校验。
-	ExpectedVersion uint64             `json:"expectedVersion,omitempty"` // 编辑必传商品锁版本；创建为 0。
+	CategoryID      string              `json:"categoryId"`                // 可经营的叶子类目业务 ID。
+	ProductType     string              `json:"productType"`               // PHYSICAL 实物、MEMBERSHIP_CARD 会员卡。
+	Title           string              `json:"title"`                     // 1-120 字符纯文本。
+	Subtitle        string              `json:"subtitle"`                  // 最多 200 字符纯文本，空表示无副标题。
+	Description     string              `json:"description"`               // 最多 4096 字符纯文本，空表示无介绍。
+	ImageURLs       []string            `json:"imageURLs"`                 // 1-5 张本人上传的资产 URL；首张为主图。
+	SKUs            []HGSKUInput        `json:"skus"`                      // 1-500 个选择保留的规格组合；旧协议最多 200。
+	TemplateVersion uint32              `json:"templateVersion,omitempty"` // 固定已发布模板；0 为旧协议。
+	Attributes      []HGAttributeValue  `json:"attributes,omitempty"`      // 基础及履约属性，以模板 ID 校验。
+	CustomSpecs     *HGCustomSpecConfig `json:"customSpecs,omitempty"`     // 本商品版本的私有销售维度和私有值；没有时省略。
+	ExpectedVersion uint64              `json:"expectedVersion,omitempty"` // 编辑必传商品锁版本；创建为 0。
 }
 
 // HGSKU 是生产人民币商品详情的销售规格快照；不返回库存可购买保证。
@@ -122,6 +126,7 @@ type HGProduct struct {
 	SKUs             []HGSKU              `json:"skus,omitempty"`              // 详情最多500个 SKU；列表不加载。
 	TemplateVersion  uint32               `json:"templateVersion,omitempty"`   // 本版本固定模板；0 为旧稿。
 	Attributes       []HGAttributeValue   `json:"attributes,omitempty"`        // 商家编辑所需原始参数，公开接口不返回。
+	CustomSpecs      *HGCustomSpecConfig  `json:"customSpecs,omitempty"`       // 商家回填本商品的私有规格；公开详情不返回管理配置。
 	AttributeDisplay []HGAttributeDisplay `json:"attributeDisplay,omitempty"`  // 已确认版本可展示参数。
 	ShopName         string               `json:"shopName,omitempty"`          // 消费者可见店铺名称；内部审核视图可缺省。
 	MaxPriceCent     int64                `json:"maxPriceCent,omitempty"`      // 已启用 SKU 最高卖价，人民币分；未投影时为 0。
@@ -144,9 +149,10 @@ type HGReviewer interface {
 
 // HGService 编排校验与商品状态，Repository 负责短事务和归属二次校验。
 type HGService struct {
-	repo     *HGRepository  // 生产商品 MySQL 仓储。
-	reviewer HGReviewer     // 平台审核权限检查器。
-	cache    hgCatalogCache // 仅缓存已经公开的版本数据；为空时直接读 MySQL。
+	repo          *HGRepository  // 生产商品 MySQL 仓储。
+	reviewer      HGReviewer     // 平台审核权限检查器。
+	cache         hgCatalogCache // 已公开商品摘要；为空时直接读 MySQL。
+	templateCache hgCatalogCache // 已发布模板；复用 Redis 池但单独限制读写超时。
 }
 
 // HGNewService 装配生产 CNY 商品领域，不访问旧商品或 debug 交易表。
@@ -203,6 +209,9 @@ func hgCursor(cursor string) (uint64, error) {
 func hgValidateDraft(d HGDraftInput, editing bool) error {
 	if d.TemplateVersion != 0 {
 		return hgValidateStructuredDraft(d, editing)
+	}
+	if d.CustomSpecs != nil {
+		return ErrHGAttributeInvalid // 旧协议不能借用新字段绕过模板约束。
 	}
 	if _, err := hgCategoryID(d.CategoryID); err != nil {
 		return err
@@ -324,7 +333,7 @@ func (s *HGService) HGDeleteCategory(ctx context.Context, user string, request H
 	if _, err := hgCategoryID(request.CategoryID); err != nil {
 		return ErrHGCategoryIDInvalid
 	}
-	return s.repo.HGDeleteCategory(ctx, request.CategoryID)
+	return s.repo.HGDeleteCategory(ctx, user, request.CategoryID)
 }
 
 // HGEditCategory 编辑普通叶子类目；已有商品时禁止修改 ID，避免大表关联更新。

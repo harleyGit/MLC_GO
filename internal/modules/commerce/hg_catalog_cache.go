@@ -19,6 +19,8 @@ type hgCatalogCache interface {
 func (s *HGService) HGWithCatalogCache(redis *hgredis.RedisService) *HGService {
 	if redis != nil && redis.Client() != nil {
 		s.cache = redis
+		// WithTimeout 只派生命令客户端，共享原连接池；生命周期仍由原 RedisService 管理。
+		s.templateCache = hgredis.HGNewRedisServiceWithClient(redis.Client().WithTimeout(hgCatalogCacheBudget))
 	}
 	return s
 }

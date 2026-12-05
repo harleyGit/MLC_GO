@@ -1,6 +1,74 @@
 # 商城商品发布实施进度
 
-## 阶段进度
+## 商品属性专项（`25.商品属性设计技术.md`）
+
+按桌面 `TechSpec.md` 的 Phase 1–6 执行；以下新增工作不重新实现原商城。
+
+| 范围 | 现有能力及差异 | 落地位置 |
+| --- | --- | --- |
+| 1 类目与经营范围 | `000063`、`000069`、`000092` 已有字符串类目 ID、普通/资质隔离、店铺审核和叶子校验。深度、展示路径及买家下钻目前按三级；未有店铺级可选名单。 | `commerce_category` 增量扩展、`mall_merchant` 经营名单；`hg_repository.go`、`hg_template.go` 与既有类目页面。 |
+| 2 公共属性库 | 标准值内嵌在 `commerce_category_template.attributes`，没有可复用定义、选项及运维维护入口。 | 新增属性定义、分组和标准选项表；`/api/v1/commerce/admin/attributes*`、运维商城菜单、`HGTablePage` 属性列表与共用表单。 |
+| 3 类目模板 | 已有实物/会员卡模板、不可变版本和现有发布 API；缺公共绑定、继承编译及历史浏览。 | 继续使用 `commerce_category_template`，在管理端编译并冻结快照，追加历史查询。 |
+| 4 商家发布 | 已有服务端模板驱动、5 维/500 SKU、草稿审核、图片绑定、独立报价和库存；现有表已分别保存属性及 SKU 快照。 | `hg_specification.go`、`hg_merchant_publish_page.jsx`，补模板规则；不另建商品属性、SKU 或订单表。 |
+| 5 买家目录 | 已有跨商品单 SKU 联合筛选、快捷规格及详情联动。缺同维多值、基础属性条件。 | 扩展 `/products` 和 `/products/spec-filters`；沿用有界类目游标与 `matchedSkuId`。 |
+| 6 治理 | 已有 JWT/API Guard、IAM、统一错误、授权媒体、Redis 目录缓存、Kafka 商品 Outbox/Inbox。 | 复用权限、审计和事件设施；新业务保持 MySQL 权威，不修改支付、退款、媒体存储或实时库存链路。 |
+
+兼容策略：保留旧类目 ID、现有资质限制、旧商品版本和订单。文档列出的虚拟、数字内容与本地服务不代表现有 CNY 履约能力，不以实物流程冒充；M 币导航独立保留。先本地验证，不对 `pre` / `prod` 执行迁移。ChatGPT 对话链接未返回可读内容，UI 参考本地文档及现有 MLC 组件。
+
+### Phase 1：类目与经营范围
+
+- `000099` 扩展五级，补齐四个一级类目及二、三级种子；如果已有商品引用父候选，不新增其子节点。独立 MySQL 8.4 初始化后统计 `16 / 101 / 99`。旧 `GET /admin/categories` 数组不变，管理端用 `?view=page&cursor=…` 分段；买家按直属节点下钻。
+- `GET/POST /admin/merchant/categories` 管理已批准店铺范围，`null` 保持旧准入，`[]` 明确禁止发布。新建、编辑、提审及重新上架校验名单；不批量下架历史商品。名称与上级仍使用普通类目编辑协议。
+- Go 构建、Commerce/Router 定向测试、隔离 MySQL 五级/店铺名单/原发布与正式单回归、19 项 Web 类目测试及 `build:pre` 通过。常用 debug 库的首次 `000099` 因种子名称排序规则不一致停在 `99 dirty=true`；修正后的 `000099` 已在独立库从 `1` 正向应用，`99 dirty=false`。未对常用库执行 force、down 或重跑。
+
+### Phase 2：公共属性库
+
+- `000100` 增加 `commerce_attribute_group`、`commerce_attribute`、`commerce_attribute_option`，为旧模板保留原语义 ID；分组不决定角色。选项在属性内唯一，已使用 ID 不删除；量纲和数据类型不原地改变。启用后续模板时仍可修改默认值。
+- 运维商城菜单「商品属性」接 `GET/POST /admin/attributes` 与 detail、groups、edit、delete，`HGTablePage` 游标分页，独立子页共用编辑/新建表单。`mall:attribute:read/create/update` 沿用已有 IAM；迁移只引导授权给活动 `super_admin`。
+- 独立 MySQL 8.4 应用 `000100`，新增真实 CRUD 集成覆盖中文前缀、重放、回填、保留停用选项和乐观锁。Go 定向包与生产入口构建、Web 58 项和 `build:pre` 通过。下一阶段使用字典为现有模板编译不可变版本。
+
+### Phase 3：模板绑定、继承与历史
+
+- `000101` 仅给 `commerce_category_template` 增加本层 `rules` 和发布人；商家继续读原已编译 `attributes`。为未配置且没有商品的初始可经营叶子添加起步快照，保留已有 V1 和历史隐式空模板。受监管、暂无履约类型的节点不开放发布。
+- 父节点可发布继承配置；子节点可覆盖、排除普通属性，但不可改写或排除强制合规项。模板保存编译，发布前重复编译并拒绝已变化的依赖结果；父模板后来变化不会自动修改子节点历史。新增 `/admin/categories/template/validate`、`/history` 和现有读取的指定版本参数。
+- 在独立 MySQL 验证字典白名单、父模板发布、强制合规不可排除、显式吸收父级新版以及原子历史快照。Commerce/Router/IAM 测试、Go 生产构建、Web 58 项、`build:pre` 通过。
+
+### Phase 4：商家发布、模板升级和 SKU
+
+- `000102` 给 `commerce_product_version` 增加 `custom_specs_json`、`attribute_filter_pairs_json`，给 `commerce_sku` 增加 `filter_pairs_json`。不补写历史行；私有规格属于特定 SPU 内容版本，商品和订单主键、历史哈希、已审核报价与实时库存不迁移。
+- 商家通过 `GET /api/v1/commerce/categories?view=publish` 和 `/categories/template` 获取可经营类目及对应版本的六类属性。不按类目名称写死表单；支持条件必填、计量值、标准值、商品授权媒体及可编辑默认值。`POST /merchant/products`、`/edit`、`/submit` 沿用幂等、乐观版本、店铺归属和审核流程。
+- 私有 `dim_` / `cv_` 标识、旧 `custom:` 值和排序后的 SHA-256 组合身份保持兼容；改显示名不换 SKU ID，归入公共标准值只影响检索。旧草稿可沿用原模板和 SKU 集合；改动集合时须显式升级并重新提交审核，已上架版本在审核切换前不变。
+- `TestHGPrivateSKUIdentityMySQL`、`TestHGStructuredPublishLifecycle` 在隔离 MySQL 验证了续编恢复、SKU ID 保持、库存独立和合规值不泄露。浏览器的商家默认值扩展场景尚未跑通，见 Phase 6。
+
+### Phase 5：买家同 SKU 筛选
+
+- `GET /products/spec-filters?categoryId=…` 只发布当前类目模板中允许公开筛选的枚举。例：`GET /products?categoryId=…&filterType=PHYSICAL&specs=color%3Dblack%7Cwhite%2Csize%3Dl` 表示「黑或白」且「L」，两组销售条件必须命中同一件未停售的已发布 SKU。基础属性查同一已审 SPU 快照；带标准别名的自定义值可命中，商品专属名称不进入全局筛选选项。
+- 最多 8 个筛选组、每组 8 个值、参数 1536 字节；目录每次取最多 21 个候选 SPU，按 `(category_id,sale_status,id)` 分页，再在商品发布版本的 SKU 内比较。稀疏命中可能出现可继续的空页。保留 `matchedSkuId` → 详情 `?skuId=`，快捷选规格和价格联动仍走既有接口；不承诺跨类目搜索或未建立的全文索引。
+- `TestHGCommerceCombinedSKUFilterMySQL` 验证跨两个 SKU 不误收、同维 OR、忽略停售 SKU、基础属性与标准别名联合命中。相关 Go、Web 与构建验证见下表。
+
+### Phase 6：权限、审计、缓存、事件和上线
+
+- IAM：属性库按 `mall:attribute:read/create/update` 拆分，标准值管理和软停用复用 `update`。类目、模板和店铺范围保留平台 `mall:merchant:review`；商家沿用本店 `mall:product:*` 与实际资源归属校验。绑定字典的运维页面还需公共属性读取权限。未拆分额外模板权限，未新增商家申请公共属性流程，也未自动扩大既有角色授权。
+- 审计：类目、字典、标准值、模板发布、店铺名单写 `iam_audit_logs`，记录动作、执行人、目标、可用链路 ID 和变更摘要；模板保存发布前后版本及变化属性 ID。启用 `kafka.business.consumers.commerce_catalog` 时同事务写既有 Outbox，消费者只按权威审计推进同实体 Inbox，不改商品、价格或库存。重放与乱序不回退；缺失审计的无效事件走终止错误处理，存储故障向上传递。事件使用业务主 topic 和独立 `group_id`，不另外建 topic 或生产表；并行投递不依赖严格到达顺序。
+- Redis：只缓存已发布模板，key 包含类目、商品类型、版本及发布时间，值最大 256 KiB，TTL 为 4 小时加 0–179 秒抖动。MySQL 每次决定当前版本和经营资格；不缓存可变指针、权限或店铺名单，也不依赖 Kafka 刷键。Redis 失败回源，跳过回填；模板复用既有池，读写套接字分别限时 50 ms，这不是整体请求的延迟承诺。
+- Kafka 灰度前先更新目录消费者，避免旧成员把治理消息当未知事件直接提交位点。保持独立 `group_id`，不要通过重置现有消费位点补历史：关闭开关时有事务审计、无治理 Outbox，不自动补发。观察 Outbox 最老待投递、重试/死信与消费组 lag。单节点验收不能代替多副本故障转移和长时间积压恢复测试。
+
+| 商品属性专项验收 | 实际结果 |
+| --- | --- |
+| 隔离 MySQL 8.4 | 正向应用 `000099`–`000102` 后只读确认 `102 dirty=false`；启用节点 `16 / 101 / 99`。类目、字典、继承、SKU、订单及筛选相关集成用例通过。 |
+| Go / React | `go build -tags production .`、商城/IAM/Router/Redis/Kafka/Outbox 定向 Go 测试通过。启用隔离 MySQL/Redis 的 `go test -race -tags production ./internal/modules/commerce/... ./internal/pkg/hg_router ./internal/consumer/commerce_catalog` 通过；Web 定向 Node 测试 83 项、`build:pre`、`build:release` 通过。Vite 有既有混合导入和大 chunk 提示。 |
+| Redis 故障 | `TestHGPublishedTemplateCacheRedisMySQL` 使用真实 Redis 验证 TTL 与发布版本切换，另以无响应连接注入故障，读取带历史版本的模板约 51 ms 回源。本地单次结果，不是压测或 Redis 高可用切换。 |
+| Kafka 实际投递 | `TestHGGovernanceOutboxInboxMySQL` 验证重复、乱序及缺失审计；加 `MLC_COMMERCE_TEST_KAFKA_ADDR` 在一次性 Kafka 3.7.1 和独占 MySQL 验证三条提交事件：producer 未装配时保留待重试，恢复后全部投递，新消费组从主题起点推进真实 Inbox。未模拟 broker 掉线、换主、DLQ 或网络分区。 |
+| 真实鉴权及浏览器 | `TestHGCommerceAttributeHTTPMySQL` 以 JWT、API Guard、IAM、Redis 会话和真实 MySQL 验证 403、CRUD、回填和过期版本 409。此前 Chrome 1280/390 在隔离 Vite 代理通过运维菜单、翻页、新建、编辑及停用。后续把脚本移入 React `scripts/hg_commerce_attribute_e2e.mjs` 并扩展场景，因 Vite 临时入口未解析和 Chrome 临时目录清理 `ENOTEMPTY` 未跑通；未把模板、商家、买家场景记为端到端通过。使用的是隔离代理，不是共享 `5174` 或生产部署，未测真实对象存储上传。 |
+| 数据库回退 | 已复核 `000099`–`000102` down 的保护条件；只读确认 `000099` 的普通仅导航节点保护实际有命中。未执行任何 down/force，待授权在新建一次性库演练；不能把正向迁移或 guard 只读查询当作回退通过。 |
+
+**上线与恢复前置条件**
+
+1. 常用本机 debug 库仍停在 `99 dirty=true`。先确认备份和实际连接，检查 `commerce_category` / `mall_merchant` 的列、CHECK、种子覆盖和相关字段排序规则，定位 `Error 1267` 前后已持久化的 DDL/DML，再拟定差量恢复；MySQL DDL 可能已自动提交，不能盲目 force、重跑或 down。隔离库的 `102 clean` 不代表常用库已恢复。
+2. 获准环境先复核 `000098` 基线、备份、复制延迟、锁表窗口和索引，停商城发布写流量，使用既有迁移入口顺序升级并复核 `102 clean` 后才切新端。旧 Go 二进制不认识经营名单和仅导航标识，不能直接开写降级。Down 保护四/五级、仅导航节点、经营名单、非种子属性及新增授权、编译模板引用和商品属性快照；已使用时优先前向修复。停写并独立预检全部回退前提；迁移工具即使在 guard 拒绝时也可能先标 dirty。
+3. 保持 `debug` 隔离模拟；没有对 `pre`/`prod` 迁移、支付或退款。生产仍需代表性 `EXPLAIN`、热点 SKU 压测、Redis 多实例故障、真实媒体、扩展浏览器链路和授权回退演练。重点看父类目聚合排序、JSON 比较、池等待、锁等待、P95/P99 和积压；不将本机测试外推为生产容量。
+
+## 早期商品发布与交易基线（`24.商品发布技术方案.md`）
 
 按 `TechSpec.md` 的顺序实施。Phase 1–4 已实现发布、浏览和同 SKU 组合筛选；Phase 5 已交付购物车、隔离模拟交易及正式实物结算业务代码。真实收款适配器尚未装配。Phase 6 已接入治理与投影，生产容量和真实依赖的端到端验收尚未完成。
 
@@ -29,7 +97,7 @@
 - 拼单固定商品、SKU 和开团价，每名买家一件、同一用户每团一次，默认两人、24 小时（可配置 2–10 人，15 分钟至 24 小时）。每单最多 15 分钟付款，团上限 50 条累计参与记录。只按已确认收款计数；成团才转已售并允许发货。未成团或关闭竞态已收到的款项记录原路退款，未知结果不会标记退款成功。
 - 查询 `/products/spec-filters?categoryId=…` 取得已发布模板的标准筛选项；`/products?categoryId=…&filterType=PHYSICAL&specs=color%3Dblack%2Ccapacity%3D256gb` 仅匹配普通叶子类目内同一已发布 SKU。先按类目、上架状态与 ID 索引取最多 21 个 SPU，再核对其有界 SKU；继续游标按已扫描商品推进，稀疏结果可能出现空页。暂不做跨类目及自定义规格值检索。
 
-## 验证记录
+## 历史验证记录（属性专项之前）
 
 | 范围 | 结果 |
 | --- | --- |
@@ -47,8 +115,8 @@
 - 加载本机 `debug` 库后，用测试进程内适配器验证正式路由隔离、错金额不入账、同一团最后席位并发、确认后成团及发货、取消竞态和超时未成团退款。真实钱包 SQL 验证了扣四枚和重复返还不多退；钱包、流水和 Outbox 测试事务全部回滚，不投递 Kafka。
 - 同 SKU 组合过滤在真实 MySQL 验证，跨两个 SKU 分别匹配的商品不被误收。原 `debug` 订单、库存及会员权益测试回归通过。Go `production` 构建、定向包测试、React `build:pre` / `build:release`、78 项 Web 测试通过；Chrome 390 px 夹具通过禁用状态、抵扣确认、开团待成团及组合检索联动。未发起真实渠道请求。
 
-## 未交付与后续验收
+## 交易基线的后续验收
 
-1. 用有权限的隔离账号，通过本机 `5174` 代理验收商家、平台审核员、买家及真实媒体上传和历史图保护。匿名请求仅验证 API Guard 拒绝，不算登录验收。
-2. 在获准的环境中验证 Redis 故障回源时延、真实 Kafka Outbox 到 Inbox、乱序重投及积压恢复。用接近生产数据量的索引、热点 SKU 和失败场景压测，记录延迟、锁等待、连接池及消息积压；目前不能承诺生产并发容量。
+1. 用有权限的隔离账号，通过实际部署代理验收完整商家、平台审核员、买家链路，并验证真实媒体上传和历史图保护。属性 CRUD 的隔离浏览器验收不代替该项。
+2. Kafka 单节点投递和 Redis 单次故障已在属性专项验证；真实生产拓扑下的抖动、积压恢复和吞吐仍需单测之外的专项验收。
 3. 正式上线前需装配签约渠道，在隔离 `pre` 验证真实支付、取消与迟到收款竞态、退款最终状态、钱包退款批次政策和资金对账，并监控待对账积压。正式会员购买、商户清结算及多 SKU 合并结算不在本轮开放范围。

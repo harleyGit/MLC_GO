@@ -1,0 +1,390 @@
+package commerce
+
+import (
+	commerceevents "MLC_GO/internal/events/commerce"
+	q "MLC_GO/internal/pkg/mysql/queries"
+	p "MLC_GO/internal/pkg/permission"
+	util "MLC_GO/internal/pkg/utils"
+	"MLC_GO/internal/response/hgerrors"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"math"
+	"reflect"
+	"slices"
+	"strings"
+)
+
+const hgLibraryPageSize = 20 // 库列表最多返回 20 条；多取一条判断有无后续页。
+
+// HGStandardAttributeOption 是公共属性标准值；同一属性内 ID 永久保留。
+type HGStandardAttributeOption struct {
+	ID      string `json:"id"`      // 稳定选项 ID，最多 32 位安全 ASCII。
+	Label   string `json:"label"`   // 显示名，最多 64 字符，仅影响新编译模板。
+	Hex     string `json:"hex"`     // 可选颜色辅助展示；空或 #RRGGBB。
+	Enabled bool   `json:"enabled"` // false 只停用，不删除标识或影响已发布快照。
+}
+
+// HGAttributeLibraryItem 是运维字典维护及模板选材协议；不包含类目角色、必填或商家实际填写值。
+type HGAttributeLibraryItem struct {
+	ID            string                      `json:"attributeId,omitempty"` // 服务端分配；编辑时必须传。
+	Code          string                      `json:"code"`                  // 全局唯一的小写业务码；创建后不可修改。
+	Name          string                      `json:"name"`                  // 公共显示名称，1–32 字符。
+	GroupCode     string                      `json:"groupCode"`             // 运维分组编码，由平台字典提供。
+	DataType      string                      `json:"dataType"`              // 固定语义类型，创建后不可更换。
+	UnitDimension string                      `json:"unitDimension"`         // 计量量纲，创建后不可更换；非计量为空。
+	DefaultUnit   string                      `json:"defaultUnit"`           // 计量默认单位；非计量为空。
+	Description   string                      `json:"description"`           // 纯文本说明，最多 512 字符。
+	DefaultValues []string                    `json:"defaultValues"`         // 初始建议值，最多20；枚举为启用的标准 ID。
+	Enabled       bool                        `json:"enabled"`               // false 表示停用；保留历史用途。
+	Version       uint32                      `json:"version"`               // 编辑或删除时匹配当前值；创建传 0 或省略。
+	OptionCount   int                         `json:"optionCount,omitempty"` // 列表的启用标准值数，只读摘要。
+	Options       []HGStandardAttributeOption `json:"options,omitempty"`     // 详情和写入提供全量；遗漏的旧值会软停用。
+}
+
+// HGAttributeLibraryPage 使用属性编码游标，避免 COUNT 和深分页。
+type HGAttributeLibraryPage struct {
+	List       []HGAttributeLibraryItem `json:"list"`       // 字典当前页，永远为数组。
+	NextCursor string                   `json:"nextCursor"` // 最后一条编码；无后页为空。
+}
+
+// HGAttributeGroup 是管理页的公共属性分组，不代表模板角色。
+type HGAttributeGroup struct {
+	Code string `json:"code"` // 稳定分组编码。
+	Name string `json:"name"` // 显示文案。
+}
+
+func (s *HGService) hgAttributeAccess(ctx context.Context, actor string, code p.HGPermission) error {
+	if actor == "" || s.reviewer == nil {
+		return ErrHGForbidden
+	}
+	allowed, err := s.reviewer.HasAssetPermission(ctx, actor, string(code))
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrHGForbidden
+	}
+	return nil
+}
+
+func hgScanAttribute(row interface{ Scan(...any) error }, summary bool) (HGAttributeLibraryItem, error) {
+	var item HGAttributeLibraryItem
+	var defaults []byte
+	fields := []any{&item.ID, &item.Code, &item.Name, &item.GroupCode, &item.DataType, &item.UnitDimension,
+		&item.DefaultUnit, &item.Description, &defaults, &item.Enabled, &item.Version}
+	if summary {
+		fields = append(fields, &item.OptionCount)
+	}
+	if err := row.Scan(fields...); err != nil {
+		return item, err
+	}
+	err := json.Unmarshal(defaults, &item.DefaultValues)
+	return item, err
+}
+
+type hgAttributeQuerier interface {
+	hgTemplateQuerier
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func hgReadAttribute(ctx context.Context, db hgAttributeQuerier, query, key string) (HGAttributeLibraryItem, error) {
+	item, err := hgScanAttribute(db.QueryRowContext(ctx, query, key), false)
+	if err != nil {
+		return item, err
+	}
+	rows, err := db.QueryContext(ctx, q.HGCommerceLibraryOptionsSQL, item.ID)
+	if err != nil {
+		return item, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var option HGStandardAttributeOption
+		if err = rows.Scan(&option.ID, &option.Label, &option.Hex, &option.Enabled); err != nil {
+			return item, err
+		}
+		item.Options = append(item.Options, option)
+	}
+	if len(item.Options) > hgMaxTemplateOptions {
+		return item, ErrHGAttributeInvalid
+	}
+	return item, rows.Err()
+}
+
+// HGAttributeLibraryPage 查询已授权活动管理员可见的有界字典页；关键词为名称或编码前缀。
+func (s *HGService) HGAttributeLibraryPage(ctx context.Context, actor, after, keyword string, enabledOnly bool) (HGAttributeLibraryPage, error) {
+	if err := s.hgAttributeAccess(ctx, actor, p.HGMallAttributeRead); err != nil {
+		return HGAttributeLibraryPage{}, err
+	}
+	if (after != "" && !hgAttributeCode.MatchString(after)) || !hgText(keyword, 32, false) {
+		return HGAttributeLibraryPage{}, ErrHGInvalid
+	}
+	escaped := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(keyword) + "%"
+	codePattern := strings.ToLower(escaped)
+	isASCII := strings.IndexFunc(keyword, func(c rune) bool { return c > 127 }) < 0
+	if !isASCII {
+		codePattern = "" // 不能把中文参数绑定到 ASCII 编码列；中文只走名称条件。
+	}
+	rows, err := s.repo.db.QueryContext(ctx, q.HGCommerceLibraryPageSQL, after, enabledOnly, keyword, isASCII, codePattern, escaped)
+	if err != nil {
+		return HGAttributeLibraryPage{}, err
+	}
+	defer rows.Close()
+	out := HGAttributeLibraryPage{List: make([]HGAttributeLibraryItem, 0, hgLibraryPageSize)}
+	for rows.Next() {
+		if len(out.List) == hgLibraryPageSize {
+			out.NextCursor = out.List[hgLibraryPageSize-1].Code
+			break
+		}
+		item, err := hgScanAttribute(rows, true)
+		if err != nil {
+			return HGAttributeLibraryPage{}, err
+		}
+		out.List = append(out.List, item)
+	}
+	return out, rows.Err()
+}
+
+// HGAttributeLibraryDetail 现行定义和选项由同一个只读快照加载，确保编辑页回填同一版本。
+func (s *HGService) HGAttributeLibraryDetail(ctx context.Context, actor, id string) (HGAttributeLibraryItem, error) {
+	if err := s.hgAttributeAccess(ctx, actor, p.HGMallAttributeRead); err != nil {
+		return HGAttributeLibraryItem{}, err
+	}
+	if !hgID(id) || len(id) > 32 {
+		return HGAttributeLibraryItem{}, ErrHGInvalid
+	}
+	// 开启一个只读数据库事务
+	// BeginTx()	开启一个数据库事务
+	// sql.TxOptions	数据库事务配置
+	// ReadOnly: true	指定事务为只读事务
+	tx, err := s.repo.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return HGAttributeLibraryItem{}, err
+	}
+	defer tx.Rollback()
+	item, err := hgReadAttribute(ctx, tx, q.HGCommerceLibraryGetSQL, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = hgerrors.New(hgerrors.HGCommonNotFound)
+	}
+	return item, err
+}
+
+// HGAttributeGroups 读取已登记的分组上限 50 项，不能经属性接口写入分组编码。
+func (s *HGService) HGAttributeGroups(ctx context.Context, actor string) ([]HGAttributeGroup, error) {
+	if err := s.hgAttributeAccess(ctx, actor, p.HGMallAttributeRead); err != nil {
+		return nil, err
+	}
+	rows, err := s.repo.db.QueryContext(ctx, q.HGCommerceLibraryGroupsSQL)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	groups := make([]HGAttributeGroup, 0, 8)
+	for rows.Next() {
+		var group HGAttributeGroup
+		if err = rows.Scan(&group.Code, &group.Name); err != nil {
+			return nil, err
+		}
+		groups = append(groups, group)
+	}
+	return groups, rows.Err()
+}
+
+func hgValidLibraryItem(a HGAttributeLibraryItem) bool {
+	if !hgAttributeCode.MatchString(a.Code) || !hgAttributeCode.MatchString(a.GroupCode) ||
+		!hgText(a.Name, 32, true) || !hgLongText(a.Description, 512) || a.OptionCount != 0 ||
+		len(a.Options) > hgMaxTemplateOptions || len(a.DefaultValues) > hgMaxTemplateValues {
+		return false
+	}
+	switch a.DataType {
+	case "measurement":
+		if !hgCompatibleAttributeUnit(a.UnitDimension, a.DefaultUnit) {
+			return false
+		}
+	case "string", "integer", "decimal", "boolean", "enum", "date", "reference", "media", "object":
+		if a.UnitDimension != "" || a.DefaultUnit != "" {
+			return false
+		}
+	default:
+		return false
+	}
+	if !hgEnumAttribute(a.DataType) && (len(a.Options) > 0 || len(a.DefaultValues) > 1) {
+		return false
+	}
+	options := make(map[string]bool, len(a.Options))
+	labels := make(map[string]bool, len(a.Options))
+	for _, item := range a.Options {
+		label := strings.ToLower(item.Label)
+		if !hgID(item.ID) || len(item.ID) > 32 || !hgText(item.Label, 64, true) ||
+			(item.Hex != "" && !hgAttributeHex.MatchString(item.Hex)) || labels[label] {
+			return false
+		}
+		if _, duplicate := options[item.ID]; duplicate {
+			return false
+		}
+		options[item.ID], labels[label] = item.Enabled, true
+	}
+	defaults := make(map[string]bool, len(a.DefaultValues))
+	for _, value := range a.DefaultValues {
+		valid := options[value]
+		if !hgEnumAttribute(a.DataType) {
+			valid = hgTypedAttributeValue(a.DataType, a.UnitDimension, value, 512, true)
+		}
+		if !valid || defaults[value] {
+			return false
+		}
+		defaults[value] = true
+	}
+	return true
+}
+
+func hgSameLibraryItem(old, proposed HGAttributeLibraryItem) bool {
+	proposed.Version, proposed.ID = old.Version, old.ID
+	return reflect.DeepEqual(old, proposed)
+}
+
+// HGWriteAttributeLibrary 在属性行锁下维护一组字典选项与同事务审计；发布快照不受此写入影响。
+func (s *HGService) HGWriteAttributeLibrary(ctx context.Context, actor string, input HGAttributeLibraryItem, create bool) (HGAttributeLibraryItem, error) {
+	permission := p.HGMallAttributeUpdate
+	if create {
+		permission = p.HGMallAttributeCreate
+	}
+	if err := s.hgAttributeAccess(ctx, actor, permission); err != nil {
+		return HGAttributeLibraryItem{}, err
+	}
+	if !hgValidLibraryItem(input) || (create && (input.Version != 0 || input.ID != "")) ||
+		(!create && (!hgID(input.ID) || len(input.ID) > 32 || input.Version == 0)) {
+		return HGAttributeLibraryItem{}, ErrHGAttributeInvalid
+	}
+	if input.DefaultValues == nil {
+		input.DefaultValues = []string{}
+	}
+	if len(input.Options) == 0 {
+		input.Options = nil
+	}
+	tx, err := s.repo.db.BeginTx(ctx, nil)
+	if err != nil {
+		return HGAttributeLibraryItem{}, err
+	}
+	defer tx.Rollback()
+	var before HGAttributeLibraryItem
+	action := commerceevents.HGAttributeCreatedEvent
+	if create {
+		before, err = hgReadAttribute(ctx, tx, q.HGCommerceLibraryCodeLockSQL, input.Code)
+		if err == nil {
+			if before.Version == 1 && hgSameLibraryItem(before, input) {
+				return before, nil
+			}
+			return HGAttributeLibraryItem{}, ErrHGConflict
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return HGAttributeLibraryItem{}, err
+		}
+		input.ID, input.Version = util.GenerateBusinessID("ATTR"), 1
+	} else {
+		action = commerceevents.HGAttributeUpdatedEvent
+		before, err = hgReadAttribute(ctx, tx, q.HGCommerceLibraryLockSQL, input.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return HGAttributeLibraryItem{}, hgerrors.New(hgerrors.HGCommonNotFound)
+		}
+		if err != nil {
+			return HGAttributeLibraryItem{}, err
+		}
+		if input.Code != before.Code || input.DataType != before.DataType || input.UnitDimension != before.UnitDimension {
+			return HGAttributeLibraryItem{}, ErrHGConflict // 语义变化必须另建稳定 ID，不能重用旧 SKU 属性。
+		}
+		seen := make(map[string]bool, len(input.Options))
+		for _, option := range input.Options {
+			seen[option.ID] = true
+		}
+		for _, option := range before.Options {
+			if !seen[option.ID] {
+				option.Enabled = false
+				input.Options = append(input.Options, option)
+			}
+		}
+		if !hgValidLibraryItem(input) {
+			return HGAttributeLibraryItem{}, ErrHGAttributeInvalid
+		}
+		if hgSameLibraryItem(before, input) && (input.Version == before.Version || input.Version == before.Version-1) {
+			return before, nil
+		}
+		if input.Version != before.Version || before.Version == math.MaxUint32 {
+			return HGAttributeLibraryItem{}, ErrHGConflict
+		}
+		input.Version++
+	}
+	var groupExists bool
+	if err = tx.QueryRowContext(ctx, q.HGCommerceLibraryGroupExistsSQL, input.GroupCode).Scan(&groupExists); err != nil {
+		return HGAttributeLibraryItem{}, err
+	}
+	if !groupExists {
+		return HGAttributeLibraryItem{}, ErrHGAttributeInvalid
+	}
+	defaults, _ := json.Marshal(input.DefaultValues)
+	if create {
+		_, err = tx.ExecContext(ctx, q.HGCommerceLibraryInsertSQL, input.ID, input.Code, input.Name, input.GroupCode, input.DataType,
+			input.UnitDimension, input.DefaultUnit, input.Description, defaults, input.Enabled)
+	} else {
+		err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceLibraryUpdateSQL, input.Name, input.GroupCode, input.DefaultUnit,
+			input.Description, defaults, input.Enabled, input.ID, before.Version))
+	}
+	if err != nil {
+		return HGAttributeLibraryItem{}, hgDBError(err)
+	}
+	if len(input.Options) > 0 {
+		options, _ := json.Marshal(input.Options)
+		if _, err = tx.ExecContext(ctx, q.HGCommerceLibraryOptionsSaveSQL, input.ID, options); err != nil {
+			return HGAttributeLibraryItem{}, hgDBError(err)
+		}
+	}
+	if err = s.repo.hgCommerceAdminAudit(ctx, tx, actor, action, input.ID,
+		map[string]any{"before": before, "after": input}); err != nil {
+		return HGAttributeLibraryItem{}, err
+	}
+	if !slices.Equal(before.Options, input.Options) {
+		// 定义保存与标准值变更各留独立信号；审计明细已在定义记录保存，不重复存选项内容。
+		if err = s.repo.hgCommerceAdminAudit(ctx, tx, actor, commerceevents.HGAttributeOptionsEvent, input.ID,
+			map[string]any{"version": input.Version, "previousVersion": before.Version}); err != nil {
+			return HGAttributeLibraryItem{}, err
+		}
+	}
+	return input, tx.Commit()
+}
+
+// HGDisableAttributeLibrary 软删除字典项；发布中的草稿可被重新编辑，已发布模板继续使用旧快照。
+func (s *HGService) HGDisableAttributeLibrary(ctx context.Context, actor, id string, version uint32) error {
+	if err := s.hgAttributeAccess(ctx, actor, p.HGMallAttributeUpdate); err != nil {
+		return err
+	}
+	if !hgID(id) || len(id) > 32 || version == 0 {
+		return ErrHGInvalid
+	}
+	tx, err := s.repo.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	item, err := hgScanAttribute(tx.QueryRowContext(ctx, q.HGCommerceLibraryLockSQL, id), false)
+	if errors.Is(err, sql.ErrNoRows) {
+		return hgerrors.New(hgerrors.HGCommonNotFound)
+	}
+	if err != nil {
+		return err
+	}
+	if !item.Enabled && (version == item.Version || version == item.Version-1) {
+		return nil
+	}
+	if version != item.Version || item.Version == math.MaxUint32 {
+		return ErrHGConflict
+	}
+	if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceLibraryDisableSQL, id, version)); err != nil {
+		return err
+	}
+	if err = s.repo.hgCommerceAdminAudit(ctx, tx, actor, commerceevents.HGAttributeDisabledEvent, id,
+		map[string]any{"previousVersion": version, "version": version + 1}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

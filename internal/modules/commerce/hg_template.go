@@ -1,12 +1,15 @@
 package commerce
 
 import (
+	commerceevents "MLC_GO/internal/events/commerce"
 	q "MLC_GO/internal/pkg/mysql/queries"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"math"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -34,35 +37,48 @@ var (
 
 // HGAttributeOption 是平台模板枚举值协议；已使用的 ID 不应重用为另一种规格。
 type HGAttributeOption struct {
-	ID    string `json:"id"`    // 稳定选项 ID，最长 32 位安全 ASCII。
-	Label string `json:"label"` // 展示文案，1-64 字符，不参与标准 SKU 身份计算。
+	ID    string `json:"id"`            // 稳定选项 ID，最长 32 位安全 ASCII。
+	Label string `json:"label"`         // 展示文案，1-64 字符，不参与标准 SKU 身份计算。
+	Hex   string `json:"hex,omitempty"` // 标准颜色色块；空表示只展示文案。
 }
 
 // HGAttributeDefinition 是类目模板动态表单协议，销售规格独立于基础、履约参数。
 type HGAttributeDefinition struct {
-	ID            string              `json:"attributeId"`             // 稳定属性 ID，最长 32 位安全 ASCII。
-	Name          string              `json:"name"`                    // 展示名称，1-32 字符，同模板不能重复。
-	Kind          string              `json:"kind"`                    // basic 基础、sale 销售、fulfillment 履约。
-	InputType     string              `json:"inputType"`               // text、textarea、number、select、multi_select、color_select 或 boolean。
-	Required      bool                `json:"required,omitempty"`      // 提交商品时是否必须有值。
-	Filterable    bool                `json:"filterable,omitempty"`    // 是否可用于后续目录筛选。
-	AllowCustom   bool                `json:"allowCustom,omitempty"`   // 多选或颜色选择是否允许自定义纯文本。
-	MaxValues     int                 `json:"maxValues,omitempty"`     // 多选上限 1-20；未指定为 1。
-	MaxLength     int                 `json:"maxLength,omitempty"`     // 文本字符上限 1-512；未指定为 64。
-	Min           *float64            `json:"min,omitempty"`           // 数值属性最小值；空表示无额外下界。
-	Max           *float64            `json:"max,omitempty"`           // 数值属性最大值；空表示无额外上界。
-	Unit          string              `json:"unit,omitempty"`          // 参数展示单位；空表示无单位。
-	Options       []HGAttributeOption `json:"options,omitempty"`       // 标准枚举，最多 50 项；非枚举不配置。
-	DefaultValues []string            `json:"defaultValues,omitempty"` // 可编辑的默认值；枚举用选项 ID，空表示不预选。
+	ID            string                 `json:"attributeId"`              // 稳定属性 ID，最长 32 位安全 ASCII。
+	Name          string                 `json:"name"`                     // 展示名称，1-32 字符，同模板不能重复。
+	Kind          string                 `json:"kind"`                     // basic、sale、fulfillment、compliance、entitlement、customization。
+	InputType     string                 `json:"inputType"`                // 表单控件，须与库类型和类目角色兼容。
+	Required      bool                   `json:"required,omitempty"`       // 提交商品时是否必须有值。
+	Filterable    bool                   `json:"filterable,omitempty"`     // 是否可用于后续目录筛选。
+	AllowCustom   bool                   `json:"allowCustom,omitempty"`    // 多选或颜色选择是否允许自定义纯文本。
+	MaxValues     int                    `json:"maxValues,omitempty"`      // 多选上限 1-20；未指定为 1。
+	MaxLength     int                    `json:"maxLength,omitempty"`      // 文本字符上限 1-512；未指定为 64。
+	Min           *float64               `json:"min,omitempty"`            // 数值属性最小值；空表示无额外下界。
+	Max           *float64               `json:"max,omitempty"`            // 数值属性最大值；空表示无额外上界。
+	Unit          string                 `json:"unit,omitempty"`           // 参数展示单位；空表示无单位。
+	Options       []HGAttributeOption    `json:"options,omitempty"`        // 标准枚举，最多 50 项；非枚举不配置。
+	DefaultValues []string               `json:"defaultValues,omitempty"`  // 可编辑的默认值；枚举用选项 ID，空表示不预选。
+	Code          string                 `json:"code,omitempty"`           // 编译后的公共属性业务编码；旧内联定义为空。
+	DataType      string                 `json:"dataType,omitempty"`       // 公共属性数据语义；空为旧控件协议。
+	UnitDimension string                 `json:"unitDimension,omitempty"`  // 计量量纲；空表示非计量。
+	MinValues     int                    `json:"minValues,omitempty"`      // 有值时至少的选择数，0 无额外限制。
+	SortOrder     int                    `json:"sortOrder,omitempty"`      // 同类目显示次序，数字小优先。
+	Searchable    bool                   `json:"searchable,omitempty"`     // 允许进入公开搜索投影；与可筛选分别设置。
+	Hidden        bool                   `json:"hiddenInDetail,omitempty"` // 不对买家展示实际值，商家编辑和平台校验仍可见。
+	ImageEnabled  bool                   `json:"imageEnabled,omitempty"`   // 该规格可用于商品展示图片；不影响现有 SKU 授权图。
+	Forced        bool                   `json:"forced,omitempty"`         // 平台锁定的必填合规项，后代不可覆盖或排除。
+	Conditions    *HGAttributeConditions `json:"conditions,omitempty"`     // 基于本商品值的有限声明式显隐/必填规则。
 }
 
 // HGCategoryTemplate 是平台管理与商家读取共用的不可变模板版本协议。
 type HGCategoryTemplate struct {
-	CategoryID  string                  `json:"categoryId"`      // 叶子类目业务 ID。
-	ProductType string                  `json:"productType"`     // PHYSICAL 或 MEMBERSHIP_CARD。
-	Version     uint32                  `json:"templateVersion"` // 已存在的模板版本；仅平台未建立会员模板时返回 0。
-	Published   bool                    `json:"published"`       // 商家只可使用已发布版本。
-	Attributes  []HGAttributeDefinition `json:"attributes"`      // 展示顺序与校验规则；空数组为无额外属性的类目。
+	CategoryID           string                  `json:"categoryId"`                     // 叶子类目业务 ID。
+	ProductType          string                  `json:"productType"`                    // PHYSICAL 或 MEMBERSHIP_CARD。
+	Version              uint32                  `json:"templateVersion"`                // 已存在的模板版本；仅平台未建立会员模板时返回 0。
+	Published            bool                    `json:"published"`                      // 商家只可使用已发布版本。
+	Attributes           []HGAttributeDefinition `json:"attributes"`                     // 展示顺序与校验规则；空数组为无额外属性的类目。
+	Rules                *HGCategoryRules        `json:"rules,omitempty"`                // 只向运维返回的本层可编辑配置；发布端使用已编译属性。
+	AllowCustomDimension bool                    `json:"allowCustomDimension,omitempty"` // 商家是否能添加仅本商品可用的规格名称。
 }
 
 // HGTemplateWrite 是平台保存或发布模板请求；发布只读此前保存的版本，不接收覆盖内容。
@@ -71,6 +87,7 @@ type HGTemplateWrite struct {
 	ProductType     string                  `json:"productType"`          // 模板所允许的商品类型。
 	ExpectedVersion uint32                  `json:"expectedVersion"`      // 最新草稿版本；首次会员模板为 0，实物基础模板为 1。
 	Attributes      []HGAttributeDefinition `json:"attributes,omitempty"` // 保存时提交的完整属性定义；发布时省略。
+	Rules           *HGCategoryRules        `json:"rules,omitempty"`      // 新模板的公共属性绑定与继承策略；与内联 attributes 互斥。
 }
 
 // HGPublishCategory 将正式发布选项与公开导航节点区分，仍从 /commerce/categories 返回。
@@ -95,9 +112,11 @@ type HGAttributeValue struct {
 
 // HGAttributeDisplay 是消费者详情的公开参数快照，不透出模板管理状态。
 type HGAttributeDisplay struct {
-	Name   string   `json:"name"`           // 已审核版本中的参数名称。
-	Values []string `json:"values"`         // 已转换标准选项文案的参数值。
-	Unit   string   `json:"unit,omitempty"` // 可选展示单位，空表示无单位。
+	Name   string   `json:"name"`             // 已审核版本中的参数名称。
+	Values []string `json:"values"`           // 已转换标准选项文案的参数值。
+	Unit   string   `json:"unit,omitempty"`   // 可选展示单位，空表示无单位。
+	Hidden bool     `json:"hidden,omitempty"` // 仅店铺和审核员可见，买家接口在返回前剔除。
+	Media  bool     `json:"media,omitempty"`  // 值为授权商品图时展示缩略图，不按文本解释。
 }
 
 func hgProductType(kind string) bool { return kind == HGPhysical || kind == HGMembershipCard }
@@ -123,6 +142,26 @@ func hgLongText(value string, max int) bool {
 
 // hgLabel 校验一个动态属性值并返回展示文案；不信任商家提交的标准选项名称。
 func (a HGAttributeDefinition) hgLabel(value string) (string, bool) {
+	if a.DataType != "" && !hgEnumAttribute(a.DataType) && a.DataType != "boolean" {
+		if !hgTypedAttributeValue(a.DataType, a.UnitDimension, value, a.hgTextLimit(), false) {
+			return "", false
+		}
+		if number, numeric := hgConditionNumber(a, value); numeric {
+			if a.Min != nil {
+				bound, ok := hgAttributeBound(a, *a.Min)
+				if !ok || number.Cmp(bound) < 0 {
+					return "", false
+				}
+			}
+			if a.Max != nil {
+				bound, ok := hgAttributeBound(a, *a.Max)
+				if !ok || number.Cmp(bound) > 0 {
+					return "", false
+				}
+			}
+		}
+		return value, true
+	}
 	switch a.InputType {
 	case "select", "multi_select", "color_select":
 		for _, option := range a.Options {
@@ -172,14 +211,18 @@ func hgValidTemplateAttributes(attributes []HGAttributeDefinition) bool {
 		if !hgID(a.ID) || len(a.ID) > 32 || ids[a.ID] || a.ID == "__proto__" || a.ID == "constructor" || a.ID == "prototype" ||
 			!hgText(a.Name, 32, true) || names[name] || !hgText(a.Unit, 16, false) ||
 			a.MaxLength < 0 || a.MaxLength > 512 || a.MaxValues < 0 || a.MaxValues > hgMaxTemplateValues ||
-			len(a.Options) > hgMaxTemplateOptions || len(a.DefaultValues) > a.hgValueLimit() {
+			len(a.Options) > hgMaxTemplateOptions || len(a.DefaultValues) > a.hgValueLimit() ||
+			a.MinValues < 0 || a.MinValues > a.hgValueLimit() || a.SortOrder < -10000 || a.SortOrder > 10000 ||
+			(a.Hidden && (a.Filterable || a.Searchable || a.Kind == "sale")) ||
+			(a.Forced && (a.Kind != "compliance" || !a.Required)) ||
+			(a.ImageEnabled && a.Kind != "sale") {
 			return false
 		}
 		ids[a.ID], names[name] = true, true
 		multi := a.InputType == "multi_select" || a.InputType == "color_select"
 		enum := multi || a.InputType == "select"
 		switch a.Kind {
-		case "basic", "fulfillment":
+		case "basic", "fulfillment", "compliance", "entitlement", "customization":
 		case "sale":
 			saleCount++
 			if saleCount > hgMaxSaleDimensions || !multi {
@@ -188,20 +231,27 @@ func hgValidTemplateAttributes(attributes []HGAttributeDefinition) bool {
 		default:
 			return false
 		}
-		switch a.InputType {
-		case "text", "textarea", "number", "boolean", "select", "multi_select", "color_select":
-		default:
+		if !hgInputMatchesAttributeType(a, enum) {
 			return false
 		}
-		if (!multi && (a.MaxValues > 1 || a.AllowCustom)) || (!enum && len(a.Options) != 0) ||
-			(enum && (len(a.Options) == 0 && !a.AllowCustom)) || (a.InputType != "number" && (a.Min != nil || a.Max != nil)) ||
+		if (!multi && a.MaxValues > 1) || (!enum && (len(a.Options) != 0 || a.AllowCustom)) ||
+			(a.DataType == "reference" && a.AllowCustom) || (a.DataType == "media" && (len(a.DefaultValues) != 0 || a.Filterable || a.Searchable)) ||
+			(enum && (len(a.Options) == 0 && !a.AllowCustom)) || (a.InputType != "number" && a.InputType != "measurement" && (a.Min != nil || a.Max != nil)) ||
 			(a.Min != nil && a.Max != nil && *a.Min > *a.Max) {
 			return false
+		}
+		for _, b := range []*float64{a.Min, a.Max} {
+			if a.DataType != "" && b != nil {
+				if _, ok := hgAttributeBound(a, *b); !ok {
+					return false
+				}
+			}
 		}
 		optionIDs, labels := make(map[string]bool, len(a.Options)), make(map[string]bool, len(a.Options))
 		for _, o := range a.Options {
 			label := strings.ToLower(o.Label)
-			if !hgID(o.ID) || len(o.ID) > 32 || optionIDs[o.ID] || !hgText(o.Label, 64, true) || labels[label] {
+			if !hgID(o.ID) || len(o.ID) > 32 || optionIDs[o.ID] || !hgText(o.Label, 64, true) || labels[label] ||
+				(o.Hex != "" && !hgAttributeHex.MatchString(o.Hex)) {
 				return false
 			}
 			optionIDs[o.ID], labels[label] = true, true
@@ -216,7 +266,29 @@ func hgValidTemplateAttributes(attributes []HGAttributeDefinition) bool {
 			defaults[key] = true
 		}
 	}
-	return true
+	return hgValidAttributeConditions(attributes)
+}
+
+func hgInputMatchesAttributeType(a HGAttributeDefinition, enum bool) bool {
+	if a.DataType != "measurement" && a.UnitDimension != "" {
+		return false
+	}
+	switch a.DataType {
+	case "":
+		return enum || slices.Contains([]string{"text", "textarea", "number", "boolean"}, a.InputType)
+	case "enum", "reference":
+		return enum && a.Unit == ""
+	case "string":
+		return a.InputType == "text" || a.InputType == "textarea"
+	case "integer", "decimal":
+		return a.InputType == "number"
+	case "measurement":
+		return a.InputType == "measurement" && hgCompatibleAttributeUnit(a.UnitDimension, a.Unit)
+	case "boolean", "date", "media", "object":
+		return a.InputType == a.DataType
+	default:
+		return false
+	}
 }
 
 type hgTemplateQuerier interface {
@@ -226,15 +298,17 @@ type hgTemplateQuerier interface {
 func hgReadTemplate(ctx context.Context, db hgTemplateQuerier, category, kind string, version uint32, admin bool) (HGCategoryTemplate, error) {
 	result := HGCategoryTemplate{CategoryID: category, ProductType: kind, Attributes: []HGAttributeDefinition{}}
 	query, args := q.HGCommerceTemplateCurrentSQL, []any{category, kind}
-	if admin {
+	if admin && version != 0 {
+		query, args = q.HGCommerceTemplateAdminVersionSQL, append(args, version)
+	} else if admin {
 		query = q.HGCommerceTemplateLatestSQL
 	} else if version != 0 {
 		query, args = q.HGCommerceTemplateVersionSQL, append(args, version)
 	}
-	var raw []byte
-	err := db.QueryRowContext(ctx, query, args...).Scan(&result.Version, &result.Published, &raw)
+	var raw, rules []byte
+	err := db.QueryRowContext(ctx, query, args...).Scan(&result.Version, &result.Published, &raw, &rules)
 	if err == nil {
-		err = json.Unmarshal(raw, &result.Attributes)
+		err = hgDecodeTemplate(&result, raw, rules, admin)
 		return result, err
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -254,12 +328,33 @@ func hgReadTemplate(ctx context.Context, db hgTemplateQuerier, category, kind st
 		return result, nil
 	}
 	if admin {
+		if version != 0 {
+			return result, sql.ErrNoRows
+		}
 		return result, nil
 	}
 	if version != 0 {
 		return HGCategoryTemplate{}, ErrHGTemplateChanged
 	}
 	return HGCategoryTemplate{}, ErrHGTemplateInvalid
+}
+
+func hgDecodeTemplate(result *HGCategoryTemplate, raw, rules []byte, admin bool) error {
+	if err := json.Unmarshal(raw, &result.Attributes); err != nil {
+		return err
+	}
+	if rules != nil {
+		var config HGCategoryRules
+		if err := json.Unmarshal(rules, &config); err != nil {
+			return err
+		}
+		result.AllowCustomDimension = config.AllowCustomDimension
+		hgSortCompiledAttributes(result.Attributes)
+		if admin {
+			result.Rules = &config
+		}
+	}
+	return nil
 }
 
 // HGPublishCategories 返回已批准店铺可经营的普通叶子类目，使用真实公开类目 API 的发布视图。
@@ -274,7 +369,7 @@ func (s *HGService) HGPublishCategories(ctx context.Context, user, after string)
 		}
 		return HGPublishCategoryPage{}, err
 	}
-	rows, err := s.repo.db.QueryContext(ctx, q.HGCommercePublishCategoryPageSQL, after, hgMallCoinCategoryID, hgCategoryPublishSize+1)
+	rows, err := s.repo.db.QueryContext(ctx, q.HGCommercePublishCategoryPageSQL, shop, after, hgMallCoinCategoryID, hgCategoryPublishSize+1)
 	if err != nil {
 		return HGPublishCategoryPage{}, err
 	}
@@ -307,6 +402,8 @@ func (s *HGService) HGTemplate(ctx context.Context, user, category, kind string,
 	if user == "" || !hgID(category) || category == hgMallCoinCategoryID || !hgProductType(kind) {
 		return HGCategoryTemplate{}, ErrHGTemplateInvalid
 	}
+	query := q.HGCommerceTemplateCategorySQL
+	args := []any{category}
 	if admin {
 		if err := s.hgReviewAllowed(ctx, user); err != nil {
 			return HGCategoryTemplate{}, err
@@ -319,24 +416,29 @@ func (s *HGService) HGTemplate(ctx context.Context, user, category, kind string,
 			}
 			return HGCategoryTemplate{}, err
 		}
+		query, args = q.HGCommerceShopCategoryAllowedSQL, []any{shop, category}
 	}
 	var leaf string
-	if err := s.repo.db.QueryRowContext(ctx, q.HGCommerceTemplateLeafSQL, category).Scan(&leaf); err != nil {
+	if err := s.repo.db.QueryRowContext(ctx, query, args...).Scan(&leaf); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return HGCategoryTemplate{}, ErrHGCategoryNotAllowed
 		}
 		return HGCategoryTemplate{}, err
 	}
-	return hgReadTemplate(ctx, s.repo.db, category, kind, version, admin)
+	if !admin {
+		return s.hgReadCachedTemplate(ctx, category, kind, version)
+	}
+	return hgReadTemplate(ctx, s.repo.db, category, kind, version, true)
 }
 
-// HGWriteTemplate 对已批准叶子类目串行分配版本，只允许发布刚保存的最新版本。
+// HGWriteTemplate 对启用类目串行分配版本，父节点模板可用于继承；只允许发布刚保存的最新版本。
 func (s *HGService) HGWriteTemplate(ctx context.Context, user string, request HGTemplateWrite, publish bool) (HGCategoryTemplate, error) {
 	if err := s.hgReviewAllowed(ctx, user); err != nil {
 		return HGCategoryTemplate{}, err
 	}
 	if !hgID(request.CategoryID) || request.CategoryID == hgMallCoinCategoryID || !hgProductType(request.ProductType) ||
-		(publish && len(request.Attributes) != 0) || (!publish && !hgValidTemplateAttributes(request.Attributes)) {
+		(publish && (len(request.Attributes) != 0 || request.Rules != nil)) ||
+		(!publish && request.Rules != nil && len(request.Attributes) != 0) {
 		return HGCategoryTemplate{}, ErrHGTemplateInvalid
 	}
 	tx, err := s.repo.db.BeginTx(ctx, nil)
@@ -344,7 +446,8 @@ func (s *HGService) HGWriteTemplate(ctx context.Context, user string, request HG
 		return HGCategoryTemplate{}, err
 	}
 	defer tx.Rollback()
-	if err = hgValidateCategory(ctx, tx, request.CategoryID); err != nil {
+	var category string
+	if err = tx.QueryRowContext(ctx, q.HGCommerceTemplateCategoryLockSQL, request.CategoryID).Scan(&category); err != nil {
 		return HGCategoryTemplate{}, err
 	}
 	latest, err := hgReadTemplate(ctx, tx, request.CategoryID, request.ProductType, 0, true)
@@ -358,24 +461,96 @@ func (s *HGService) HGWriteTemplate(ctx context.Context, user string, request HG
 		if latest.Published || latest.Version == 0 {
 			return HGCategoryTemplate{}, ErrHGTemplateChanged
 		}
-		if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceTemplatePublishSQL, latest.CategoryID, latest.ProductType, latest.Version)); err != nil {
+		check := HGTemplateWrite{CategoryID: latest.CategoryID, ProductType: latest.ProductType, Attributes: latest.Attributes, Rules: latest.Rules}
+		compiled, compileErr := hgCompileTemplateWrite(ctx, tx, check, latest)
+		if compileErr != nil {
+			return HGCategoryTemplate{}, compileErr
+		}
+		before, _ := json.Marshal(latest.Attributes)
+		now, _ := json.Marshal(compiled)
+		if string(before) != string(now) {
+			return HGCategoryTemplate{}, ErrHGTemplateChanged // 依赖已变化，必须让管理员先核对并重新保存。
+		}
+		previous, err := hgReadTemplate(ctx, tx, latest.CategoryID, latest.ProductType, 0, false)
+		if err != nil && !errors.Is(err, ErrHGTemplateInvalid) {
+			return HGCategoryTemplate{}, err
+		}
+		if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceTemplatePublishAdminSQL, user, latest.CategoryID, latest.ProductType, latest.Version)); err != nil {
 			return HGCategoryTemplate{}, err
 		}
 		latest.Published = true
+		if err = s.repo.hgCommerceAdminAudit(ctx, tx, user, commerceevents.HGTemplatePublishedEvent, latest.CategoryID,
+			map[string]any{"productType": latest.ProductType, "version": latest.Version, "previousVersion": previous.Version,
+				"changedAttributeIds": hgTemplateChangedIDs(previous.Attributes, latest.Attributes), "customDimension": latest.AllowCustomDimension}); err != nil {
+			return HGCategoryTemplate{}, err
+		}
 	} else {
 		if latest.Version == math.MaxUint32 {
 			return HGCategoryTemplate{}, ErrHGTemplateChanged
 		}
+		compiled, compileErr := hgCompileTemplateWrite(ctx, tx, request, latest)
+		if compileErr != nil {
+			return HGCategoryTemplate{}, compileErr
+		}
 		latest.Version++
 		latest.Published = false
-		latest.Attributes = append([]HGAttributeDefinition{}, request.Attributes...)
+		latest.Rules, latest.Attributes = request.Rules, compiled
+		latest.AllowCustomDimension = request.Rules != nil && request.Rules.AllowCustomDimension
 		raw, marshalErr := json.Marshal(latest.Attributes)
 		if marshalErr != nil {
 			return HGCategoryTemplate{}, ErrHGTemplateInvalid
 		}
-		if _, err = tx.ExecContext(ctx, q.HGCommerceTemplateSaveSQL, latest.CategoryID, latest.ProductType, latest.Version, raw, user); err != nil {
+		if request.Rules == nil {
+			_, err = tx.ExecContext(ctx, q.HGCommerceTemplateSaveSQL, latest.CategoryID, latest.ProductType, latest.Version, raw, user)
+		} else {
+			rules, _ := json.Marshal(request.Rules)
+			_, err = tx.ExecContext(ctx, q.HGCommerceTemplateCompiledSaveSQL, latest.CategoryID, latest.ProductType, latest.Version, raw, user, rules)
+		}
+		if err != nil {
 			return HGCategoryTemplate{}, err
 		}
 	}
 	return latest, tx.Commit()
+}
+
+func hgTemplateChangedIDs(before, after []HGAttributeDefinition) []string {
+	old := make(map[string]HGAttributeDefinition, len(before))
+	for _, attribute := range before {
+		old[attribute.ID] = attribute
+	}
+	changed := make([]string, 0, len(before)+len(after))
+	for _, attribute := range after {
+		if !reflect.DeepEqual(old[attribute.ID], attribute) {
+			changed = append(changed, attribute.ID)
+		}
+		delete(old, attribute.ID)
+	}
+	for id := range old {
+		changed = append(changed, id)
+	}
+	slices.Sort(changed)
+	return changed
+}
+
+func hgCompileTemplateWrite(ctx context.Context, db hgAttributeQuerier, input HGTemplateWrite, latest HGCategoryTemplate) ([]HGAttributeDefinition, error) {
+	if input.Rules != nil {
+		return hgCompileCategoryRules(ctx, db, input.CategoryID, input.ProductType, input.Rules)
+	}
+	// 旧运维客户端可继续提交原内联模板；已采用公共绑定的类目和受继承约束的分支不可降级绕过规则。
+	if latest.Rules != nil || !hgValidTemplateAttributes(input.Attributes) {
+		return nil, ErrHGTemplateInvalid
+	}
+	layers, err := hgReadTemplateLayers(ctx, db, input.CategoryID, input.ProductType)
+	if err != nil {
+		return nil, err
+	}
+	if len(layers) != 0 {
+		return nil, ErrHGTemplateInvalid
+	}
+	for _, a := range input.Attributes {
+		if a.DataType != "" || a.Code != "" || a.Forced {
+			return nil, ErrHGTemplateInvalid
+		}
+	}
+	return append([]HGAttributeDefinition{}, input.Attributes...), nil
 }

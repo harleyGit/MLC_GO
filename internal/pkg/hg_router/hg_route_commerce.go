@@ -28,7 +28,8 @@ func HGCommerceRouteCatalog() []RouteCatalogItem {
 func hgCommerceRoutes(h *commerce.HGHandler) []RouteSpec {
 	var categories, publicCategories, adminCategories, createCategory, editCategory, deleteCategory, categoryImage, categoryUnused, categoryRemove, create, edit, submit, review, publish, unpublish, archive, list, mine, pending, detail, mineDetail, pendingDetail, image, unused, remove http.HandlerFunc
 	var inventory, adjust, preview, createOrder, orderDetail, orders, cancelOrder, payment, refund, callback, settle, reconcile, merchantOrders, merchantDetail, shipment http.HandlerFunc
-	var template, adminTemplate, saveTemplate, publishTemplate http.HandlerFunc
+	var template, adminTemplate, saveTemplate, publishTemplate, shopCategoryPolicy http.HandlerFunc
+	var validateTemplate, templateHistory http.HandlerFunc
 	var offers, batchOffers, skuOptions, specFilters, banProduct http.HandlerFunc
 	var cart, setCart, plans, savePlan, myMemberships http.HandlerFunc
 	if h != nil {
@@ -36,6 +37,8 @@ func hgCommerceRoutes(h *commerce.HGHandler) []RouteSpec {
 		adminCategories = h.HGAdminCategories
 		publicCategories = h.HGPublicCategories
 		template, adminTemplate, saveTemplate, publishTemplate = h.HGCategoryTemplate, h.HGAdminTemplateGET, h.HGAdminTemplateSave, h.HGAdminTemplatePublish
+		validateTemplate, templateHistory = h.HGAdminTemplateValidate, h.HGAdminTemplateHistory
+		shopCategoryPolicy = h.HGAdminShopCategoryPolicy
 		offers, batchOffers = h.HGOffers, h.HGBatchOffers
 		skuOptions = h.HGSKUOptions
 		specFilters = h.HGProductSpecFilters
@@ -63,9 +66,13 @@ func hgCommerceRoutes(h *commerce.HGHandler) []RouteSpec {
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/categories", true, "平台维护类目", createCategory, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/categories/edit", true, "平台编辑普通类目", editCategory, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/categories/delete", true, "平台停用类目", deleteCategory, permission.HGMallMerchantReview),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/admin/merchant/categories", true, "平台读取店铺经营类目", shopCategoryPolicy, permission.HGMallMerchantReview),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/merchant/categories", true, "平台配置店铺经营类目", shopCategoryPolicy, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/admin/categories/template", true, "平台读取最新类目模板版本", adminTemplate, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/categories/template", true, "平台保存新模板草稿", saveTemplate, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/categories/template/publish", true, "平台发布类目模板", publishTemplate, permission.HGMallMerchantReview),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/categories/template/validate", true, "平台验证并预览类目模板编译", validateTemplate, permission.HGMallMerchantReview),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/admin/categories/template/history", true, "平台类目模板历史版本", templateHistory, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/categories/images", true, "管理员上传类目图片", categoryImage, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/admin/categories/images/unused", true, "本人未绑定类目图片", categoryUnused, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/categories/images/delete", true, "清理本人未绑定类目图片", categoryRemove, permission.HGMallMerchantReview),
@@ -114,7 +121,23 @@ func hgCommerceRoutes(h *commerce.HGHandler) []RouteSpec {
 	if config.IsCommerceFormalEnvironment() {
 		routes = append(routes, hgCommerceFormalRoutes(h)...)
 	}
-	return routes
+	return append(routes, hgCommerceAttributeRoutes(h)...)
+}
+
+func hgCommerceAttributeRoutes(h *commerce.HGHandler) []RouteSpec {
+	var list, detail, groups, create, edit, disable http.HandlerFunc
+	if h != nil {
+		list, detail, groups = h.HGAttributeList, h.HGAttributeDetail, h.HGAttributeGroupList
+		create, edit, disable = h.HGAttributeCreate, h.HGAttributeEdit, h.HGAttributeDelete
+	}
+	return []RouteSpec{
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/admin/attributes", true, "公共商品属性游标列表", list, permission.HGMallAttributeRead),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/admin/attributes/detail", true, "公共商品属性与标准值详情", detail, permission.HGMallAttributeRead),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/admin/attributes/groups", true, "公共商品属性分组", groups, permission.HGMallAttributeRead),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/attributes", true, "创建公共商品属性和标准值", create, permission.HGMallAttributeCreate),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/attributes/edit", true, "更新公共商品属性和标准值", edit, permission.HGMallAttributeUpdate),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/attributes/delete", true, "停用公共商品属性", disable, permission.HGMallAttributeUpdate),
+	}
 }
 
 func hgCommerceFormalRoutes(h *commerce.HGHandler) []RouteSpec {

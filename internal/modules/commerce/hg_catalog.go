@@ -75,6 +75,7 @@ func (s *HGService) HGSummary(ctx context.Context, user, product string) (HGProd
 		if err = json.Unmarshal(attributes, &p.AttributeDisplay); err != nil {
 			return HGProduct{}, err
 		}
+		p.AttributeDisplay = slices.DeleteFunc(p.AttributeDisplay, func(a HGAttributeDisplay) bool { return a.Hidden })
 	}
 	p.DraftVersion = p.PublishedVersion
 	s.hgRememberSummary(ctx, p)
@@ -104,6 +105,16 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 		template, err = hgReadTemplate(ctx, tx, category, kind, version, false)
 		if err != nil {
 			return HGSKUOptions{}, err
+		}
+		if template.AllowCustomDimension {
+			custom, readErr := hgReadVersionCustomSpecs(ctx, tx, product, p.PublishedVersion)
+			if readErr != nil {
+				return HGSKUOptions{}, readErr
+			}
+			template.Attributes, _, err = hgProductCustomSpecs(template, custom)
+			if err != nil {
+				return HGSKUOptions{}, err
+			}
 		}
 	}
 	result := HGSKUOptions{ProductID: product, ProductVersion: p.Version, PublishedVersion: p.PublishedVersion,

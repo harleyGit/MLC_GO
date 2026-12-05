@@ -54,7 +54,7 @@ func TestHGMerchantCategoriesStillExcludeParents(t *testing.T) {
 	}
 	defer db.Close()
 	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceMerchantSQL)).WithArgs("merchant").WillReturnRows(sqlmock.NewRows([]string{"merchant_id"}).AddRow("m1"))
-	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceCategorySQL)).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "parent_id", "depth", "image_url"}).AddRow("DIG-0012", "普通叶子类目", "DIG-PARENT", 2, ""))
+	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceCategorySQL)).WithArgs("m1").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "parent_id", "depth", "image_url"}).AddRow("DIG-0012", "普通叶子类目", "DIG-PARENT", 2, ""))
 	items, err := HGNewRepository(db).HGCategories(context.Background(), "merchant")
 	if err != nil || len(items) != 1 || items[0].ID != "DIG-0012" {
 		t.Fatalf("商家类目应只返回叶子: %+v %v", items, err)
@@ -84,6 +84,7 @@ func TestHGCategoryParentEditKeepsChildReferences(t *testing.T) {
 			mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceCategoryAnyChildSQL)).WithArgs("DIG-0001").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 			if tc.want == nil {
 				mock.ExpectExec(regexp.QuoteMeta(q.HGCommerceCategoryUpdateSQL)).WithArgs("DIG-0001", nil, uint8(1), "新名称", "", "DIG-0001").WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectExec(regexp.QuoteMeta(q.HGInsertIAMAudit)).WithArgs("admin", "mall.category.updated", "commerce_category", "DIG-0001", "", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
 				mock.ExpectCommit()
 			} else {
 				mock.ExpectRollback()
@@ -178,6 +179,7 @@ func TestHGCategoryImageBindSucceedsForUploader(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta(q.HGCommerceCategoryInsertSQL)).WithArgs("CAT-0032", nil, uint8(1), "类目", false, "/category.jpg").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta(q.HGCommerceCategoryMediaBindSQL)).WithArgs("CAT-0032", "/category.jpg", "/category.jpg", "admin").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta(q.HGInsertIAMAudit)).WithArgs("admin", "mall.category.created", "commerce_category", "CAT-0032", "", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 	item, err := HGNewService(HGNewRepository(db), hgCommerceTestReviewer{}).HGCreateCategory(context.Background(), "admin", HGCategoryRequest{CategoryID: "CAT-0032", Name: "类目", ImageURL: "/category.jpg"})
 	if err != nil || item.ID != "CAT-0032" || item.ImageURL != "/category.jpg" {
@@ -197,6 +199,9 @@ func TestHGCategoryStringIDAndParentArePersisted(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceCategoryParentSQL)).WithArgs("DIG-PARENT").WillReturnRows(sqlmock.NewRows([]string{"depth", "regulated"}).AddRow(1, false))
 	mock.ExpectExec(regexp.QuoteMeta(q.HGCommerceCategoryInsertSQL)).WithArgs("DIG-0001", "DIG-PARENT", uint8(2), "数码影音", false, "").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceCategoryProductExistsSQL)).WithArgs("DIG-PARENT").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectExec(regexp.QuoteMeta(q.HGCommerceCategoryInheritPublishSQL)).WithArgs("DIG-PARENT", "DIG-0001").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(q.HGInsertIAMAudit)).WithArgs("admin", "mall.category.created", "commerce_category", "DIG-0001", "", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 	item, err := HGNewService(HGNewRepository(db), hgCommerceTestReviewer{}).HGCreateCategory(context.Background(), "admin", HGCategoryRequest{CategoryID: "DIG-0001", ParentID: "DIG-PARENT", Name: "数码影音"})
 	if err != nil || item.ID != "DIG-0001" || item.Depth != 2 {
@@ -273,11 +278,12 @@ func TestHGCategoryDeleteProtectsRelationshipsAndSoftDeletes(t *testing.T) {
 			}
 			if tc.want == nil {
 				mock.ExpectExec(regexp.QuoteMeta(q.HGCommerceCategoryDisableSQL)).WithArgs("DIG-0001").WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectExec(regexp.QuoteMeta(q.HGInsertIAMAudit)).WithArgs("admin", "mall.category.disabled", "commerce_category", "DIG-0001", "", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
 				mock.ExpectCommit()
 			} else {
 				mock.ExpectRollback()
 			}
-			err = HGNewRepository(db).HGDeleteCategory(context.Background(), "DIG-0001")
+			err = HGNewRepository(db).HGDeleteCategory(context.Background(), "admin", "DIG-0001")
 			if !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
 				t.Fatalf("停用类目结果=%v，期望=%v", err, tc.want)
 			}
@@ -299,10 +305,13 @@ func TestHGCategoryEditMovesIDParentProductsAndImageAtomically(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceCategoryAnyChildSQL)).WithArgs("DIG-OLD").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceCategoryProductExistsSQL)).WithArgs("DIG-OLD").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceCategoryParentSQL)).WithArgs("DIG-PARENT").WillReturnRows(sqlmock.NewRows([]string{"depth", "regulated"}).AddRow(1, false))
+	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceCategoryProductExistsSQL)).WithArgs("DIG-PARENT").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceCategoryNavigationMismatchSQL)).WithArgs("DIG-OLD", "DIG-PARENT").WillReturnRows(sqlmock.NewRows([]string{"mismatch"}).AddRow(false))
 	mock.ExpectExec(regexp.QuoteMeta(q.HGCommerceCategoryUpdateSQL)).WithArgs("DIG-NEW", "DIG-PARENT", uint8(2), "新类目", "/new.png", "DIG-OLD").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta(q.HGCommerceCategoryMediaMoveSQL)).WithArgs("DIG-NEW", "DIG-OLD").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta(q.HGCommerceCategoryMediaUnbindSQL)).WithArgs("DIG-NEW", "/old.png").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta(q.HGCommerceCategoryMediaBindSQL)).WithArgs("DIG-NEW", "/new.png", "/new.png", "admin").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta(q.HGInsertIAMAudit)).WithArgs("admin", "mall.category.updated", "commerce_category", "DIG-NEW", "", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 	item, err := HGNewService(HGNewRepository(db), hgCommerceTestReviewer{}).HGEditCategory(context.Background(), "admin", "DIG-OLD", HGCategoryEditRequest{CategoryID: "DIG-NEW", ParentID: "DIG-PARENT", Name: "新类目", ImageURL: "/new.png"})
 	if err != nil || item.ID != "DIG-NEW" || item.ParentID != "DIG-PARENT" || item.Depth != 2 || item.ImageURL != "/new.png" {
@@ -506,7 +515,7 @@ func TestHGPublicDetailOnlyReadsPublishedVersion(t *testing.T) {
 	}
 	defer db.Close()
 	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommercePublicOneSQL)).WithArgs("CPRD_1").WillReturnRows(sqlmock.NewRows([]string{"id", "product_id", "merchant_id", "category_id", "audit_status", "sale_status", "version", "draft_version", "published_version"}).AddRow(1, "CPRD_1", "SHOP_1", "CAT-0005", "PENDING", "ON_SHELF", 4, 2, 1))
-	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceVersionSQL)).WithArgs("CPRD_1", uint64(1)).WillReturnRows(sqlmock.NewRows([]string{"title", "subtitle", "description", "images_json", "reject_reason", "category_id", "product_type", "template_version", "attributes_json", "attribute_display_json"}).AddRow("已审核标题", "", "公开介绍", `["/one.jpg"]`, "", "", "PHYSICAL", 0, nil, nil))
+	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceVersionSQL)).WithArgs("CPRD_1", uint64(1)).WillReturnRows(sqlmock.NewRows([]string{"title", "subtitle", "description", "images_json", "reject_reason", "category_id", "product_type", "template_version", "attributes_json", "attribute_display_json", "custom_specs_json"}).AddRow("已审核标题", "", "公开介绍", `["/one.jpg"]`, "", "", "PHYSICAL", 0, nil, nil, nil))
 	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceSKUsSQL)).WithArgs("CPRD_1", uint64(1)).WillReturnRows(sqlmock.NewRows([]string{"sku_id", "sku_code", "specs_json", "price_cent", "initial_stock", "spec_pairs_json", "group_price_cent", "image_url", "membership_plan_id", "membership_plan_version", "stock_initialized"}).AddRow("CSKU_1", "BLACK", `{}`, 100, 2, nil, nil, "", "", 0, true))
 	p, err := HGNewRepository(db).HGDetail(context.Background(), "viewer", "CPRD_1", "public")
 	if err != nil || p.Title != "已审核标题" || p.AuditStatus != "APPROVED" || p.DraftVersion != 1 || p.PublishedVersion != 1 {

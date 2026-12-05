@@ -317,6 +317,7 @@ func TestHGCommerceCombinedSKUFilterMySQL(t *testing.T) {
 			}
 		}
 		for _, product := range []string{a, b} {
+			remove(q.HGCommerceFixtureRemoveOfferSQL, product)
 			remove(q.HGCommerceFixtureRemoveSKUSQL, product)
 			remove(q.HGCommerceFixtureRemoveVersionSQL, product)
 			remove(q.HGCommerceFixtureRemoveProductSQL, product)
@@ -351,6 +352,15 @@ func TestHGCommerceCombinedSKUFilterMySQL(t *testing.T) {
 	page, err := s.HGSearchProducts(ctx, category, HGPhysical, "", "color=black,capacity=l")
 	if err != nil || len(page.List) != 1 || page.List[0].ProductID != a || page.List[0].MatchedSKUID != matching {
 		t.Fatalf("同一 SKU 匹配失败或误收跨 SKU 商品：%+v %v", page, err)
+	}
+	page, err = s.HGSearchProducts(ctx, category, HGPhysical, "", "color=black|white,capacity=l")
+	if err != nil || len(page.List) != 2 {
+		t.Fatalf("同属性多值应为 OR：%+v %v", page, err)
+	}
+	write(q.HGCommerceFixtureDisableSkuOfferSQL, b, "WHITE-L")
+	page, err = s.HGSearchProducts(ctx, category, HGPhysical, "", "color=black|white,capacity=l")
+	if err != nil || len(page.List) != 1 || page.List[0].ProductID != a {
+		t.Fatalf("已停售 SKU 不能作为匹配结果：%+v %v", page, err)
 	}
 	if _, err = s.HGSearchProducts(ctx, category, HGPhysical, "", "color=black,color=white"); !errors.Is(err, ErrHGAttributeInvalid) {
 		t.Fatalf("重复维度未被拒绝：%v", err)

@@ -1,6 +1,7 @@
 package commerce
 
 import (
+	commerceevents "MLC_GO/internal/events/commerce"
 	"MLC_GO/internal/outbox"
 	q "MLC_GO/internal/pkg/mysql/queries"
 	util "MLC_GO/internal/pkg/utils"
@@ -11,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 
 	"github.com/go-sql-driver/mysql"
 )
@@ -55,7 +57,7 @@ func (r *HGRepository) HGCategories(ctx context.Context, user string) ([]HGCateg
 		}
 		return nil, err
 	}
-	return r.hgListCategories(ctx, q.HGCommerceCategorySQL)
+	return r.hgListCategories(ctx, q.HGCommerceCategorySQL, merchant)
 }
 
 // HGAdminCategories 读取启用的普通父子类目；调用方必须先通过审核权限校验。
@@ -125,7 +127,7 @@ func (r *HGRepository) hgListCategories(ctx context.Context, query string, args 
 	return items, rows.Err()
 }
 
-// HGCreateCategory 仅支持最多三级的平台配置；不预置发布白名单或凭空授予资质。
+// HGCreateCategory 在父类目行锁下检查历史商品引用，不允许把有商品的叶子变成父节点。
 func (r *HGRepository) HGCreateCategory(ctx context.Context, user string, request HGCategoryRequest) (HGCategory, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -147,7 +149,7 @@ func (r *HGRepository) HGCreateCategory(ctx context.Context, user string, reques
 		if regulated && !request.Regulated {
 			return HGCategory{}, ErrHGCategoryParentInvalid
 		}
-		if parentDepth >= 3 {
+		if parentDepth >= hgMaxCategoryDepth {
 			return HGCategory{}, ErrHGCategoryParentInvalid
 		}
 		depth = parentDepth + 1
@@ -160,6 +162,14 @@ func (r *HGRepository) HGCreateCategory(ctx context.Context, user string, reques
 		}
 		return HGCategory{}, hgDBError(err)
 	}
+	if request.ParentID != "" {
+		if err = hgEnsureCategoryCanGainChild(ctx, tx, request.ParentID); err != nil {
+			return HGCategory{}, err
+		}
+		if _, err = tx.ExecContext(ctx, q.HGCommerceCategoryInheritPublishSQL, request.ParentID, request.CategoryID); err != nil {
+			return HGCategory{}, err
+		}
+	}
 	if request.ImageURL != "" {
 		if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceCategoryMediaBindSQL, request.CategoryID, request.ImageURL, request.ImageURL, user)); err != nil {
 			if errors.Is(err, ErrHGConflict) {
@@ -167,6 +177,10 @@ func (r *HGRepository) HGCreateCategory(ctx context.Context, user string, reques
 			}
 			return HGCategory{}, err
 		}
+	}
+	if err = r.hgCommerceAdminAudit(ctx, tx, user, commerceevents.HGCategoryCreatedEvent, request.CategoryID,
+		map[string]any{"name": request.Name, "parentId": request.ParentID, "depth": depth, "regulated": request.Regulated, "hasImage": request.ImageURL != ""}); err != nil {
+		return HGCategory{}, err
 	}
 	if err = tx.Commit(); err != nil {
 		return HGCategory{}, err
@@ -200,7 +214,7 @@ func hgReplayCategory(ctx context.Context, tx *sql.Tx, request HGCategoryRequest
 }
 
 // HGDeleteCategory 串行化类目校验与商品创建；仅将安全叶子类目标记为禁用。
-func (r *HGRepository) HGDeleteCategory(ctx context.Context, categoryID string) error {
+func (r *HGRepository) HGDeleteCategory(ctx context.Context, actor, categoryID string) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -223,12 +237,16 @@ func (r *HGRepository) HGDeleteCategory(ctx context.Context, categoryID string) 
 	if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceCategoryDisableSQL, categoryID)); err != nil {
 		return err
 	}
+	if err = r.hgCommerceAdminAudit(ctx, tx, actor, commerceevents.HGCategoryDisabledEvent, categoryID, map[string]any{"enabled": false}); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
 // HGEditCategory 允许原位编辑父类目名称/图片；叶子类目无商品时可修改主键并同步有界图片关联。
 func (r *HGRepository) HGEditCategory(ctx context.Context, user, originalID string, request HGCategoryEditRequest) (HGCategory, error) {
-	tx, err := r.db.BeginTx(ctx, nil)
+	// 等待新父节点的锁后必须重读商品引用，不能使用等待前旧快照。
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return HGCategory{}, err
 	}
@@ -269,11 +287,23 @@ func (r *HGRepository) HGEditCategory(ctx context.Context, user, originalID stri
 		if err = tx.QueryRowContext(ctx, q.HGCommerceCategoryParentSQL, request.ParentID).Scan(&parentDepth, &parentRegulated); err != nil {
 			return HGCategory{}, err
 		}
-		if parentDepth >= 3 || (parentRegulated && !regulated) {
+		if parentDepth >= hgMaxCategoryDepth || (parentRegulated && !regulated) {
 			return HGCategory{}, ErrHGCategoryParentInvalid
 		}
 		depth = parentDepth + 1
 		parent = request.ParentID
+		if request.ParentID != oldParent.String {
+			if err = hgEnsureCategoryCanGainChild(ctx, tx, request.ParentID); err != nil {
+				return HGCategory{}, err
+			}
+			var navMismatch bool
+			if err = tx.QueryRowContext(ctx, q.HGCommerceCategoryNavigationMismatchSQL, originalID, request.ParentID).Scan(&navMismatch); err != nil {
+				return HGCategory{}, err
+			}
+			if navMismatch {
+				return HGCategory{}, ErrHGCategoryParentInvalid
+			}
+		}
 	}
 	if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceCategoryUpdateSQL, request.CategoryID, parent, depth, request.Name, request.ImageURL, originalID)); err != nil {
 		if hgIsDuplicate(err) {
@@ -298,6 +328,11 @@ func (r *HGRepository) HGEditCategory(ctx context.Context, user, originalID stri
 			}
 		}
 	}
+	if err = r.hgCommerceAdminAudit(ctx, tx, user, commerceevents.HGCategoryUpdatedEvent, request.CategoryID,
+		map[string]any{"previousCategoryId": originalID, "oldParentId": oldParent.String, "oldName": oldName,
+			"parentId": request.ParentID, "name": request.Name, "depth": depth, "imageChanged": request.ImageURL != oldImageURL}); err != nil {
+		return HGCategory{}, err
+	}
 	if err = tx.Commit(); err != nil {
 		return HGCategory{}, err
 	}
@@ -311,6 +346,26 @@ func hgValidateCategory(ctx context.Context, tx *sql.Tx, category string) error 
 		return ErrHGInvalid
 	}
 	return err
+}
+
+func hgValidateShopCategory(ctx context.Context, tx *sql.Tx, shop, category string) error {
+	var locked string
+	err := tx.QueryRowContext(ctx, q.HGCommerceShopCategoryLockSQL, shop, category).Scan(&locked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrHGCategoryNotAllowed
+	}
+	return err
+}
+
+func hgEnsureCategoryCanGainChild(ctx context.Context, tx *sql.Tx, category string) error {
+	var used bool
+	if err := tx.QueryRowContext(ctx, q.HGCommerceCategoryProductExistsSQL, category).Scan(&used); err != nil {
+		return err
+	}
+	if used {
+		return ErrHGCategoryParentInvalid
+	}
+	return nil
 }
 
 func hgProductState(row interface{ Scan(...any) error }) (HGProduct, error) {
@@ -370,7 +425,8 @@ func hgWriteVersion(ctx context.Context, tx *sql.Tx, user, id string, version ui
 func (r *HGRepository) HGCreateDraft(ctx context.Context, user, requestID string, d HGDraftInput) (HGProduct, error) {
 	data, _ := json.Marshal(d)
 	hash := sha256.Sum256(data)
-	tx, err := r.db.BeginTx(ctx, nil)
+	// 模板与创建共享类目锁；取锁后必须读取已发布最新版本，而不是请求初始快照。
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return HGProduct{}, err
 	}
@@ -392,7 +448,7 @@ func (r *HGRepository) HGCreateDraft(ctx context.Context, user, requestID string
 	if !errors.Is(err, sql.ErrNoRows) {
 		return HGProduct{}, err
 	}
-	if err = hgValidateCategory(ctx, tx, d.CategoryID); err != nil {
+	if err = hgValidateShopCategory(ctx, tx, merchant, d.CategoryID); err != nil {
 		return HGProduct{}, hgDraftCategoryError(err, d.TemplateVersion != 0)
 	}
 	if d.TemplateVersion == 0 {
@@ -409,7 +465,7 @@ func (r *HGRepository) HGCreateDraft(ctx context.Context, user, requestID string
 		return HGProduct{}, hgDBError(err)
 	}
 	if d.TemplateVersion != 0 {
-		err = hgWriteStructuredVersion(ctx, tx, user, merchant, id, 1, d, false)
+		err = hgWriteStructuredVersion(ctx, tx, user, merchant, id, 1, d, 0)
 	} else {
 		err = hgWriteVersion(ctx, tx, user, id, 1, d)
 	}
@@ -430,7 +486,7 @@ func (r *HGRepository) HGCreateDraft(ctx context.Context, user, requestID string
 
 // HGEditDraft 写新版本并保留旧的 publishedVersion，禁止归档或待审版本被覆盖。
 func (r *HGRepository) HGEditDraft(ctx context.Context, user, id string, d HGDraftInput) (HGProduct, error) {
-	tx, err := r.db.BeginTx(ctx, nil)
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return HGProduct{}, err
 	}
@@ -452,7 +508,7 @@ func (r *HGRepository) HGEditDraft(ctx context.Context, user, id string, d HGDra
 		(!structured && p.PublishedVersion != 0 && d.CategoryID != p.CategoryID) || (oldTemplate != 0 && oldKind != d.ProductType) {
 		return HGProduct{}, ErrHGInvalid
 	}
-	if err = hgValidateCategory(ctx, tx, d.CategoryID); err != nil {
+	if err = hgValidateShopCategory(ctx, tx, p.MerchantID, d.CategoryID); err != nil {
 		return HGProduct{}, hgDraftCategoryError(err, structured)
 	}
 	if p.DraftVersion == math.MaxUint64 {
@@ -462,7 +518,11 @@ func (r *HGRepository) HGEditDraft(ctx context.Context, user, id string, d HGDra
 	if structured {
 		// 待审类目只属于版本快照，线上类目在审批成功后一起更新。
 		if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceDraftVersionStateSQL, version, id, p.Version)); err == nil {
-			err = hgWriteStructuredVersion(ctx, tx, user, p.MerchantID, id, version, d, oldCategory == d.CategoryID && oldTemplate == d.TemplateVersion)
+			var pinnedFrom uint64
+			if oldCategory == d.CategoryID && oldTemplate == d.TemplateVersion {
+				pinnedFrom = p.DraftVersion
+			}
+			err = hgWriteStructuredVersion(ctx, tx, user, p.MerchantID, id, version, d, pinnedFrom)
 		}
 	} else {
 		if oldCategory != d.CategoryID {
@@ -513,7 +573,7 @@ func (r *HGRepository) HGSubmit(ctx context.Context, user, id string, version ui
 	if err != nil {
 		return err
 	}
-	if err = hgValidateCategory(ctx, tx, category); err != nil {
+	if err = hgValidateShopCategory(ctx, tx, p.MerchantID, category); err != nil {
 		return hgDraftCategoryError(err, template != 0)
 	}
 	if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceDraftStatusSQL, id, version)); err != nil {
@@ -554,7 +614,15 @@ func (r *HGRepository) HGReview(ctx context.Context, user, id string, approve bo
 	}
 	status := "REJECTED"
 	if approve {
-		if err = hgValidateCategory(ctx, tx, category); err != nil {
+		if template != 0 {
+			var shop string
+			if err = tx.QueryRowContext(ctx, q.HGCommerceMerchantSQL, owner).Scan(&shop); err == nil {
+				err = hgValidateShopCategory(ctx, tx, shop, category)
+			}
+		} else {
+			err = hgValidateCategory(ctx, tx, category)
+		}
+		if err != nil {
 			return hgDraftCategoryError(err, template != 0)
 		}
 		if _, err = tx.ExecContext(ctx, q.HGCommerceInventoryEnsureSQL, id, p.DraftVersion); err != nil {
@@ -609,7 +677,7 @@ func (r *HGRepository) HGSetSale(ctx context.Context, user, id string, version u
 		if p.AuditStatus != "APPROVED" || p.PublishedVersion != p.DraftVersion || p.SaleStatus != "OFF_SHELF" {
 			return ErrHGConflict
 		}
-		if err = hgValidateCategory(ctx, tx, p.CategoryID); err != nil {
+		if err = hgValidateShopCategory(ctx, tx, p.MerchantID, p.CategoryID); err != nil {
 			return err
 		}
 		status = "ON_SHELF"
@@ -736,8 +804,8 @@ func (r *HGRepository) HGDetail(ctx context.Context, user, id, scope string) (HG
 		p.DraftVersion = p.PublishedVersion
 	}
 	var images, reason, category string
-	var attributes, attributeDisplay []byte
-	err = r.db.QueryRowContext(ctx, q.HGCommerceVersionSQL, id, version).Scan(&p.Title, &p.Subtitle, &p.Description, &images, &reason, &category, &p.ProductType, &p.TemplateVersion, &attributes, &attributeDisplay)
+	var attributes, attributeDisplay, customSpecs []byte
+	err = r.db.QueryRowContext(ctx, q.HGCommerceVersionSQL, id, version).Scan(&p.Title, &p.Subtitle, &p.Description, &images, &reason, &category, &p.ProductType, &p.TemplateVersion, &attributes, &attributeDisplay, &customSpecs)
 	if err != nil {
 		return HGProduct{}, err
 	}
@@ -749,8 +817,16 @@ func (r *HGRepository) HGDetail(ctx context.Context, user, id, scope string) (HG
 			return HGProduct{}, err
 		}
 	}
+	if scope == "public" {
+		p.AttributeDisplay = slices.DeleteFunc(p.AttributeDisplay, func(a HGAttributeDisplay) bool { return a.Hidden })
+	}
 	if scope == "mine" {
 		p.RejectReason = reason
+		if len(customSpecs) > 0 {
+			if err = json.Unmarshal(customSpecs, &p.CustomSpecs); err != nil {
+				return HGProduct{}, err
+			}
+		}
 		if len(attributes) > 0 {
 			if err = json.Unmarshal(attributes, &p.Attributes); err != nil {
 				return HGProduct{}, err

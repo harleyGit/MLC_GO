@@ -27,6 +27,9 @@ const (
 	HGMallProductPublish          HGPermission = "mall:product:publish"          // 商品发布能力；枚举声明不替代业务审核与上架条件。
 	HGMallMerchantReview          HGPermission = "mall:merchant:review"          // 现有商城统一审核入口权限，覆盖商家、商品、补图和编辑审核。
 	HGMallProductReview           HGPermission = "mall:product:review"           // 独立商品审核权限码；当前统一审核入口仍使用 HGMallMerchantReview。
+	HGMallAttributeRead           HGPermission = "mall:attribute:read"           // 活动管理员读取公共商品属性和标准值。
+	HGMallAttributeCreate         HGPermission = "mall:attribute:create"         // 创建公共属性及同事务标准值，不授予商家权限。
+	HGMallAttributeUpdate         HGPermission = "mall:attribute:update"         // 更新、停用定义或标准值；不修改已发布模板。
 	HGMallOrderRead               HGPermission = "mall:order:read"               // 读取本人店铺订单；不能跨店读取订单或买家隐私。
 	HGMallOrderShip               HGPermission = "mall:order:ship"               // 为本人店铺订单填写物流并发货；要求订单状态允许发货。
 	HGCrawlerTaskRead             HGPermission = "crawler:task:read"             // 读取持久化采集任务及关联内容。
@@ -87,6 +90,9 @@ var hgPermissions = [...]HGPermission{
 	HGMallProductPublish,
 	HGMallMerchantReview,
 	HGMallProductReview,
+	HGMallAttributeRead,
+	HGMallAttributeCreate,
+	HGMallAttributeUpdate,
 	HGMallOrderRead,
 	HGMallOrderShip,
 	HGCrawlerTaskRead,

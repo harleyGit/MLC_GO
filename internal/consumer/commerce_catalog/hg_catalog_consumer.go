@@ -15,6 +15,10 @@ type HGProjector interface {
 	HGProjectCatalogEvent(context.Context, string, string, uint64) error
 }
 
+type hgGovernanceProjector interface {
+	HGProjectGovernanceEvent(context.Context, commerceevents.HGGovernanceEvent, string) error
+}
+
 // HGConsumer 从共享业务 topic 筛选商品事件，其他领域不受影响。
 type HGConsumer struct {
 	store HGProjector // MySQL Inbox 与投影会在一个事务里提交。
@@ -25,6 +29,9 @@ func HGNewConsumer(store HGProjector) *HGConsumer { return &HGConsumer{store: st
 
 // Handle 按版本与商品键校验事件；MySQL 写入未确认时传播错误，不提交 offset。
 func (c *HGConsumer) Handle(ctx context.Context, envelope events.EventEnvelope) error {
+	if commerceevents.HGGovernanceTarget(envelope.EventName) != "" {
+		return c.hgHandleGovernance(ctx, envelope)
+	}
 	if envelope.EventName != commerceevents.HGProductChangedEvent {
 		return nil
 	}
@@ -41,6 +48,27 @@ func (c *HGConsumer) Handle(ctx context.Context, envelope events.EventEnvelope) 
 	call, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return c.store.HGProjectCatalogEvent(call, event.ProductID, envelope.EventID, event.ProductVersion)
+}
+
+func (c *HGConsumer) hgHandleGovernance(ctx context.Context, envelope events.EventEnvelope) error {
+	store, ok := c.store.(hgGovernanceProjector)
+	if !ok {
+		return errors.New("缺少商城治理 Inbox")
+	}
+	var event commerceevents.HGGovernanceEvent
+	if envelope.Version != events.EventVersionV1 || envelope.SourceService != events.SourceServiceMLC ||
+		!hgCatalogID(envelope.EventID) || len(envelope.Payload) > 1024 ||
+		json.Unmarshal(envelope.Payload, &event) != nil || !hgCatalogID(event.EntityID) || event.AuditID == 0 ||
+		event.Action != envelope.EventName || event.EntityID != envelope.EventKey || event.Version != envelope.Version {
+		return hgkafka.HGNewTerminalError(errors.New("无效的商城治理事件"))
+	}
+	call, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err := store.HGProjectGovernanceEvent(call, event, envelope.EventID)
+	if errors.Is(err, commerceevents.ErrHGMissingGovernanceAudit) {
+		return hgkafka.HGNewTerminalError(err)
+	}
+	return err
 }
 
 func hgCatalogID(value string) bool {

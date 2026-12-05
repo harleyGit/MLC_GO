@@ -37,11 +37,17 @@ const (
 	IAMMFAAttemptKeyPrefix                  = "iam:mfa:attempt:"
 	HGUserDeleteFenceKeyPrefix              = "user:delete:fence:"
 	hgCommerceSummaryKeyPrefix              = "commerce:public:summary:v1:"
+	hgCommerceTemplateKeyPrefix             = "commerce:category:template:v1:"
 )
 
 // HGCommerceSummaryKey 仅按公开商品与权威版本存储展示摘要；不同版本永不混用。
 func HGCommerceSummaryKey(product string, version uint64) string {
 	return fmt.Sprintf("%s%s:%d", hgCommerceSummaryKeyPrefix, product, version)
+}
+
+// HGCommerceTemplateKey 只缓存已发布模板；发布时间区分同一类目 ID 被换走后重建的同版本。
+func HGCommerceTemplateKey(category, productType string, version uint32, publishedMillis int64) string {
+	return fmt.Sprintf("%s%s:%s:%d:%d", hgCommerceTemplateKeyPrefix, category, productType, version, publishedMillis)
 }
 
 // HGUserDeleteFenceKey 标记用户删除期间及旧令牌有效期内不可再认证的账号。

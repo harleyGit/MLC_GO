@@ -37,7 +37,11 @@ func TestHGCommerceDebugLifecycle(t *testing.T) {
 	if os.Getenv("SERVER_ENV") != "debug" {
 		t.Fatal("仅允许显式 debug 测试进程")
 	}
-	t.Setenv("MLC_CONFIG_DIR", "../../../config")
+	dir := os.Getenv("MLC_COMMERCE_TEST_CONFIG_DIR")
+	if dir == "" {
+		dir = "../../../config"
+	}
+	t.Setenv("MLC_CONFIG_DIR", dir)
 	t.Setenv("MLC_COMMERCE_DEBUG_TRADING", "true")
 	t.Setenv("MLC_COMMERCE_SIMULATED_WEBHOOK_KEY", "integration-only-simulated-channel-v1-key-unique")
 	if err := cfg.LoadConfig("debug"); err != nil {

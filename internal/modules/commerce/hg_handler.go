@@ -109,13 +109,13 @@ func hgError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, ErrHGCategoryNameInvalid):
 		status, message = http.StatusBadRequest, "类目名称无效：填写 1-64 个字符，不能包含尖括号或换行"
 	case errors.Is(err, ErrHGCategoryParentInvalid):
-		status, message = http.StatusBadRequest, "上级类目无效：填写已启用的上级类目 ID，普通类目不能挂在需资质类目下，最多三级"
+		status, message = http.StatusBadRequest, "上级类目无效：最多五级，不能将已有商品的叶子变成父类目，普通类目不能挂在需资质类目下"
 	case errors.Is(err, ErrHGCategoryImageInvalid):
 		status, message = http.StatusBadRequest, "类目图片无效：只能绑定当前管理员已上传且未被其他类目使用的图片"
 	case errors.Is(err, ErrHGInvalid):
 		status, message = http.StatusBadRequest, "商品参数无效"
 		if r.Method == http.MethodPost && r.URL.Path == "/admin/categories" {
-			message = "类目参数无效：请提交 JSON 的 categoryId（1-64 位安全 ASCII 业务 ID）、name（1-64 字符）、可选 parentId（有效的上级类目 ID）、regulated（布尔值）和可选 imageURL（本管理员已上传图片）；上级需启用且层级不超过三级"
+			message = "类目参数无效：请提交 JSON 的 categoryId（1-64 位安全 ASCII 业务 ID）、name（1-64 字符）、可选 parentId（有效的上级类目 ID）、regulated（布尔值）和可选 imageURL（本管理员已上传图片）；上级需启用且层级低于五级"
 		}
 	case errors.Is(err, ErrHGForbidden):
 		status, message = http.StatusForbidden, resp.HGPermissionError("需具备相应操作权限或满足本人商品/订单归属条件", "").Message
@@ -195,12 +195,46 @@ func (h *HGHandler) HGAdminCategories(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := hgContext(r)
 	defer cancel()
+	if r.URL.Query().Get("view") == "page" {
+		page, err := h.service.HGAdminCategoryPage(ctx, id, r.URL.Query().Get("cursor"))
+		hgCommerceResult(w, r, page, err)
+		return
+	}
 	items, err := h.service.HGAdminCategories(ctx, id, r.URL.Query().Get("parentId"))
 	if err != nil {
 		hgError(w, r, err)
 		return
 	}
 	resp.SuccessResult(w, r, items)
+}
+
+// HGAdminShopCategoryPolicy 查询或替换指定已批准店铺的经营名单。
+func (h *HGHandler) HGAdminShopCategoryPolicy(w http.ResponseWriter, r *http.Request) {
+	actor, ok := hgAuth(w, r)
+	if !ok {
+		return
+	}
+	input := HGShopCategoryPolicy{MerchantID: r.URL.Query().Get("merchantId")}
+	write := r.Method == http.MethodPost
+	if write {
+		var body struct {
+			MerchantID  string          `json:"merchantId"`  // 目标已批准店铺。
+			Version     uint32          `json:"version"`     // 当前经营配置版本。
+			CategoryIDs json.RawMessage `json:"categoryIds"` // 必须明确提供，null 和空数组含义不同。
+		}
+		if !hgDecodeLimit(w, r, &body, 20<<10) {
+			return
+		}
+		if body.CategoryIDs == nil || json.Unmarshal(body.CategoryIDs, &input.CategoryIDs) != nil {
+			hgError(w, r, ErrHGInvalid)
+			return
+		}
+		input.MerchantID, input.Version = body.MerchantID, body.Version
+	}
+	ctx, cancel := hgContext(r)
+	defer cancel()
+	result, err := h.service.HGShopCategoryPolicy(ctx, actor, input, write)
+	hgCommerceResult(w, r, result, err)
 }
 
 // HGPublicCategories 读取普通类目的根节点或指定父节点的直属子节点；无需审核权限。

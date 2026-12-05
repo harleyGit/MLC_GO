@@ -35,7 +35,12 @@ type HGPermissionDetails struct {
 }
 
 // HGUsesBusinessEnvelope 只对专用 Accept 值启用 v2，默认和 */* 保留旧协议。
+// 判断客户端是否要求服务端使用指定的业务响应格式（Business Envelope）
+//	@param r 
+//	@return bool 
 func HGUsesBusinessEnvelope(r *http.Request) bool {
+	// r.Header.Get("Accept")	获取客户端请求头中的 Accept 字段
+	// strings.EqualFold()	忽略大小写，比较两个字符串是否相等
 	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Accept")), HGBusinessMediaType)
 }
 

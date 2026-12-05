@@ -16,7 +16,7 @@ func TestHGCommerceCatalogGuardAndRootPrefix(t *testing.T) {
 	items := HGCommerceRouteCatalog()
 	rules := hgRouteGuardRules(hgCommerceRoutes(nil))
 	// 同一路径的读写共用一条 Guard 方法规则，模板读写同样进入目录。
-	if len(items) != 54 || len(rules) != 47 {
+	if len(items) != 64 || len(rules) != 55 {
 		t.Fatalf("生产商品路由或 Guard 数量不一致：%d %d", len(items), len(rules))
 	}
 	for _, item := range items {

@@ -59,7 +59,8 @@ func hgValidateStructuredDraft(d HGDraftInput, editing bool) error {
 	if len(d.SKUs) > hgMaxSKUs {
 		return hgerrors.New(hgerrors.HGMallSKULimitExceeded)
 	}
-	if len(d.Attributes) > hgMaxTemplateAttrs {
+	if len(d.Attributes) > hgMaxTemplateAttrs || (d.CustomSpecs != nil &&
+		(len(d.CustomSpecs.Dimensions) > hgMaxSaleDimensions || len(d.CustomSpecs.Values) > hgMaxSaleDimensions*hgMaxTemplateValues)) {
 		return ErrHGAttributeInvalid
 	}
 	images := make(map[string]bool, len(d.ImageURLs))
@@ -92,55 +93,91 @@ func hgValidateStructuredDraft(d HGDraftInput, editing bool) error {
 
 // hgSKURevision 是批量 JSON_TABLE 写入的内部协议；哈希和显示规格只能由服务端生成。
 type hgSKURevision struct {
-	ID          string            `json:"id"`          // 跨版本稳定 SKU ID，老库存按 Code 对应。
-	Code        string            `json:"code"`        // 商家编码，不能为另一组合复用。
-	Hash        string            `json:"hash"`        // SHA-256 十六进制字符串。
-	Specs       map[string]string `json:"specs"`       // 由模板转换出的展示规格。
-	Pairs       []HGSpecPair      `json:"pairs"`       // 规格 ID 及当前版本展示顺序。
-	Price       int64             `json:"price"`       // 单买价，人民币分。
-	GroupPrice  *int64            `json:"groupPrice"`  // 拼单价，人民币分；nil 为未配置。
-	Stock       int64             `json:"stock"`       // 初始库存，已存在的权威库存保持不变。
-	Image       string            `json:"image"`       // 授权后的 SKU 图片 URL；空为无专属图。
-	Plan        string            `json:"plan"`        // 已选择的会员权益方案；实物为空。
-	PlanVersion uint32            `json:"planVersion"` // 固定权益版本；实物为 0。
+	ID          string            `json:"id"`                    // 跨版本稳定 SKU ID，老库存按 Code 对应。
+	Code        string            `json:"code"`                  // 商家编码，不能为另一组合复用。
+	Hash        string            `json:"hash"`                  // SHA-256 十六进制字符串。
+	Specs       map[string]string `json:"specs"`                 // 由模板转换出的展示规格。
+	Pairs       []HGSpecPair      `json:"pairs"`                 // 规格 ID 及当前版本展示顺序。
+	FilterPairs []HGSpecPair      `json:"filterPairs,omitempty"` // 同一 SKU 的额外标准映射；不参与身份哈希。
+	Price       int64             `json:"price"`                 // 单买价，人民币分。
+	GroupPrice  *int64            `json:"groupPrice"`            // 拼单价，人民币分；nil 为未配置。
+	Stock       int64             `json:"stock"`                 // 初始库存，已存在的权威库存保持不变。
+	Image       string            `json:"image"`                 // 授权后的 SKU 图片 URL；空为无专属图。
+	Plan        string            `json:"plan"`                  // 已选择的会员权益方案；实物为空。
+	PlanVersion uint32            `json:"planVersion"`           // 固定权益版本；实物为 0。
 }
 
 // hgBuildStructuredVersion 校验必填、可选值与规格矩阵；允许只保存实际销售的组合。
 func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttributeDisplay, []hgSKURevision, error) {
-	definitions := make(map[string]HGAttributeDefinition, len(t.Attributes))
-	for _, a := range t.Attributes {
+	ordered, privateValues, err := hgProductCustomSpecs(t, d.CustomSpecs)
+	if err != nil {
+		return nil, nil, err
+	}
+	definitions := make(map[string]HGAttributeDefinition, len(ordered))
+	for _, a := range ordered {
 		definitions[a.ID] = a
 	}
 	attributes := make(map[string][]string, len(d.Attributes))
+	rawValues := make(map[string][]string, len(ordered))
 	for _, attr := range d.Attributes {
 		a, ok := definitions[attr.AttributeID]
-		if !ok || a.Kind == "sale" || attributes[attr.AttributeID] != nil || len(attr.Values) < 1 || len(attr.Values) > a.hgValueLimit() {
+		if !ok || a.Kind == "sale" || attributes[attr.AttributeID] != nil || len(attr.Values) < max(1, a.MinValues) || len(attr.Values) > a.hgValueLimit() {
 			return nil, nil, ErrHGAttributeInvalid
 		}
 		labels := make([]string, 0, len(attr.Values))
 		for _, value := range attr.Values {
 			label, valid := a.hgLabel(value)
-			if !valid || slices.ContainsFunc(labels, func(existing string) bool { return strings.EqualFold(existing, label) }) {
+			if !valid || (a.DataType == "media" && !slices.Contains(d.ImageURLs, value)) ||
+				slices.ContainsFunc(labels, func(existing string) bool { return strings.EqualFold(existing, label) }) {
 				return nil, nil, ErrHGAttributeInvalid
 			}
 			labels = append(labels, label)
 		}
 		attributes[a.ID] = labels
+		rawValues[a.ID] = attr.Values
 	}
+	// 声明式条件作用于整件商品选用的维度值；至多 500×5 对，不从隐藏值触发其它规则。
+	for _, sku := range d.SKUs {
+		for _, pair := range sku.SpecPairs {
+			if definitions[pair.AttributeID].Kind != "sale" {
+				return nil, nil, ErrHGAttributeInvalid
+			}
+			vals := rawValues[pair.AttributeID]
+			if !slices.Contains(vals, pair.ValueID) {
+				if len(vals) == hgMaxTemplateValues {
+					return nil, nil, ErrHGAttributeInvalid
+				}
+				rawValues[pair.AttributeID] = append(vals, pair.ValueID)
+			}
+		}
+	}
+	active := hgAttributesActive(definitions, rawValues)
 	display := make([]HGAttributeDisplay, 0, len(attributes))
 	dimensions := make([]HGAttributeDefinition, 0, hgMaxSaleDimensions)
-	for _, a := range t.Attributes {
+	for _, a := range ordered {
+		state := active[a.ID]
+		if !state.visible {
+			if len(rawValues[a.ID]) != 0 {
+				return nil, nil, ErrHGAttributeInvalid
+			}
+			continue
+		}
 		if a.Kind == "sale" {
+			a.Required = state.required
 			dimensions = append(dimensions, a)
 		} else if labels := attributes[a.ID]; len(labels) != 0 {
-			display = append(display, HGAttributeDisplay{Name: a.Name, Values: labels, Unit: a.Unit})
-		} else if a.Required {
+			unit := a.Unit
+			if a.DataType == "measurement" {
+				unit = "" // 单位已包含在规范化输入中，不重复追加。
+			}
+			display = append(display, HGAttributeDisplay{Name: a.Name, Values: labels, Unit: unit, Hidden: a.Hidden, Media: a.DataType == "media"})
+		} else if state.required {
 			return nil, nil, ErrHGAttributeRequired
 		}
 	}
 	rows := make([]hgSKURevision, 0, len(d.SKUs))
 	seen := make(map[[32]byte]bool, len(d.SKUs))
-	dimensionValues := make(map[string]map[string]bool, len(dimensions))
+	dimensionValues := make(map[string]map[string]string, len(dimensions))
 	for i, input := range d.SKUs {
 		ids := make(map[string]string, len(input.SpecPairs))
 		for _, pair := range input.SpecPairs {
@@ -166,18 +203,31 @@ func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttribu
 				}
 				continue
 			}
+			pair := HGSpecPair{AttributeID: a.ID, ValueID: value}
+			custom, private := privateValues[pair]
 			label, valid := a.hgLabel(value)
+			if private {
+				label, valid = custom.Label, true
+				if custom.CanonicalID != "" {
+					row.FilterPairs = append(row.FilterPairs, HGSpecPair{AttributeID: a.ID, ValueID: custom.CanonicalID})
+				}
+			}
 			if !valid || (i > 0 && dimensionValues[a.ID] == nil) {
 				return nil, nil, ErrHGAttributeInvalid
 			}
 			if i == 0 {
-				dimensionValues[a.ID] = make(map[string]bool)
+				dimensionValues[a.ID] = make(map[string]string)
 			}
-			dimensionValues[a.ID][strings.ToLower(label)] = true
+			key := strings.ToLower(label)
+			if previous := dimensionValues[a.ID][key]; previous != "" && previous != value &&
+				!(strings.HasPrefix(previous, hgCustomSpecPrefix) && strings.HasPrefix(value, hgCustomSpecPrefix) && strings.EqualFold(previous, value)) {
+				return nil, nil, ErrHGAttributeInvalid
+			}
+			dimensionValues[a.ID][key] = value
 			if len(dimensionValues[a.ID]) > a.hgValueLimit() {
 				return nil, nil, ErrHGAttributeInvalid
 			}
-			row.Pairs = append(row.Pairs, HGSpecPair{AttributeID: a.ID, ValueID: value})
+			row.Pairs = append(row.Pairs, pair)
 			row.Specs[a.Name] = label
 		}
 		hash, err := HGGenerateSpecHash(row.Pairs)
@@ -189,7 +239,15 @@ func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttribu
 		}
 		seen[hash] = true
 		row.Hash = hex.EncodeToString(hash[:])
+		if len(row.FilterPairs) != 0 {
+			row.FilterPairs = append(row.FilterPairs, row.Pairs...)
+		}
 		rows = append(rows, row)
+	}
+	for _, a := range dimensions {
+		if count := len(dimensionValues[a.ID]); count > 0 && count < a.MinValues {
+			return nil, nil, ErrHGAttributeRequired
+		}
 	}
 	return display, rows, nil
 }
@@ -267,9 +325,9 @@ func hgWriteSKURevisions(ctx context.Context, tx *sql.Tx, id string, version uin
 }
 
 // hgWriteStructuredVersion 固定模板与参数后，再在同一事务中绑定授权图片和稳定 SKU。
-func hgWriteStructuredVersion(ctx context.Context, tx *sql.Tx, user, merchant, id string, version uint64, d HGDraftInput, pinned bool) error {
+func hgWriteStructuredVersion(ctx context.Context, tx *sql.Tx, user, merchant, id string, version uint64, d HGDraftInput, pinnedFrom uint64) error {
 	var requested uint32
-	if pinned {
+	if pinnedFrom != 0 {
 		requested = d.TemplateVersion
 	}
 	template, err := hgReadTemplate(ctx, tx, d.CategoryID, d.ProductType, requested, false)
@@ -283,6 +341,18 @@ func hgWriteStructuredVersion(ctx context.Context, tx *sql.Tx, user, merchant, i
 	if err != nil {
 		return err
 	}
+	if pinnedFrom != 0 {
+		var latest uint32
+		if err = tx.QueryRowContext(ctx, q.HGCommerceTemplateCurrentNumberSQL, d.CategoryID, d.ProductType).Scan(&latest); err != nil {
+			return err
+		}
+		if latest > template.Version {
+			// 历史基础资料可继续维护；新增/删除规格组合需明确换用最新模板并重新提审。
+			if err = hgEnsureSameSKUSet(ctx, tx, id, pinnedFrom, rows); err != nil {
+				return err
+			}
+		}
+	}
 	if d.ProductType == HGMembershipCard {
 		if err = hgValidatePlans(ctx, tx, merchant, rows); err != nil {
 			return err
@@ -291,13 +361,66 @@ func hgWriteStructuredVersion(ctx context.Context, tx *sql.Tx, user, merchant, i
 	images, _ := json.Marshal(d.ImageURLs)
 	attrs, _ := json.Marshal(d.Attributes)
 	public, _ := json.Marshal(display)
-	if _, err = tx.ExecContext(ctx, q.HGCommerceCreateStructuredVersionSQL, id, version, d.Title, d.Subtitle, d.Description, images, d.CategoryID, d.ProductType, d.TemplateVersion, attrs, public); err != nil {
+	var extra any
+	if d.CustomSpecs != nil {
+		extra, _ = json.Marshal(d.CustomSpecs)
+	}
+	filterable := make(map[string]bool, len(template.Attributes))
+	for _, a := range template.Attributes {
+		if a.Kind != "sale" && a.Filterable && !a.Hidden && len(a.Options) > 0 {
+			filterable[a.ID] = true
+		}
+	}
+	var projected []HGSpecPair
+	for _, a := range d.Attributes {
+		if filterable[a.AttributeID] {
+			for _, value := range a.Values {
+				if hgID(value) {
+					projected = append(projected, HGSpecPair{AttributeID: a.AttributeID, ValueID: value})
+				}
+			}
+		}
+	}
+	var filters any
+	if len(projected) != 0 {
+		filters, _ = json.Marshal(projected)
+	}
+	if _, err = tx.ExecContext(ctx, q.HGCommerceCreateStructuredVersionSQL, id, version, d.Title, d.Subtitle, d.Description, images, d.CategoryID, d.ProductType, d.TemplateVersion, attrs, public, extra, filters); err != nil {
 		return hgDBError(err)
 	}
 	if err = hgBindVersionMedia(ctx, tx, user, id, d.ImageURLs); err != nil {
 		return err
 	}
 	return hgWriteSKURevisions(ctx, tx, id, version, rows)
+}
+
+func hgEnsureSameSKUSet(ctx context.Context, tx *sql.Tx, product string, previous uint64, revisions []hgSKURevision) error {
+	hashes := make(map[string]bool, len(revisions))
+	for _, row := range revisions {
+		hashes[row.Hash] = true
+	}
+	rows, err := tx.QueryContext(ctx, q.HGCommerceVersionSpecHashesSQL, product, previous)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var hash string
+		if err = rows.Scan(&hash); err != nil {
+			return err
+		}
+		if !hashes[hash] {
+			return ErrHGTemplateChanged
+		}
+		delete(hashes, hash)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	if len(hashes) != 0 {
+		return ErrHGTemplateChanged
+	}
+	return nil
 }
 
 func hgReadVersionTemplate(ctx context.Context, tx *sql.Tx, product string, version uint64, fallback string) (string, string, uint32, error) {

@@ -14,16 +14,23 @@ import (
 
 // HGSpecFilter 是买家按类目筛选的公开字段，不返回模板草稿、默认值或内部校验配置。
 type HGSpecFilter struct {
-	AttributeID string              `json:"attributeId"` // 已发布模板的稳定销售属性 ID。
+	AttributeID string              `json:"attributeId"` // 已发布模板的稳定属性 ID。
 	Name        string              `json:"name"`        // 面向买家的显示名称。
+	Kind        string              `json:"kind"`        // sale 匹配 SKU；其他型别匹配同一商品版本参数。
 	Options     []HGAttributeOption `json:"options"`     // 平台标准值；商家自定义值只在单商品选择器展示。
 }
 
 // HGSpecFilterSet 按商品类型区分同一类目下的筛选维度。
 type HGSpecFilterSet struct {
 	ProductType string         `json:"productType"` // PHYSICAL 或 MEMBERSHIP_CARD。
-	Fields      []HGSpecFilter `json:"fields"`      // 最多五个标记为可筛选的销售维度。
+	Fields      []HGSpecFilter `json:"fields"`      // 已发布且公开的枚举字段，查询最多同时提交八个。
 }
+
+const (
+	hgMaxFilterGroups = 8    // 同一页请求最多八个条件，销售规格仍不超过模板五维。
+	hgMaxFilterValues = 8    // 同维度最多八个备选 ID，OR 语义。
+	hgMaxFilterBytes  = 1536 // 自然限制 URL 和 SQL JSON 参数大小。
+)
 
 // HGSpecFilters 只对普通可用叶子类目公开已发布的筛选值；父类目保留普通列表。
 func (s *HGService) HGSpecFilters(ctx context.Context, category string) ([]HGSpecFilterSet, error) {
@@ -43,7 +50,7 @@ func (s *HGService) HGSpecFilters(ctx context.Context, category string) ([]HGSpe
 		return nil, err
 	}
 	for _, kind := range []string{HGPhysical, HGMembershipCard} {
-		template, err := hgReadTemplate(ctx, s.repo.db, category, kind, 0, false)
+		template, err := s.hgReadCachedTemplate(ctx, category, kind, 0)
 		if errors.Is(err, ErrHGTemplateInvalid) {
 			continue // 当前类型没有已发布模板。
 		}
@@ -52,8 +59,8 @@ func (s *HGService) HGSpecFilters(ctx context.Context, category string) ([]HGSpe
 		}
 		set := HGSpecFilterSet{ProductType: kind}
 		for _, attr := range template.Attributes {
-			if attr.Kind == "sale" && attr.Filterable && len(attr.Options) > 0 {
-				set.Fields = append(set.Fields, HGSpecFilter{AttributeID: attr.ID, Name: attr.Name, Options: attr.Options})
+			if attr.Filterable && !attr.Hidden && len(attr.Options) > 0 {
+				set.Fields = append(set.Fields, HGSpecFilter{AttributeID: attr.ID, Name: attr.Name, Kind: attr.Kind, Options: attr.Options})
 			}
 		}
 		if len(set.Fields) > 0 {
@@ -63,21 +70,29 @@ func (s *HGService) HGSpecFilters(ctx context.Context, category string) ([]HGSpe
 	return sets, nil
 }
 
-func hgParseSearchPairs(raw string) ([]HGSpecPair, error) {
-	if len(raw) < 3 || len(raw) > hgMaxSaleDimensions*66 {
+func hgParseSearchGroups(raw string) ([][]HGSpecPair, error) {
+	if len(raw) < 3 || len(raw) > hgMaxFilterBytes {
 		return nil, ErrHGAttributeInvalid
 	}
-	pairs := make([]HGSpecPair, 0, hgMaxSaleDimensions)
-	seen := make(map[string]bool, hgMaxSaleDimensions)
+	groups := make([][]HGSpecPair, 0, hgMaxFilterGroups)
+	seen := make(map[string]bool, hgMaxFilterGroups)
 	for token := range strings.SplitSeq(raw, ",") {
-		id, value, ok := strings.Cut(token, "=")
-		if !ok || len(pairs) == hgMaxSaleDimensions || len(id) > 32 || len(value) > 32 || !hgID(id) || !hgID(value) || seen[id] {
+		id, values, ok := strings.Cut(token, "=")
+		if !ok || len(groups) == hgMaxFilterGroups || len(id) > 32 || !hgID(id) || seen[id] {
 			return nil, ErrHGAttributeInvalid
 		}
 		seen[id] = true
-		pairs = append(pairs, HGSpecPair{AttributeID: id, ValueID: value})
+		pairs := make([]HGSpecPair, 0, hgMaxFilterValues)
+		for value := range strings.SplitSeq(values, "|") {
+			pair := HGSpecPair{AttributeID: id, ValueID: value}
+			if len(pairs) == hgMaxFilterValues || len(value) > 32 || !hgID(value) || slices.Contains(pairs, pair) {
+				return nil, ErrHGAttributeInvalid
+			}
+			pairs = append(pairs, pair)
+		}
+		groups = append(groups, pairs)
 	}
-	return pairs, nil
+	return groups, nil
 }
 
 // HGSearchProducts 仅接受平台已公开的筛选维度，匹配 SKU 必须来自同一已发布内容版本。
@@ -85,7 +100,7 @@ func (s *HGService) HGSearchProducts(ctx context.Context, category, kind, cursor
 	if !hgProductType(kind) {
 		return HGPage{}, ErrHGTemplateInvalid
 	}
-	pairs, err := hgParseSearchPairs(raw)
+	groups, err := hgParseSearchGroups(raw)
 	if err != nil {
 		return HGPage{}, err
 	}
@@ -101,24 +116,31 @@ func (s *HGService) HGSearchProducts(ctx context.Context, category, kind, cursor
 	if byType < 0 {
 		return HGPage{}, ErrHGAttributeInvalid
 	}
-	for _, pair := range pairs {
-		if !slices.ContainsFunc(sets[byType].Fields, func(filter HGSpecFilter) bool {
-			return filter.AttributeID == pair.AttributeID && slices.ContainsFunc(filter.Options, func(option HGAttributeOption) bool {
-				return option.ID == pair.ValueID
-			})
-		}) {
+	base, sale := make([][]HGSpecPair, 0, len(groups)), make([][]HGSpecPair, 0, len(groups))
+	fields := sets[byType].Fields
+	for _, values := range groups {
+		field := slices.IndexFunc(fields, func(f HGSpecFilter) bool { return f.AttributeID == values[0].AttributeID })
+		if field < 0 {
 			return HGPage{}, ErrHGAttributeInvalid
 		}
+		for _, pair := range values {
+			if !slices.ContainsFunc(fields[field].Options, func(option HGAttributeOption) bool { return option.ID == pair.ValueID }) {
+				return HGPage{}, ErrHGAttributeInvalid
+			}
+		}
+		if fields[field].Kind == "sale" {
+			sale = append(sale, values)
+		} else {
+			base = append(base, values)
+		}
 	}
-	encoded, err := json.Marshal(pairs)
-	if err != nil {
-		return HGPage{}, err
-	}
-	return s.repo.hgSearchPage(ctx, kind, category, after, encoded)
+	baseJSON, _ := json.Marshal(base)
+	saleJSON, _ := json.Marshal(sale)
+	return s.repo.hgSearchPage(ctx, kind, category, after, baseJSON, saleJSON)
 }
 
-func (r *HGRepository) hgSearchPage(ctx context.Context, kind, category string, after uint64, pairs []byte) (HGPage, error) {
-	rows, err := r.db.QueryContext(ctx, q.HGCommerceSearchPageSQL, kind, category, after, string(pairs))
+func (r *HGRepository) hgSearchPage(ctx context.Context, kind, category string, after uint64, base, sale []byte) (HGPage, error) {
+	rows, err := r.db.QueryContext(ctx, q.HGCommerceSearchPageSQL, kind, category, after, string(base), string(sale))
 	if err != nil {
 		return HGPage{}, err
 	}
