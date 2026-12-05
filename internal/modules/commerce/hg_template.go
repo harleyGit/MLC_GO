@@ -5,9 +5,9 @@ import (
 	q "MLC_GO/internal/pkg/mysql/queries"
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -74,7 +74,8 @@ type HGAttributeDefinition struct {
 type HGCategoryTemplate struct {
 	CategoryID           string                  `json:"categoryId"`                     // 叶子类目业务 ID。
 	ProductType          string                  `json:"productType"`                    // PHYSICAL 或 MEMBERSHIP_CARD。
-	Version              uint32                  `json:"templateVersion"`                // 已存在的模板版本；仅平台未建立会员模板时返回 0。
+	Version              uint32                  `json:"templateVersion"`                // 模板版本；实时合成时为叶子基准，保存商品后固定为快照版本。
+	TemplateFingerprint  string                  `json:"templateFingerprint,omitempty"`  // 非空时提交须带回同一 SHA-256；历史合成快照也保留指纹。
 	Published            bool                    `json:"published"`                      // 商家只可使用已发布版本。
 	Attributes           []HGAttributeDefinition `json:"attributes"`                     // 展示顺序与校验规则；空数组为无额外属性的类目。
 	Rules                *HGCategoryRules        `json:"rules,omitempty"`                // 只向运维返回的本层可编辑配置；发布端使用已编译属性。
@@ -305,10 +306,10 @@ func hgReadTemplate(ctx context.Context, db hgTemplateQuerier, category, kind st
 	} else if version != 0 {
 		query, args = q.HGCommerceTemplateVersionSQL, append(args, version)
 	}
-	var raw, rules []byte
-	err := db.QueryRowContext(ctx, query, args...).Scan(&result.Version, &result.Published, &raw, &rules)
+	var raw, rules, hash []byte
+	err := db.QueryRowContext(ctx, query, args...).Scan(&result.Version, &result.Published, &raw, &rules, &hash)
 	if err == nil {
-		err = hgDecodeTemplate(&result, raw, rules, admin)
+		err = hgDecodeTemplate(&result, raw, rules, hash, admin)
 		return result, err
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -339,10 +340,11 @@ func hgReadTemplate(ctx context.Context, db hgTemplateQuerier, category, kind st
 	return HGCategoryTemplate{}, ErrHGTemplateInvalid
 }
 
-func hgDecodeTemplate(result *HGCategoryTemplate, raw, rules []byte, admin bool) error {
+func hgDecodeTemplate(result *HGCategoryTemplate, raw, rules, hash []byte, admin bool) error {
 	if err := json.Unmarshal(raw, &result.Attributes); err != nil {
 		return err
 	}
+	result.TemplateFingerprint = hex.EncodeToString(hash)
 	if rules != nil {
 		var config HGCategoryRules
 		if err := json.Unmarshal(rules, &config); err != nil {
@@ -381,11 +383,11 @@ func (s *HGService) HGPublishCategories(ctx context.Context, user, after string)
 			break
 		}
 		var item HGPublishCategory
-		var physical, membership bool
-		if err = rows.Scan(&item.ID, &item.Name, &item.ParentID, &item.Depth, &item.ImageURL, &item.Path, &physical, &membership); err != nil {
+		var physical, membership, inheritedPhysical bool
+		if err = rows.Scan(&item.ID, &item.Name, &item.ParentID, &item.Depth, &item.ImageURL, &item.Path, &physical, &membership, &inheritedPhysical); err != nil {
 			return HGPublishCategoryPage{}, err
 		}
-		item.HasTemplate = physical || membership
+		item.HasTemplate = physical || membership || inheritedPhysical
 		if physical || !membership {
 			item.ProductTypes = append(item.ProductTypes, HGPhysical)
 		}
@@ -426,6 +428,9 @@ func (s *HGService) HGTemplate(ctx context.Context, user, category, kind string,
 		return HGCategoryTemplate{}, err
 	}
 	if !admin {
+		if version == 0 {
+			return hgReadEffectiveTemplate(ctx, s.repo.db, category, kind)
+		}
 		return s.hgReadCachedTemplate(ctx, category, kind, version)
 	}
 	return hgReadTemplate(ctx, s.repo.db, category, kind, version, true)
@@ -485,14 +490,14 @@ func (s *HGService) HGWriteTemplate(ctx context.Context, user string, request HG
 			return HGCategoryTemplate{}, err
 		}
 	} else {
-		if latest.Version == math.MaxUint32 {
-			return HGCategoryTemplate{}, ErrHGTemplateChanged
-		}
 		compiled, compileErr := hgCompileTemplateWrite(ctx, tx, request, latest)
 		if compileErr != nil {
 			return HGCategoryTemplate{}, compileErr
 		}
-		latest.Version++
+		latest.Version, err = hgNextCategoryTemplateVersion(ctx, tx, latest.CategoryID, latest.ProductType, latest.Version)
+		if err != nil {
+			return HGCategoryTemplate{}, err
+		}
 		latest.Published = false
 		latest.Rules, latest.Attributes = request.Rules, compiled
 		latest.AllowCustomDimension = request.Rules != nil && request.Rules.AllowCustomDimension
@@ -540,7 +545,7 @@ func hgCompileTemplateWrite(ctx context.Context, db hgAttributeQuerier, input HG
 	if latest.Rules != nil || !hgValidTemplateAttributes(input.Attributes) {
 		return nil, ErrHGTemplateInvalid
 	}
-	layers, err := hgReadTemplateLayers(ctx, db, input.CategoryID, input.ProductType)
+	layers, err := hgReadTemplateLayers(ctx, db, input.CategoryID, input.ProductType, false)
 	if err != nil {
 		return nil, err
 	}

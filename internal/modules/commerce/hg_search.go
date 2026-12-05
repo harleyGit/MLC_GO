@@ -50,9 +50,9 @@ func (s *HGService) HGSpecFilters(ctx context.Context, category string) ([]HGSpe
 		return nil, err
 	}
 	for _, kind := range []string{HGPhysical, HGMembershipCard} {
-		template, err := s.hgReadCachedTemplate(ctx, category, kind, 0)
+		template, err := hgReadEffectiveTemplate(ctx, s.repo.db, category, kind)
 		if errors.Is(err, ErrHGTemplateInvalid) {
-			continue // 当前类型没有已发布模板。
+			continue // 当前类型未启用或合成规则冲突；不允许使用失效的筛选项。
 		}
 		if err != nil {
 			return nil, err

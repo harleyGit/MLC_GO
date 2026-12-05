@@ -37,7 +37,11 @@ const (
 			stock BIGINT PATH '$.stock', groupPrice BIGINT PATH '$.groupPrice', image VARCHAR(1024) PATH '$.image',
 			plan VARCHAR(64) PATH '$.plan', planVersion INT PATH '$.planVersion', filterPairs JSON PATH '$.filterPairs'
 		)) j ORDER BY j.row_order`
-	// 旧写入只允许隐式空实物模板类目，新模板不允许以旧协议绕过；用于创建，不影响已存在草稿的送审。
-	HGCommerceLegacyTemplateAllowedSQL = `SELECT NOT EXISTS(SELECT 1 FROM commerce_category_template
-		WHERE category_id=? AND published=1 LIMIT 1)`
+	// 至多五层，通过源版本索引检查实物规则。第三个参数控制是否额外检查本层；
+	// 会员模板仅在原叶子独占商品类型时阻止旧实物写入，不向下传递准入。
+	HGCommerceLegacyTemplateAllowedSQL = hgCommerceTemplatePath + ` SELECT NOT EXISTS(
+		SELECT 1 FROM path p WHERE (p.id<>? OR ?) AND (
+			EXISTS(SELECT 1 FROM commerce_category_template t WHERE t.category_id=p.id` + hgCommercePublishedPhysicalSource + `)
+			OR (p.id=? AND EXISTS(SELECT 1 FROM commerce_category_template t WHERE t.category_id=p.id
+				AND t.product_type='MEMBERSHIP_CARD' AND t.effective_hash IS NULL AND t.published=1))))`
 )

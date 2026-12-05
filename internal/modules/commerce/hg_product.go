@@ -84,17 +84,18 @@ type HGSKUInput struct {
 
 // HGDraftInput 是生产 CNY 商品内容请求；服务端从登录态获取商家身份，不接收商家 ID 或应付金额。
 type HGDraftInput struct {
-	CategoryID      string              `json:"categoryId"`                // 可经营的叶子类目业务 ID。
-	ProductType     string              `json:"productType"`               // PHYSICAL 实物、MEMBERSHIP_CARD 会员卡。
-	Title           string              `json:"title"`                     // 1-120 字符纯文本。
-	Subtitle        string              `json:"subtitle"`                  // 最多 200 字符纯文本，空表示无副标题。
-	Description     string              `json:"description"`               // 最多 4096 字符纯文本，空表示无介绍。
-	ImageURLs       []string            `json:"imageURLs"`                 // 1-5 张本人上传的资产 URL；首张为主图。
-	SKUs            []HGSKUInput        `json:"skus"`                      // 1-500 个选择保留的规格组合；旧协议最多 200。
-	TemplateVersion uint32              `json:"templateVersion,omitempty"` // 固定已发布模板；0 为旧协议。
-	Attributes      []HGAttributeValue  `json:"attributes,omitempty"`      // 基础及履约属性，以模板 ID 校验。
-	CustomSpecs     *HGCustomSpecConfig `json:"customSpecs,omitempty"`     // 本商品版本的私有销售维度和私有值；没有时省略。
-	ExpectedVersion uint64              `json:"expectedVersion,omitempty"` // 编辑必传商品锁版本；创建为 0。
+	CategoryID          string              `json:"categoryId"`                    // 可经营的叶子类目业务 ID。
+	ProductType         string              `json:"productType"`                   // PHYSICAL 实物、MEMBERSHIP_CARD 会员卡。
+	Title               string              `json:"title"`                         // 1-120 字符纯文本。
+	Subtitle            string              `json:"subtitle"`                      // 最多 200 字符纯文本，空表示无副标题。
+	Description         string              `json:"description"`                   // 最多 4096 字符纯文本，空表示无介绍。
+	ImageURLs           []string            `json:"imageURLs"`                     // 1-5 张本人上传的资产 URL；首张为主图。
+	SKUs                []HGSKUInput        `json:"skus"`                          // 1-500 个选择保留的规格组合；旧协议最多 200。
+	TemplateVersion     uint32              `json:"templateVersion,omitempty"`     // 固定已发布模板；0 为旧协议。
+	TemplateFingerprint string              `json:"templateFingerprint,omitempty"` // 合成模板读回的 SHA-256；不能用于旧协议。
+	Attributes          []HGAttributeValue  `json:"attributes,omitempty"`          // 基础及履约属性，以模板 ID 校验。
+	CustomSpecs         *HGCustomSpecConfig `json:"customSpecs,omitempty"`         // 本商品版本的私有销售维度和私有值；没有时省略。
+	ExpectedVersion     uint64              `json:"expectedVersion,omitempty"`     // 编辑必传商品锁版本；创建为 0。
 }
 
 // HGSKU 是生产人民币商品详情的销售规格快照；不返回库存可购买保证。
@@ -207,6 +208,9 @@ func hgCursor(cursor string) (uint64, error) {
 
 // hgValidateDraft 验证同版本 SKU 唯一、同维度及笛卡尔积完整性；不以客户端价格作为支付权威。
 func hgValidateDraft(d HGDraftInput, editing bool) error {
+	if d.TemplateFingerprint != "" && (d.TemplateVersion == 0 || !hgValidTemplateFingerprint(d.TemplateFingerprint)) {
+		return ErrHGTemplateInvalid
+	}
 	if d.TemplateVersion != 0 {
 		return hgValidateStructuredDraft(d, editing)
 	}

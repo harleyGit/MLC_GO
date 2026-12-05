@@ -324,33 +324,48 @@ func hgWriteSKURevisions(ctx context.Context, tx *sql.Tx, id string, version uin
 	return hgDBError(err)
 }
 
+// hgDraftTemplate 区分继续编辑旧稿与接受当前规则；同一个基准版本也可能有不同的继承指纹。
+func hgDraftTemplate(ctx context.Context, tx *sql.Tx, d HGDraftInput, pinnedFrom uint64) (HGCategoryTemplate, bool, error) {
+	if pinnedFrom != 0 {
+		pinned, err := hgReadTemplate(ctx, tx, d.CategoryID, d.ProductType, d.TemplateVersion, false)
+		if err != nil {
+			return HGCategoryTemplate{}, false, err
+		}
+		if d.TemplateFingerprint == "" || d.TemplateFingerprint == pinned.TemplateFingerprint {
+			current, err := hgReadEffectiveTemplate(ctx, tx, d.CategoryID, d.ProductType)
+			if err != nil && !errors.Is(err, ErrHGTemplateInvalid) {
+				return HGCategoryTemplate{}, false, err
+			}
+			return pinned, err != nil || !hgSameEffectiveTemplate(pinned, current), nil
+		}
+	}
+	current, err := hgReadEffectiveTemplate(ctx, tx, d.CategoryID, d.ProductType)
+	if err != nil {
+		return HGCategoryTemplate{}, false, err
+	}
+	if current.Version != d.TemplateVersion || current.TemplateFingerprint != d.TemplateFingerprint {
+		return HGCategoryTemplate{}, false, ErrHGTemplateChanged
+	}
+	if current.TemplateFingerprint != "" {
+		current.Version, err = hgFreezeEffectiveTemplate(ctx, tx, current)
+	}
+	return current, false, err
+}
+
 // hgWriteStructuredVersion 固定模板与参数后，再在同一事务中绑定授权图片和稳定 SKU。
 func hgWriteStructuredVersion(ctx context.Context, tx *sql.Tx, user, merchant, id string, version uint64, d HGDraftInput, pinnedFrom uint64) error {
-	var requested uint32
-	if pinnedFrom != 0 {
-		requested = d.TemplateVersion
-	}
-	template, err := hgReadTemplate(ctx, tx, d.CategoryID, d.ProductType, requested, false)
+	template, keepOldSKUs, err := hgDraftTemplate(ctx, tx, d, pinnedFrom)
 	if err != nil {
 		return err
-	}
-	if template.Version != d.TemplateVersion {
-		return ErrHGTemplateChanged
 	}
 	display, rows, err := hgBuildStructuredVersion(d, template)
 	if err != nil {
 		return err
 	}
-	if pinnedFrom != 0 {
-		var latest uint32
-		if err = tx.QueryRowContext(ctx, q.HGCommerceTemplateCurrentNumberSQL, d.CategoryID, d.ProductType).Scan(&latest); err != nil {
+	if keepOldSKUs {
+		// 历史基础资料可继续维护；新增/删除规格组合需明确换用当前模板并重新提审。
+		if err = hgEnsureSameSKUSet(ctx, tx, id, pinnedFrom, rows); err != nil {
 			return err
-		}
-		if latest > template.Version {
-			// 历史基础资料可继续维护；新增/删除规格组合需明确换用最新模板并重新提审。
-			if err = hgEnsureSameSKUSet(ctx, tx, id, pinnedFrom, rows); err != nil {
-				return err
-			}
 		}
 	}
 	if d.ProductType == HGMembershipCard {
@@ -385,7 +400,7 @@ func hgWriteStructuredVersion(ctx context.Context, tx *sql.Tx, user, merchant, i
 	if len(projected) != 0 {
 		filters, _ = json.Marshal(projected)
 	}
-	if _, err = tx.ExecContext(ctx, q.HGCommerceCreateStructuredVersionSQL, id, version, d.Title, d.Subtitle, d.Description, images, d.CategoryID, d.ProductType, d.TemplateVersion, attrs, public, extra, filters); err != nil {
+	if _, err = tx.ExecContext(ctx, q.HGCommerceCreateStructuredVersionSQL, id, version, d.Title, d.Subtitle, d.Description, images, d.CategoryID, d.ProductType, template.Version, attrs, public, extra, filters); err != nil {
 		return hgDBError(err)
 	}
 	if err = hgBindVersionMedia(ctx, tx, user, id, d.ImageURLs); err != nil {

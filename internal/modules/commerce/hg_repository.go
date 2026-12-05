@@ -357,6 +357,18 @@ func hgValidateShopCategory(ctx context.Context, tx *sql.Tx, shop, category stri
 	return err
 }
 
+// hgValidateLegacyTemplate 禁止旧请求跳过继承规则；创建或换类目还必须满足原有本层准入。
+func hgValidateLegacyTemplate(ctx context.Context, tx *sql.Tx, category string, checkLocal bool) error {
+	var allowed bool
+	if err := tx.QueryRowContext(ctx, q.HGCommerceLegacyTemplateAllowedSQL, category, category, checkLocal, category).Scan(&allowed); err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrHGTemplateChanged
+	}
+	return nil
+}
+
 func hgEnsureCategoryCanGainChild(ctx context.Context, tx *sql.Tx, category string) error {
 	var used bool
 	if err := tx.QueryRowContext(ctx, q.HGCommerceCategoryProductExistsSQL, category).Scan(&used); err != nil {
@@ -452,12 +464,8 @@ func (r *HGRepository) HGCreateDraft(ctx context.Context, user, requestID string
 		return HGProduct{}, hgDraftCategoryError(err, d.TemplateVersion != 0)
 	}
 	if d.TemplateVersion == 0 {
-		var allowed bool
-		if err = tx.QueryRowContext(ctx, q.HGCommerceLegacyTemplateAllowedSQL, d.CategoryID).Scan(&allowed); err != nil {
+		if err = hgValidateLegacyTemplate(ctx, tx, d.CategoryID, true); err != nil {
 			return HGProduct{}, err
-		}
-		if !allowed {
-			return HGProduct{}, ErrHGTemplateChanged
 		}
 	}
 	id := util.GenerateBusinessID("CPRD")
@@ -525,14 +533,9 @@ func (r *HGRepository) HGEditDraft(ctx context.Context, user, id string, d HGDra
 			err = hgWriteStructuredVersion(ctx, tx, user, p.MerchantID, id, version, d, pinnedFrom)
 		}
 	} else {
-		if oldCategory != d.CategoryID {
-			var allowed bool
-			if err = tx.QueryRowContext(ctx, q.HGCommerceLegacyTemplateAllowedSQL, d.CategoryID).Scan(&allowed); err != nil {
-				return HGProduct{}, err
-			}
-			if !allowed {
-				return HGProduct{}, ErrHGTemplateChanged
-			}
+		// 旧稿送审仍可使用已保存版本，但不得再用旧协议写一个绕过上级规则的新版本。
+		if err = hgValidateLegacyTemplate(ctx, tx, d.CategoryID, oldCategory != d.CategoryID); err != nil {
+			return HGProduct{}, err
 		}
 		if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceProductCategorySQL, d.CategoryID, version, id, p.Version)); err == nil {
 			err = hgWriteVersion(ctx, tx, user, id, version, d)

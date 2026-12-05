@@ -24,7 +24,9 @@ type HGCategoryRules struct {
 }
 
 type hgTemplateLayer struct {
-	attributes []HGAttributeDefinition // 仅旧版本没有公共引用时作为祖先层的原始定义。
+	category   string                  // 该规则层的来源类目，以实际父链为准。
+	version    uint32                  // 只读取该类目已发布的最新运维版本。
+	attributes []HGAttributeDefinition // 发布时冻结的定义；只有本层绑定的 ID 能参与继承。
 	rules      *HGCategoryRules        // 本层规则；空表示历史内联模板。
 }
 
@@ -33,26 +35,26 @@ type hgTemplateTerm struct {
 	binding *HGTemplateBinding    // 非空须从当前字典编译选项及类型。
 }
 
-func hgReadTemplateLayers(ctx context.Context, db hgAttributeQuerier, category, kind string) ([]hgTemplateLayer, error) {
-	rows, err := db.QueryContext(ctx, q.HGCommerceTemplateLayersSQL, category, kind, category)
+func hgReadTemplateLayers(ctx context.Context, db hgAttributeQuerier, category, kind string, includeLocal bool) ([]hgTemplateLayer, error) {
+	rows, err := db.QueryContext(ctx, q.HGCommerceTemplateLayersSQL, category, kind, includeLocal, category)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	layers := make([]hgTemplateLayer, 0, hgMaxCategoryDepth-1)
+	layers := make([]hgTemplateLayer, 0, hgMaxCategoryDepth)
 	for rows.Next() {
 		var layer hgTemplateLayer
 		var attrs, rules []byte
-		if err = rows.Scan(&attrs, &rules); err != nil {
+		if err = rows.Scan(&layer.category, &layer.version, &attrs, &rules); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(attrs, &layer.attributes); err != nil {
 			return nil, err
 		}
 		if rules != nil {
-			err = json.Unmarshal(rules, &layer.rules)
-		} else {
-			err = json.Unmarshal(attrs, &layer.attributes)
-		}
-		if err != nil {
-			return nil, err
+			if err = json.Unmarshal(rules, &layer.rules); err != nil {
+				return nil, err
+			}
 		}
 		layers = append(layers, layer)
 	}
@@ -173,20 +175,23 @@ func hgCompileBinding(b HGTemplateBinding, lib HGAttributeLibraryItem) (HGAttrib
 	return a, nil
 }
 
-// hgCompileCategoryRules 仅在运维编译时读取祖先与字典，两次有界读取；发布后商家不递归。
+// hgCompileCategoryRules 复用已发布的祖先定义；只用当前字典编译运维正在编辑的本层绑定。
 func hgCompileCategoryRules(ctx context.Context, db hgAttributeQuerier, category, kind string, rules *HGCategoryRules) ([]HGAttributeDefinition, error) {
 	if rules.AllowCustomDimension && kind != HGPhysical {
 		return nil, ErrHGTemplateInvalid
 	}
-	layers, err := hgReadTemplateLayers(ctx, db, category, kind)
+	layers, err := hgReadTemplateLayers(ctx, db, category, kind, false)
 	if err != nil {
 		return nil, err
 	}
 	terms := make(map[string]hgTemplateTerm)
-	for _, layer := range append(layers, hgTemplateLayer{rules: rules}) {
-		if err = hgMergeCategoryLayer(terms, layer); err != nil {
+	for _, layer := range layers {
+		if err = hgMergePublishedTemplateLayer(terms, layer); err != nil {
 			return nil, err
 		}
+	}
+	if err = hgMergeCategoryLayer(terms, hgTemplateLayer{rules: rules}); err != nil {
+		return nil, err
 	}
 	ids := make([]string, 0, len(terms))
 	for id, term := range terms {

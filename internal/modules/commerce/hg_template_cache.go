@@ -13,7 +13,7 @@ import (
 
 const hgMaxCachedTemplateBytes = 256 << 10 // 超出 256 KiB 的合法快照只由 MySQL 提供。
 
-// hgReadCachedTemplate 先从 MySQL 查真实已发布版本；缓存只省去大 JSON 读取，不参与授权、写校验及发布指针。
+// hgReadCachedTemplate 缓存单个已发布快照；商家当前继承模板不通过此方法读取。
 func (s *HGService) hgReadCachedTemplate(ctx context.Context, category, kind string, pinned uint32) (HGCategoryTemplate, error) {
 	if s.templateCache == nil {
 		return hgReadTemplate(ctx, s.repo.db, category, kind, pinned, false)
@@ -39,11 +39,11 @@ func (s *HGService) hgReadCachedTemplate(ctx context.Context, category, kind str
 	var item HGCategoryTemplate
 	if cacheErr == nil && len(raw) != 0 && len(raw) <= hgMaxCachedTemplateBytes && json.Unmarshal([]byte(raw), &item) == nil &&
 		item.CategoryID == category && item.ProductType == kind && item.Version == version && item.Published && item.Rules == nil &&
-		item.Attributes != nil && len(item.Attributes) <= hgMaxTemplateAttrs {
+		(item.TemplateFingerprint == "" || hgValidTemplateFingerprint(item.TemplateFingerprint)) && item.Attributes != nil && len(item.Attributes) <= hgMaxTemplateAttrs {
 		return item, nil
 	}
-	var attributes, rules []byte
-	err = s.repo.db.QueryRowContext(ctx, q.HGCommerceTemplateCachePayloadSQL, category, kind, version, publishedAt.Time).Scan(&attributes, &rules)
+	var attributes, rules, hash []byte
+	err = s.repo.db.QueryRowContext(ctx, q.HGCommerceTemplateCachePayloadSQL, category, kind, version, publishedAt.Time).Scan(&attributes, &rules, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		// 查指针与回源之间类目可能被改名；不能把新行填进旧键。
 		return hgReadTemplate(ctx, s.repo.db, category, kind, pinned, false)
@@ -52,7 +52,7 @@ func (s *HGService) hgReadCachedTemplate(ctx context.Context, category, kind str
 		return HGCategoryTemplate{}, err
 	}
 	item = HGCategoryTemplate{CategoryID: category, ProductType: kind, Version: version, Published: true}
-	if err = hgDecodeTemplate(&item, attributes, rules, false); err != nil {
+	if err = hgDecodeTemplate(&item, attributes, rules, hash, false); err != nil {
 		return HGCategoryTemplate{}, err
 	}
 	if cacheErr == nil && call.Err() == nil {
