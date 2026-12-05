@@ -2,6 +2,7 @@ package commerce
 
 import (
 	config "MLC_GO/internal/pkg/config"
+	q "MLC_GO/internal/pkg/mysql/queries"
 	resp "MLC_GO/internal/response"
 	"bytes"
 	"encoding/json"
@@ -117,7 +118,7 @@ func (h *HGHandler) HGOrderDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := hgContext(r)
 	defer cancel()
-	order, err := h.orders.HGOrder(ctx, user, r.URL.Query().Get("orderId"))
+	order, err := h.orders.hgOrderByOwner(ctx, user, r.URL.Query().Get("orderId"), q.HGCommerceDebugOrderOwnerSQL)
 	if err != nil {
 		hgError(w, r, err)
 		return
@@ -282,9 +283,17 @@ func (h *HGHandler) HGOrderRefund(w http.ResponseWriter, r *http.Request) {
 	resp.SuccessResult(w, r, struct{}{})
 }
 
-// HGMerchantOrders 商家只能读取已付本店的订单列表，收件信息仅详情返回。
+func (h *HGHandler) hgMerchantTrade(w http.ResponseWriter, r *http.Request) (formal, allowed bool) {
+	if h.orders != nil && h.formal.hgEnabled() {
+		return true, true
+	}
+	return false, h.hgDebugTrading(w, r)
+}
+
+// HGMerchantOrders 商家只能读取已付可发货的本店订单，正式和模拟不会混查。
 func (h *HGHandler) HGMerchantOrders(w http.ResponseWriter, r *http.Request) {
-	if !h.hgDebugTrading(w, r) {
+	formal, allowed := h.hgMerchantTrade(w, r)
+	if !allowed {
 		return
 	}
 	user, ok := hgAuth(w, r)
@@ -293,7 +302,11 @@ func (h *HGHandler) HGMerchantOrders(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := hgContext(r)
 	defer cancel()
-	page, err := h.orders.HGOrders(ctx, user, r.URL.Query().Get("cursor"), true)
+	query := q.HGCommerceOrderSellerPageSQL
+	if formal {
+		query = q.HGCommerceFormalSellerPageSQL
+	}
+	page, err := h.orders.hgOrderPage(ctx, user, r.URL.Query().Get("cursor"), query)
 	if err != nil {
 		hgError(w, r, err)
 		return
@@ -303,7 +316,8 @@ func (h *HGHandler) HGMerchantOrders(w http.ResponseWriter, r *http.Request) {
 
 // HGMerchantOrderDetail 限本店支付后详情，用于发货前确认收件快照。
 func (h *HGHandler) HGMerchantOrderDetail(w http.ResponseWriter, r *http.Request) {
-	if !h.hgDebugTrading(w, r) {
+	formal, allowed := h.hgMerchantTrade(w, r)
+	if !allowed {
 		return
 	}
 	user, ok := hgAuth(w, r)
@@ -312,7 +326,11 @@ func (h *HGHandler) HGMerchantOrderDetail(w http.ResponseWriter, r *http.Request
 	}
 	ctx, cancel := hgContext(r)
 	defer cancel()
-	order, err := h.orders.HGSellerOrder(ctx, user, r.URL.Query().Get("orderId"))
+	query := q.HGCommerceOrderSellerOneSQL
+	if formal {
+		query = q.HGCommerceFormalSellerOneSQL
+	}
+	order, err := h.orders.hgSellerOrder(ctx, user, r.URL.Query().Get("orderId"), query)
 	if err != nil {
 		hgError(w, r, err)
 		return
@@ -338,9 +356,10 @@ func (h *HGHandler) HGSimulatedReconcile(w http.ResponseWriter, r *http.Request)
 	resp.SuccessResult(w, r, result)
 }
 
-// HGOrderShipment 仅在 debug 已验签模拟支付且没有退款时允许本店发货；pre/prod 均拒绝。
+// HGOrderShipment 按环境匹配对应收款事实，拼单未成团或退款中的订单不发货。
 func (h *HGHandler) HGOrderShipment(w http.ResponseWriter, r *http.Request) {
-	if !h.hgDebugTrading(w, r) {
+	formal, allowed := h.hgMerchantTrade(w, r)
+	if !allowed {
 		return
 	}
 	user, ok := hgAuth(w, r)
@@ -353,7 +372,11 @@ func (h *HGHandler) HGOrderShipment(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := hgContext(r)
 	defer cancel()
-	if err := h.orders.HGShipSimulated(ctx, user, req); err != nil {
+	ship := h.orders.HGShipSimulated
+	if formal {
+		ship = h.orders.HGShip
+	}
+	if err := ship(ctx, user, req); err != nil {
 		hgError(w, r, err)
 		return
 	}

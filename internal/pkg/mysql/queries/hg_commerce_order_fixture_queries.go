@@ -47,4 +47,12 @@ const (
 	HGCommerceFixtureRemovePlanSQL           = `DELETE FROM commerce_membership_plan WHERE merchant_id=? AND plan_id=?`
 	HGCommerceFixtureRemoveMemberOrderSQL    = `DELETE FROM commerce_membership_order WHERE order_id=?`
 	HGCommerceFixtureRemoveGrantSQL          = `DELETE FROM commerce_membership_grant WHERE order_id=? AND user_id=?`
+	HGCommerceFixtureGroupOfferSQL           = `UPDATE commerce_sku SET group_price_cent=80 WHERE product_id=? AND sku_id=?`
+	HGCommerceFixtureSearchSKUSQL            = `INSERT INTO commerce_sku(sku_id,product_id,content_version,sku_code,specs_json,spec_hash,price_cent,initial_stock,spec_pairs_json)
+		VALUES(?,?,1,?,JSON_OBJECT(),UNHEX(SHA2(?,256)),100,10,CAST(? AS JSON))`
+	HGCommerceFixtureExpireGroupSQL       = `UPDATE commerce_group SET expire_at=UTC_TIMESTAMP(3)-INTERVAL 1 SECOND WHERE group_id=? AND product_id=?`
+	HGCommerceFixtureRemoveCheckoutSQL    = `DELETE FROM commerce_checkout WHERE order_id=? AND user_id=?`
+	HGCommerceFixtureRemoveLivePaymentSQL = `DELETE FROM payment_order WHERE trade_order_id=? AND user_id=? AND payment_type='HOSTED'`
+	HGCommerceFixtureRemoveLiveRefundSQL  = `DELETE FROM refund_order WHERE trade_order_id=? AND user_id=? AND request_id=CONCAT('live-refund:',trade_order_id)`
+	HGCommerceFixtureRemoveGroupsSQL      = `DELETE FROM commerce_group WHERE product_id=?`
 )

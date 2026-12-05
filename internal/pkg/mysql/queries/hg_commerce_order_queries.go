@@ -36,19 +36,31 @@ const (
 	HGCommerceOrderCreateSQL       = `INSERT INTO commerce_order(trade_order_id,user_id,merchant_id,product_id,sku_code,sku_id,title,specs_json,quantity,unit_price_cent,total_cent,request_id,request_hash,address_id,receiver_name,receiver_phone,receiver_address,expire_at,discount_cent,membership_grant_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,''))`
 	HGCommerceReservationCreateSQL = `INSERT INTO commerce_inventory_reservation(reservation_id,trade_order_id,product_id,sku_code,quantity) VALUES(?,?,?,?,?)`
 	HGCommerceOrderOwnerSQL        = `SELECT id,trade_order_id,user_id,merchant_id,product_id,sku_id,sku_code,title,specs_json,quantity,unit_price_cent,total_cent,status,expire_at,address_id,receiver_name,receiver_phone,receiver_address,carrier,tracking_number FROM commerce_order WHERE trade_order_id=? AND user_id=?`
-	HGCommerceOrderBuyerPageSQL    = `SELECT id,trade_order_id,user_id,merchant_id,product_id,sku_id,sku_code,title,specs_json,quantity,unit_price_cent,total_cent,status,expire_at FROM commerce_order WHERE user_id=? AND id<? ORDER BY id DESC LIMIT 21`
+	HGCommerceDebugOrderOwnerSQL   = HGCommerceOrderOwnerSQL + ` AND checkout_mode=0`
+	hgCommerceOrderBuyerPageSQL    = `SELECT id,trade_order_id,user_id,merchant_id,product_id,sku_id,sku_code,title,specs_json,quantity,unit_price_cent,total_cent,status,expire_at FROM commerce_order WHERE user_id=? AND id<? AND checkout_mode=`
+	HGCommerceOrderBuyerPageSQL    = hgCommerceOrderBuyerPageSQL + `0 ORDER BY id DESC LIMIT 21`
+	HGCommerceFormalBuyerPageSQL   = hgCommerceOrderBuyerPageSQL + `1 ORDER BY id DESC LIMIT 21`
 	// 商家仅能读取支付已确认的订单及收货快照；待支付订单、地址不进入商家页面。
 	// 本店跨多个已支付状态的游标查询依赖 000065 的 (merchant_id,id)；避免跨状态 filesort 扫描。
-	HGCommerceOrderSellerPageSQL    = `SELECT o.id,o.trade_order_id,o.user_id,o.merchant_id,o.product_id,o.sku_id,o.sku_code,o.title,o.specs_json,o.quantity,o.unit_price_cent,o.total_cent,o.status,o.expire_at FROM commerce_order o JOIN mall_merchant m ON m.merchant_id=o.merchant_id AND m.user_id=? AND m.status=1 WHERE o.status IN(2,3,4) AND o.id<? ORDER BY o.id DESC LIMIT 21`
-	HGCommerceOrderSellerOneSQL     = `SELECT o.id,o.trade_order_id,o.user_id,o.merchant_id,o.product_id,o.sku_id,o.sku_code,o.title,o.specs_json,o.quantity,o.unit_price_cent,o.total_cent,o.status,o.expire_at,o.address_id,o.receiver_name,o.receiver_phone,o.receiver_address,o.carrier,o.tracking_number FROM commerce_order o JOIN mall_merchant m ON m.merchant_id=o.merchant_id AND m.user_id=? AND m.status=1 WHERE o.trade_order_id=? AND o.status IN(2,3,4)`
-	HGCommerceOrderCloseLockSQL     = `SELECT o.user_id,o.product_id,o.sku_code,o.quantity,o.status,o.expire_at FROM commerce_order o WHERE o.trade_order_id=? FOR UPDATE`
+	hgCommerceOrderSellerPageSQL    = `SELECT o.id,o.trade_order_id,o.user_id,o.merchant_id,o.product_id,o.sku_id,o.sku_code,o.title,o.specs_json,o.quantity,o.unit_price_cent,o.total_cent,o.status,o.expire_at FROM commerce_order o JOIN mall_merchant m ON m.merchant_id=o.merchant_id AND m.user_id=? AND m.status=1 WHERE o.status IN(2,3,4) AND o.id<? AND o.checkout_mode=`
+	HGCommerceOrderSellerPageSQL    = hgCommerceOrderSellerPageSQL + `0 ORDER BY o.id DESC LIMIT 21`
+	HGCommerceFormalSellerPageSQL   = hgCommerceOrderSellerPageSQL + `1 ORDER BY o.id DESC LIMIT 21`
+	hgCommerceOrderSellerOneSQL     = `SELECT o.id,o.trade_order_id,o.user_id,o.merchant_id,o.product_id,o.sku_id,o.sku_code,o.title,o.specs_json,o.quantity,o.unit_price_cent,o.total_cent,o.status,o.expire_at,o.address_id,o.receiver_name,o.receiver_phone,o.receiver_address,o.carrier,o.tracking_number FROM commerce_order o JOIN mall_merchant m ON m.merchant_id=o.merchant_id AND m.user_id=? AND m.status=1 WHERE o.trade_order_id=? AND o.status IN(2,3,4) AND o.checkout_mode=`
+	HGCommerceOrderSellerOneSQL     = hgCommerceOrderSellerOneSQL + `0`
+	HGCommerceFormalSellerOneSQL    = hgCommerceOrderSellerOneSQL + `1`
+	HGCommerceOrderCloseLockSQL     = `SELECT o.user_id,o.product_id,o.sku_code,o.quantity,o.status,o.expire_at FROM commerce_order o WHERE o.trade_order_id=? AND o.checkout_mode=0 FOR UPDATE`
 	HGCommerceReservationReleaseSQL = `UPDATE commerce_inventory_reservation SET status=2 WHERE trade_order_id=? AND status=1`
 	HGCommerceOrderCloseSQL         = `UPDATE commerce_order SET status=5 WHERE trade_order_id=? AND status=1`
 	HGCommerceTradeCloseSQL         = `UPDATE trade_order SET trade_status=5,cancelled_at=UTC_TIMESTAMP(3) WHERE trade_order_id=? AND currency='CNY' AND trade_status=1`
 	// 扫描只拿游标、逐单在短事务内二次判断状态；无外部网络 I/O，不按 offset 扫描大表。
-	HGCommerceOrderExpiredPageSQL = `SELECT trade_order_id FROM commerce_order WHERE status=1 AND expire_at<=UTC_TIMESTAMP(3) ORDER BY expire_at,id LIMIT 20`
-	// 后续渠道必须在同一订单锁下落地已验签支付事实；当前仅允许读取已有真实 CNY 成功支付事实。
-	HGCommerceShipLockSQL   = `SELECT o.status FROM commerce_order o JOIN mall_merchant m ON m.merchant_id=o.merchant_id AND m.user_id=? AND m.status=1 JOIN trade_order t ON t.trade_order_id=o.trade_order_id AND t.currency='CNY' AND t.trade_status=2 JOIN payment_order pay ON pay.trade_order_id=o.trade_order_id AND pay.currency='CNY' AND pay.payment_status=2 AND pay.channel IN ('ALIPAY','WECHAT') AND pay.external_payment_id IS NOT NULL WHERE o.trade_order_id=? FOR UPDATE`
+	HGCommerceOrderExpiredPageSQL = `SELECT trade_order_id FROM commerce_order WHERE checkout_mode=0 AND status=1 AND expire_at<=UTC_TIMESTAMP(3) ORDER BY expire_at,id LIMIT 20`
+	// 只允许本店已完成单买或成团的订单，支付证据必须对应同一正式尝试。
+	HGCommerceShipLockSQL = `SELECT o.status FROM commerce_order o JOIN mall_merchant m ON m.merchant_id=o.merchant_id AND m.user_id=? AND m.status=1
+		JOIN trade_order t ON t.trade_order_id=o.trade_order_id AND t.currency='CNY' AND t.trade_status=2
+		JOIN commerce_checkout f ON f.order_id=o.trade_order_id
+		JOIN payment_order pay ON pay.payment_id=f.payment_id AND pay.trade_order_id=o.trade_order_id AND BINARY pay.user_id=BINARY o.user_id AND pay.amount=o.total_cent
+			AND pay.currency='CNY' AND pay.payment_type='HOSTED' AND pay.payment_status=2 AND pay.channel IN ('ALIPAY','WECHAT') AND pay.external_payment_id IS NOT NULL
+		WHERE o.trade_order_id=? AND o.checkout_mode=1 FOR UPDATE OF o`
 	HGCommerceShipUpdateSQL = `UPDATE commerce_order SET status=3,carrier=?,tracking_number=?,shipped_at=UTC_TIMESTAMP(3) WHERE trade_order_id=? AND status=2`
 	HGCommerceShipTradeSQL  = `UPDATE trade_order SET trade_status=3 WHERE trade_order_id=? AND currency='CNY' AND trade_status=2`
 )

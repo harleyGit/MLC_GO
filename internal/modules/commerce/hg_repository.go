@@ -653,13 +653,16 @@ func (r *HGRepository) HGArchive(ctx context.Context, user, id string, version u
 	return tx.Commit()
 }
 
-func hgScanPage(row interface{ Scan(...any) error }, public bool) (HGProduct, error) {
+func hgScanPage(row interface{ Scan(...any) error }, public, search bool) (HGProduct, error) {
 	var p HGProduct
 	var images []byte
 	var price sql.NullInt64
 	fields := []any{&p.ID, &p.ProductID, &p.MerchantID, &p.CategoryID, &p.AuditStatus, &p.SaleStatus, &p.Version, &p.DraftVersion, &p.PublishedVersion, &p.Title, &images, &price, &p.ProductType, &p.TemplateVersion}
 	if public {
 		fields = append(fields, &p.MaxPriceCent, &p.MinGroupPrice, &p.SKUCount, &p.ShopName)
+	}
+	if search {
+		fields = append(fields, &p.MatchedSKUID)
 	}
 	err := row.Scan(fields...)
 	if err != nil {
@@ -694,7 +697,7 @@ func (r *HGRepository) HGList(ctx context.Context, user string, cursor uint64, s
 	defer rows.Close()
 	items := make([]HGProduct, 0, 21)
 	for rows.Next() {
-		item, scanErr := hgScanPage(rows, scope == "public")
+		item, scanErr := hgScanPage(rows, scope == "public", false)
 		if scanErr != nil {
 			return HGPage{}, scanErr
 		}

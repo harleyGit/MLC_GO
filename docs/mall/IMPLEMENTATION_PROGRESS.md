@@ -2,7 +2,7 @@
 
 ## 阶段进度
 
-按 `TechSpec.md` 的顺序实施。Phase 1–4 的发布和浏览主链已实现；Phase 5 已交付购物车和隔离模拟交易，Phase 6 已接入治理与投影，但尚未完成生产容量和真实依赖的端到端验收。
+按 `TechSpec.md` 的顺序实施。Phase 1–4 已实现发布、浏览和同 SKU 组合筛选；Phase 5 已交付购物车、隔离模拟交易及正式实物结算业务代码。真实收款适配器尚未装配。Phase 6 已接入治理与投影，生产容量和真实依赖的端到端验收尚未完成。
 
 | 阶段 | 已实现 | 数据与兼容性 |
 | --- | --- | --- |
@@ -19,7 +19,15 @@
 - 当前最多 5 个销售维度、500 款 SKU，前端矩阵每页 25 款、批量报价和盘点每次最多 50 款；购物车最多 50 款，单款最多 10 件、会员卡限 1 件。热门商品行锁、旧商品摘要回退查询及数据库连接池仍需实测。
 - Redis 命中前检查 MySQL 中商品、店铺、类目是否可见及商品版本；摘要 TTL 为 90–119 秒，失败回源，库存和成交定价不经缓存。50 ms 仅为缓存调用的上下文预算，实际失败时延还受共享 Redis 客户端的套接字超时影响。
 - Kafka 沿用现有业务主 topic。`kafka.business.consumers.commerce_catalog` 启用时需独立 `group_id`；消息只携带版本游标，消费端从 MySQL 重算，不从事件写入实时价格或库存。
-- M 币只按本人余额与配置（`MLC_COMMERCE_QUOTE_COINS_PER_CENT`、`MLC_COMMERCE_QUOTE_COIN_CAP_BPS`）试算，不扣减或冻结钱包。旧 M 币发布入口移至 `hg_merchant_coin_publish_page.jsx`，保留原订单和支付。CNY 正式支付保持关闭，拼单价仅展示。
+- `debug` 模拟交易仍只按配置试算 M 币，不执行钱包扣减、不注册正式 `/checkout` 路由。旧 M 币发布、支付和订单保持原行为。
+
+## 正式结算与同 SKU 筛选
+
+- Go 只有当进程 `SERVER_ENV` 和已加载配置均为相同的 `pre` 或 `prod` 才注册正式 `/api/v1/commerce/checkout/*`。Web 仅在 `pre` / `release` 构建注册 `hg_commerce_checkout_page.jsx`，下单入口还需 `GET /checkout/capabilities` 返回 `enabled: true`。本仓库未提供微信或支付宝适配实现，默认拒绝正式建单，不会降级为模拟付款。
+- 部署接入时通过 `buildMLCApplication` → `commerce/module.HGRegisterModules` 注入 `commerce.HGFormalCheckoutConfig` 及 `HGFormalGateway`。渠道需保证使用 `PaymentID` / `RefundID` 幂等，验证签约商户、币种、金额与外部标识，只有确定不会再扣款才返回关闭。浏览器只能发起付款或请求服务端查证，不能提交收款事实。托管收款页限配置的 HTTPS 主机。
+- `000098` 新增正式订单通道标记、`commerce_checkout` 和 `commerce_group`。正式实物下单对同一订单原子预占库存、扣除已明确确认的 M 币、记原流水，再建立待付现金单；现金至少付 1 分。抵扣比例与上限由正式结算配置；服务端拒绝过时的确认金额，Web 修改输入即清除旧报价。未付关闭及现金退款确认后按原扣币流水幂等返还，沿用现有钱包退款批次规则。
+- 拼单固定商品、SKU 和开团价，每名买家一件、同一用户每团一次，默认两人、24 小时（可配置 2–10 人，15 分钟至 24 小时）。每单最多 15 分钟付款，团上限 50 条累计参与记录。只按已确认收款计数；成团才转已售并允许发货。未成团或关闭竞态已收到的款项记录原路退款，未知结果不会标记退款成功。
+- 查询 `/products/spec-filters?categoryId=…` 取得已发布模板的标准筛选项；`/products?categoryId=…&filterType=PHYSICAL&specs=color%3Dblack%2Ccapacity%3D256gb` 仅匹配普通叶子类目内同一已发布 SKU。先按类目、上架状态与 ID 索引取最多 21 个 SPU，再核对其有界 SKU；继续游标按已扫描商品推进，稀疏结果可能出现空页。暂不做跨类目及自定义规格值检索。
 
 ## 验证记录
 
@@ -33,8 +41,14 @@
 | 浏览器 | Headless Chrome 在 1280 / 390 px 验证编辑默认属性、图片预览、4 款组合排除 1 款后提审；验证列表懒加载 SKU、详情按 URL 恢复、购物车改数量和移除。修正详情与购物车窄屏横向溢出。使用隔离夹具响应，不是登录代理或对象存储的实测。 |
 | 已知全量阻塞 | 此前 `go test -tags production .` 在非商城的 `TestHGIMPrivateUploadCannotSignSealedOrUnboundedObjects` 和 `TestHGIMCallTokenRechecksAuthorityAfterRoomCreation` 失败，本轮未修改或重复运行。 |
 
+正式结算补充验收：
+
+- 本机 `debug` MySQL 从 `97` 升到 `98`，迁移检查 `migration_version=98 dirty=false`。未对 `pre` 或 `prod` 执行 DDL。
+- 加载本机 `debug` 库后，用测试进程内适配器验证正式路由隔离、错金额不入账、同一团最后席位并发、确认后成团及发货、取消竞态和超时未成团退款。真实钱包 SQL 验证了扣四枚和重复返还不多退；钱包、流水和 Outbox 测试事务全部回滚，不投递 Kafka。
+- 同 SKU 组合过滤在真实 MySQL 验证，跨两个 SKU 分别匹配的商品不被误收。原 `debug` 订单、库存及会员权益测试回归通过。Go `production` 构建、定向包测试、React `build:pre` / `build:release`、78 项 Web 测试通过；Chrome 390 px 夹具通过禁用状态、抵扣确认、开团待成团及组合检索联动。未发起真实渠道请求。
+
 ## 未交付与后续验收
 
 1. 用有权限的隔离账号，通过本机 `5174` 代理验收商家、平台审核员、买家及真实媒体上传和历史图保护。匿名请求仅验证 API Guard 拒绝，不算登录验收。
 2. 在获准的环境中验证 Redis 故障回源时延、真实 Kafka Outbox 到 Inbox、乱序重投及积压恢复。用接近生产数据量的索引、热点 SKU 和失败场景压测，记录延迟、锁等待、连接池及消息积压；目前不能承诺生产并发容量。
-3. 当前目录仅按类目游标筛选，支持单商品快捷规格；未实现跨商品按同一 SKU 组合检索。正式 CNY 收款清结算、真实 M 币抵扣、拼单成交和多 SKU 合并结算均未交付。
+3. 正式上线前需装配签约渠道，在隔离 `pre` 验证真实支付、取消与迟到收款竞态、退款最终状态、钱包退款批次政策和资金对账，并监控待对账积压。正式会员购买、商户清结算及多 SKU 合并结算不在本轮开放范围。

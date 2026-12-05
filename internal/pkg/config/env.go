@@ -155,9 +155,14 @@ func IsMallCNYSandboxEnabled() bool {
 }
 
 // IsCommerceDebugTradingEnabled 双重限定当前进程和已加载配置为 debug，并要求单独显式授权；与旧 CNY 沙箱开关隔离。
-// 模拟渠道协议与验签、退款、对账尚未实现，本开关仅允许有审计的盘点与待支付订单预占。
 func IsCommerceDebugTradingEnabled() bool {
 	return os.Getenv("SERVER_ENV") == string(EnvDebug) && viper.GetString(hgLoadedEnvKey) == string(EnvDebug) && os.Getenv("MLC_COMMERCE_DEBUG_TRADING") == "true"
+}
+
+// IsCommerceFormalEnvironment 正式结算只允许显式指定且已加载相同配置的 pre 或 prod；不依赖默认环境或构建 tag。
+func IsCommerceFormalEnvironment() bool {
+	env := os.Getenv("SERVER_ENV")
+	return (env == string(EnvPre) || env == string(EnvProd)) && viper.GetString(hgLoadedEnvKey) == env
 }
 
 func IsPre() bool {

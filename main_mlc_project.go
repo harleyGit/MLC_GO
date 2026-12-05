@@ -102,7 +102,7 @@ type MLCApplication struct {
 	coinJobs                   *CoinTaskPackage.HGJobs
 	mallExpiry                 *product.HGExpiryWorker
 	mallCNYExpiry              *mallcny.HGExpiryWorker  // debug 沙箱有界超时与退款补偿，须先于 MySQL 池关闭。
-	commerceExpiry             *commerce.HGExpiryWorker // 仅显式 debug 开启的生产 CNY 预占释放；须先于 MySQL 关闭。
+	commerceExpiry             *commerce.HGExpiryWorker // 与当前环境匹配的预算内对账或模拟过期任务；须先于 MySQL 关闭。
 	correctionRecovery         *OpsTaskPackage.HGCorrectionRecovery
 	videoCommentMaintenance    *VideoCommentTaskPackage.HGVideoCommentMaintenance
 	videoDanmakuRealtime       *VideoDanmakuRealtimePackage.Server
@@ -229,7 +229,7 @@ return &MLCApplication{……} 这部分代码结构图意思：
           │
      各种业务组件
 */
-func buildMLCApplication() (*MLCApplication, error) {
+func buildMLCApplication(hgCommerceAdapters ...commerce.HGFormalCheckoutConfig) (*MLCApplication, error) {
 	imFeatureConfig, err := IMModulePackage.HGLoadConfig()
 	if err != nil {
 		return nil, fmt.Errorf("IM 配置失败: %w", err)
@@ -421,7 +421,7 @@ func buildMLCApplication() (*MLCApplication, error) {
 		HGLoggerPackage.CloseLogger()
 		return nil, fmt.Errorf("媒体隔离上传模块初始化失败: %w", err)
 	}
-	HGCommerceModulePackage.HGRegisterModules(sqlManager, redisService)
+	hgFormalCheckout := HGCommerceModulePackage.HGRegisterModules(sqlManager, redisService, hgCommerceAdapters...)
 	hgrecharge.HGRegisterModules(sqlManager)
 	// 注册上传视频模块时传入 Redis/MySQL 依赖，模块内部创建 Handler 时会用到这些依赖构建 Service 和 Handler。
 	VideoUploadModulePackage.RegisterModules(redisService, sqlManager)
@@ -807,6 +807,9 @@ func buildMLCApplication() (*MLCApplication, error) {
 			return mallcny.HGStartExpiryWorker(mallcny.HGNewRepository(sqlManager.GetSQLDB()))
 		}(),
 		commerceExpiry: func() *commerce.HGExpiryWorker {
+			if hgFormalCheckout != nil {
+				return commerce.HGStartFormalExpiryWorker(hgFormalCheckout)
+			}
 			if !ConfigPackage.IsCommerceDebugTradingEnabled() {
 				return nil
 			}

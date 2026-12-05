@@ -68,7 +68,7 @@ type HGOrder struct {
 	Quantity        uint32          `json:"quantity"`                  // 购买件数，1-10。
 	UnitCent        int64           `json:"unitCent"`                  // 人民币单价，整数分。
 	TotalCent       int64           `json:"totalCent"`                 // 应付总额人民币分，不代表已支付。
-	Status          uint8           `json:"status"`                    // 1待支付、2已支付、3已发货、4完成、5取消；无渠道时只能存在1或5。
+	Status          uint8           `json:"status"`                    // 1待支付、2已付可履约、3已发货、4完成、5关闭、6退款、7待成团、8退款中。
 	ExpireAt        time.Time       `json:"expireAt"`                  // 订单失效时间，UTC毫秒。
 	AddressID       string          `json:"addressId,omitempty"`       // 仅本人或已支付本店详情返回地址来源 ID。
 	ReceiverName    string          `json:"receiverName,omitempty"`    // 仅本人或已支付本店详情返回收件人。
@@ -211,7 +211,11 @@ func (s *HGOrderStore) HGReserve(ctx context.Context, user string, r HGReserveRe
 	if user == "" || !hgReserveValid(r) || r.PreviewCoins != 0 {
 		return HGOrder{}, ErrHGInvalid
 	}
-	hash := hgRequestHash(r)
+	return s.hgReserve(ctx, user, r, hgRequestHash(r), nil)
+}
+
+// hgReserve 复用原库存、地址、订单和购物车事务；正式扩展在同一事务中写名额、钱包与支付单。
+func (s *HGOrderStore) hgReserve(ctx context.Context, user string, r HGReserveRequest, hash [32]byte, formal *hgFormalReservation) (HGOrder, error) {
 	if old, err := s.hgReplay(ctx, user, r.RequestID, hash); err == nil {
 		return old, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
@@ -222,6 +226,11 @@ func (s *HGOrderStore) HGReserve(ctx context.Context, user string, r HGReserveRe
 		return HGOrder{}, err
 	}
 	defer tx.Rollback()
+	if formal != nil {
+		if err = formal.hgLock(ctx, tx, user); err != nil {
+			return HGOrder{}, err
+		}
+	}
 	var productID uint64
 	if err = tx.QueryRowContext(ctx, q.HGCommerceOrderProductLockSQL, r.ProductID).Scan(&productID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -240,7 +249,13 @@ func (s *HGOrderStore) HGReserve(ctx context.Context, user string, r HGReserveRe
 	if !errors.Is(err, sql.ErrNoRows) {
 		return HGOrder{}, err
 	}
-	quote, err := hgQuoteForOrder(ctx, tx, user, r, true)
+	var quote HGOrderQuote
+	var coinDiscount int64
+	if formal != nil {
+		quote, coinDiscount, err = formal.hgQuote(ctx, tx, user, true)
+	} else {
+		quote, err = hgQuoteForOrder(ctx, tx, user, r, true)
+	}
 	if err != nil {
 		return HGOrder{}, err
 	}
@@ -277,19 +292,23 @@ func (s *HGOrderStore) HGReserve(ctx context.Context, user string, r HGReserveRe
 		return HGOrder{}, err
 	}
 	id := HGReserveID()
-	expiry := time.Now().UTC().Add(15 * time.Minute)
+	expiry := time.Now().UTC().Truncate(time.Millisecond).Add(15 * time.Minute)
+	if formal != nil && !formal.group.ExpireAt.IsZero() && formal.group.ExpireAt.Before(expiry) {
+		expiry = formal.group.ExpireAt
+	}
 	subtotal := quote.UnitCent * int64(r.Quantity)
+	discount := quote.MembershipDiscountCent + coinDiscount
 	orderType := "PRODUCT"
 	if r.Membership {
 		orderType = "MEMBERSHIP"
 	}
-	if _, err = tx.ExecContext(ctx, q.HGCommerceTradeCreateSQL, id, user, r.RequestID, hex.EncodeToString(hash[:]), orderType, quote.Title, subtotal, quote.MembershipDiscountCent, quote.TotalCent, expiry); err != nil {
+	if _, err = tx.ExecContext(ctx, q.HGCommerceTradeCreateSQL, id, user, r.RequestID, hex.EncodeToString(hash[:]), orderType, quote.Title, subtotal, discount, quote.TotalCent, expiry); err != nil {
 		return s.hgReserveFailure(ctx, tx, user, r.RequestID, hash, err)
 	}
 	if _, err = tx.ExecContext(ctx, q.HGCommerceTradeItemSQL, util.GenerateBusinessID("COMITEM"), id, user, r.ProductID, r.SKUID, quote.Title, quote.SKUCode, r.Quantity, quote.UnitCent, subtotal); err != nil {
 		return HGOrder{}, err
 	}
-	if _, err = tx.ExecContext(ctx, q.HGCommerceOrderCreateSQL, id, user, quote.MerchantID, r.ProductID, quote.SKUCode, r.SKUID, quote.Title, quote.Specs, r.Quantity, quote.UnitCent, quote.TotalCent, r.RequestID, hash[:], r.AddressID, name, phone, address, expiry, quote.MembershipDiscountCent, quote.membershipGrantID); err != nil {
+	if _, err = tx.ExecContext(ctx, q.HGCommerceOrderCreateSQL, id, user, quote.MerchantID, r.ProductID, quote.SKUCode, r.SKUID, quote.Title, quote.Specs, r.Quantity, quote.UnitCent, quote.TotalCent, r.RequestID, hash[:], r.AddressID, name, phone, address, expiry, discount, quote.membershipGrantID); err != nil {
 		return s.hgReserveFailure(ctx, tx, user, r.RequestID, hash, err)
 	}
 	if plan := quote.MembershipPlan; plan != nil {
@@ -299,6 +318,11 @@ func (s *HGOrderStore) HGReserve(ctx context.Context, user string, r HGReserveRe
 	}
 	if _, err = tx.ExecContext(ctx, q.HGCommerceReservationCreateSQL, util.GenerateBusinessID("COMRES"), id, r.ProductID, quote.SKUCode, r.Quantity); err != nil {
 		return HGOrder{}, err
+	}
+	if formal != nil {
+		if err = formal.hgWrite(ctx, tx, user, id, expiry, quote, coinDiscount); err != nil {
+			return HGOrder{}, err
+		}
 	}
 	// 删除恰好结算的本人购物车行；与建单失败一起回滚，幂等重放不再触碰购物车。
 	if _, err = tx.ExecContext(ctx, q.HGCommerceCartCheckoutSQL, user, r.ProductID, r.SKUID, r.Quantity); err != nil {
@@ -345,10 +369,14 @@ func hgOrderScan(row interface{ Scan(...any) error }, withAddress bool) (HGOrder
 
 // HGOrder 只读本人订单及收件快照，查无此订单时不暴露其他买家的存在性。
 func (s *HGOrderStore) HGOrder(ctx context.Context, user, id string) (HGOrder, error) {
+	return s.hgOrderByOwner(ctx, user, id, q.HGCommerceOrderOwnerSQL)
+}
+
+func (s *HGOrderStore) hgOrderByOwner(ctx context.Context, user, id, query string) (HGOrder, error) {
 	if user == "" || !hgID(id) {
 		return HGOrder{}, ErrHGInvalid
 	}
-	order, err := hgOrderScan(s.db.QueryRowContext(ctx, q.HGCommerceOrderOwnerSQL, id, user), true)
+	order, err := hgOrderScan(s.db.QueryRowContext(ctx, query, id, user), true)
 	if errors.Is(err, sql.ErrNoRows) {
 		return HGOrder{}, ErrHGForbidden
 	}
@@ -357,10 +385,14 @@ func (s *HGOrderStore) HGOrder(ctx context.Context, user, id string) (HGOrder, e
 
 // HGSellerOrder 仅本人获批店铺的已付订单可读取地址快照；未付不向商家泄露买家信息。
 func (s *HGOrderStore) HGSellerOrder(ctx context.Context, user, id string) (HGOrder, error) {
+	return s.hgSellerOrder(ctx, user, id, q.HGCommerceOrderSellerOneSQL)
+}
+
+func (s *HGOrderStore) hgSellerOrder(ctx context.Context, user, id, query string) (HGOrder, error) {
 	if user == "" || !hgID(id) {
 		return HGOrder{}, ErrHGInvalid
 	}
-	order, err := hgOrderScan(s.db.QueryRowContext(ctx, q.HGCommerceOrderSellerOneSQL, user, id), true)
+	order, err := hgOrderScan(s.db.QueryRowContext(ctx, query, user, id), true)
 	if errors.Is(err, sql.ErrNoRows) {
 		return HGOrder{}, ErrHGForbidden
 	}
@@ -369,16 +401,20 @@ func (s *HGOrderStore) HGSellerOrder(ctx context.Context, user, id string) (HGOr
 
 // HGOrders 按本人或已支付本店订单稳定游标分页；列表不查询收件个人信息。
 func (s *HGOrderStore) HGOrders(ctx context.Context, user, cursor string, merchant bool) (HGOrderPage, error) {
+	query := q.HGCommerceOrderBuyerPageSQL
+	if merchant {
+		query = q.HGCommerceOrderSellerPageSQL
+	}
+	return s.hgOrderPage(ctx, user, cursor, query)
+}
+
+func (s *HGOrderStore) hgOrderPage(ctx context.Context, user, cursor, query string) (HGOrderPage, error) {
 	if user == "" {
 		return HGOrderPage{}, ErrHGForbidden
 	}
 	id, err := hgCursor(cursor)
 	if err != nil {
 		return HGOrderPage{}, err
-	}
-	query := q.HGCommerceOrderBuyerPageSQL
-	if merchant {
-		query = q.HGCommerceOrderSellerPageSQL
 	}
 	rows, err := s.db.QueryContext(ctx, query, user, id)
 	if err != nil {

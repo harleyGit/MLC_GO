@@ -7,13 +7,16 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/spf13/viper"
 )
 
 func TestHGCommerceCatalogGuardAndRootPrefix(t *testing.T) {
+	t.Setenv("SERVER_ENV", "debug")
 	items := HGCommerceRouteCatalog()
 	rules := hgRouteGuardRules(hgCommerceRoutes(nil))
 	// 同一路径的读写共用一条 Guard 方法规则，模板读写同样进入目录。
-	if len(items) != 53 || len(rules) != 46 {
+	if len(items) != 54 || len(rules) != 47 {
 		t.Fatalf("生产商品路由或 Guard 数量不一致：%d %d", len(items), len(rules))
 	}
 	for _, item := range items {
@@ -38,6 +41,40 @@ func TestHGCommerceCatalogGuardAndRootPrefix(t *testing.T) {
 		if writer.Code == http.StatusNotFound || writer.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("根入口 StripPrefix 后路由不可达：%s %s %d", route.method, route.path, writer.Code)
 		}
+	}
+}
+
+func TestHGCommerceFormalCheckoutOnlyInMatchedPreOrProd(t *testing.T) {
+	mock := hgConfigureDeleteFenceTest(t)
+	before := viper.GetString("runtime.loaded_env")
+	t.Cleanup(func() { viper.Set("runtime.loaded_env", before) })
+	for _, tc := range []struct {
+		process string
+		loaded  string
+		want    int
+	}{
+		{"debug", "debug", http.StatusNotFound},
+		{"pre", "debug", http.StatusNotFound},
+		{"pre", "pre", http.StatusServiceUnavailable},
+		{"prod", "prod", http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.process+"/"+tc.loaded, func(t *testing.T) {
+			t.Setenv("SERVER_ENV", tc.process)
+			viper.Set("runtime.loaded_env", tc.loaded)
+			path := "/checkout/preview"
+			root := http.NewServeMux()
+			root.Handle(HGCommerceBasePath+"/", http.StripPrefix(HGCommerceBasePath, HGNewCommerceRouteGroup(commerce.HGNewHandler(nil, nil), nil)))
+			request := hgSignedPermissionRequest(t, http.MethodPost, path, "valid")
+			request.URL.Path = HGCommerceBasePath + path
+			if tc.want == http.StatusServiceUnavailable {
+				hgExpectActivePermissionSession(mock)
+			}
+			writer := httptest.NewRecorder()
+			root.ServeHTTP(writer, request)
+			if writer.Code != tc.want {
+				t.Fatalf("正式结算环境边界状态=%d，期望=%d", writer.Code, tc.want)
+			}
+		})
 	}
 }
 

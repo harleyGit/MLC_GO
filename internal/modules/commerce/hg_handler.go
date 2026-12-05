@@ -15,11 +15,12 @@ import (
 	"time"
 )
 
-// HGHandler 实现生产 CNY 商品发布及 debug 受控订单；生产/预发的交易写入 fail-closed。
+// HGHandler 实现商品发布及隔离的正式、模拟订单，正式渠道未装配时拒绝结算。
 type HGHandler struct {
-	service *HGService    // 发布、审核与归属校验入口。
-	media   *HGMediaStore // 独立生产 CNY 图片资产管理入口。
-	orders  *HGOrderStore // 与商品、统一订单共用的 MySQL 池；nil 表示交易入口不可用。
+	service *HGService        // 发布、审核与归属校验入口。
+	media   *HGMediaStore     // 独立生产 CNY 图片资产管理入口。
+	orders  *HGOrderStore     // 与商品、统一订单共用的 MySQL 池；nil 表示交易入口不可用。
+	formal  *HGFormalCheckout // 正式渠道适配；未装配或 debug 时不可用。
 }
 
 // HGNewHandler 装配商品和媒体入口，不访问外部服务。
@@ -29,6 +30,12 @@ func HGNewHandler(service *HGService, media *HGMediaStore) *HGHandler {
 
 // HGWithOrderStore 仅装配共库交易存储，不放宽环境或支付权限。
 func (h *HGHandler) HGWithOrderStore(store *HGOrderStore) *HGHandler { h.orders = store; return h }
+
+// HGWithFormalCheckout 装配受环境控制的正式结算，不能用 debug handler 代替。
+func (h *HGHandler) HGWithFormalCheckout(checkout *HGFormalCheckout) *HGHandler {
+	h.formal = checkout
+	return h
+}
 
 func hgAuth(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id, ok := user.CurrentUserID(r)
@@ -508,11 +515,23 @@ func (h *HGHandler) hgList(w http.ResponseWriter, r *http.Request, scope string)
 	}
 	ctx, cancel := hgContext(r)
 	defer cancel()
-	categoryID := ""
+	params := r.URL.Query()
+	var page HGPage
+	var err error
 	if scope == "public" {
-		categoryID = r.URL.Query().Get("categoryId")
+		category := params.Get("categoryId")
+		if specs, exists := params["specs"]; exists {
+			if len(specs) != 1 {
+				hgError(w, r, ErrHGAttributeInvalid)
+				return
+			}
+			page, err = h.service.HGSearchProducts(ctx, category, params.Get("filterType"), params.Get("cursor"), specs[0])
+		} else {
+			page, err = h.service.HGList(ctx, id, params.Get("cursor"), scope, category)
+		}
+	} else {
+		page, err = h.service.HGList(ctx, id, params.Get("cursor"), scope)
 	}
-	page, err := h.service.HGList(ctx, id, r.URL.Query().Get("cursor"), scope, categoryID)
 	if err != nil {
 		hgError(w, r, err)
 		return

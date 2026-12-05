@@ -28,8 +28,9 @@ func (m *HGModule) Handler() http.Handler {
 	return router.HGNewCommerceRouteGroup(m.handler, m.authorizer)
 }
 
-// HGRegisterModules 使用现有 MySQL 和对象存储配置，不自动迁移、不发布测试商品。
-func HGRegisterModules(manager *mysql.HGSQLManager, redis *hgredis.RedisService) {
+// HGRegisterModules 使用现有 MySQL 和对象存储，不自动迁移。
+// 正式渠道由 pre/prod 装配者传入；返回值供主程序托管对账任务，普通构建返回 nil。
+func HGRegisterModules(manager *mysql.HGSQLManager, redis *hgredis.RedisService, adapters ...commerce.HGFormalCheckoutConfig) *commerce.HGFormalCheckout {
 	if manager == nil {
 		panic("人民币商品模块需要数据库管理器")
 	}
@@ -56,8 +57,8 @@ func HGRegisterModules(manager *mysql.HGSQLManager, redis *hgredis.RedisService)
 		defer cancel()
 		var version uint64
 		var dirty bool
-		if err := db.QueryRowContext(ctx, q.HGGetCrawlerMigrationVersionSQL).Scan(&version, &dirty); err != nil || version < 67 || dirty {
-			panic("人民币商品 debug 交易要求完成 000067 且 migration dirty=false")
+		if err := db.QueryRowContext(ctx, q.HGGetCrawlerMigrationVersionSQL).Scan(&version, &dirty); err != nil || version < 98 || dirty {
+			panic("人民币商品 debug 交易要求完成 000098 且 migration dirty=false")
 		}
 		if len(os.Getenv("MLC_COMMERCE_SIMULATED_WEBHOOK_KEY")) < 32 {
 			panic("人民币商品 debug 模拟渠道要求独立的高熵回调密钥")
@@ -73,6 +74,27 @@ func HGRegisterModules(manager *mysql.HGSQLManager, redis *hgredis.RedisService)
 	if eventConfig.Business.Consumers.CommerceCatalog.Enabled {
 		repo.HGWithCatalogOutbox(eventConfig.Business.Topics[0])
 	}
+	var formal *commerce.HGFormalCheckout
+	if len(adapters) > 0 && config.IsCommerceFormalEnvironment() {
+		if len(adapters) != 1 {
+			panic("人民币商品只允许装配一个正式支付适配器")
+		}
+		formal, err = commerce.HGNewFormalCheckout(db, eventConfig.Business.Topics[0], adapters[0])
+		if err != nil {
+			panic(err)
+		}
+		if formal != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			var version uint64
+			var dirty bool
+			if err := db.QueryRowContext(ctx, q.HGGetCrawlerMigrationVersionSQL).Scan(&version, &dirty); err != nil || version < 98 || dirty {
+				panic("正式人民币交易要求完成 000098 且 migration dirty=false")
+			}
+		}
+	}
 	service := commerce.HGNewService(repo, checker).HGWithCatalogCache(redis)
-	module.RegisterModule(&HGModule{handler: commerce.HGNewHandler(service, commerce.HGNewMediaStore(db, uploader)).HGWithOrderStore(commerce.HGNewOrderStore(db)), authorizer: hgCommerceAuthorizer{db: db, iam: iamService, platform: checker}})
+	handler := commerce.HGNewHandler(service, commerce.HGNewMediaStore(db, uploader)).HGWithOrderStore(commerce.HGNewOrderStore(db)).HGWithFormalCheckout(formal)
+	module.RegisterModule(&HGModule{handler: handler, authorizer: hgCommerceAuthorizer{db: db, iam: iamService, platform: checker}})
+	return formal
 }

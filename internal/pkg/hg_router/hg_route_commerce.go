@@ -3,11 +3,12 @@ package HGRouterPackage
 import (
 	"MLC_GO/internal/modules/commerce"
 	user "MLC_GO/internal/modules/user/middleware"
+	config "MLC_GO/internal/pkg/config"
 	permission "MLC_GO/internal/pkg/permission"
 	"net/http"
 )
 
-// HGCommerceBasePath 与旧 M币商城及 debug CNY 沙箱隔离；交易写路由在 pre/prod 均 fail-closed。
+// HGCommerceBasePath 与旧 M币商城及 debug CNY 沙箱隔离；正式结算只在已加载的 pre/prod 注册。
 const HGCommerceBasePath = "/api/v1/commerce"
 
 // HGNewCommerceRouteGroup 复用 JWT、API Guard、签名及商城 IAM 权限校验。
@@ -28,7 +29,7 @@ func hgCommerceRoutes(h *commerce.HGHandler) []RouteSpec {
 	var categories, publicCategories, adminCategories, createCategory, editCategory, deleteCategory, categoryImage, categoryUnused, categoryRemove, create, edit, submit, review, publish, unpublish, archive, list, mine, pending, detail, mineDetail, pendingDetail, image, unused, remove http.HandlerFunc
 	var inventory, adjust, preview, createOrder, orderDetail, orders, cancelOrder, payment, refund, callback, settle, reconcile, merchantOrders, merchantDetail, shipment http.HandlerFunc
 	var template, adminTemplate, saveTemplate, publishTemplate http.HandlerFunc
-	var offers, batchOffers, skuOptions, banProduct http.HandlerFunc
+	var offers, batchOffers, skuOptions, specFilters, banProduct http.HandlerFunc
 	var cart, setCart, plans, savePlan, myMemberships http.HandlerFunc
 	if h != nil {
 		categories, createCategory = h.HGCategories, h.HGCreateCategory
@@ -37,6 +38,7 @@ func hgCommerceRoutes(h *commerce.HGHandler) []RouteSpec {
 		template, adminTemplate, saveTemplate, publishTemplate = h.HGCategoryTemplate, h.HGAdminTemplateGET, h.HGAdminTemplateSave, h.HGAdminTemplatePublish
 		offers, batchOffers = h.HGOffers, h.HGBatchOffers
 		skuOptions = h.HGSKUOptions
+		specFilters = h.HGProductSpecFilters
 		banProduct = h.HGBanProduct
 		cart, setCart, plans, savePlan, myMemberships = h.HGCart, h.HGSetCart, h.HGMerchantPlans, h.HGSaveMerchantPlan, h.HGMyMemberships
 		editCategory = h.HGEditCategory
@@ -53,7 +55,7 @@ func hgCommerceRoutes(h *commerce.HGHandler) []RouteSpec {
 		reconcile = h.HGSimulatedReconcile
 		settle = h.HGSimulatedSettle
 	}
-	return []RouteSpec{
+	routes := []RouteSpec{
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/merchant/categories", true, "本人可经营普通类目", categories),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/categories", true, "普通类目只读下钻及店铺可发布类目", publicCategories),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/categories/template", true, "店铺读取已发布的类目模板", template),
@@ -78,6 +80,7 @@ func hgCommerceRoutes(h *commerce.HGHandler) []RouteSpec {
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/products", true, "生产 CNY 已上架目录", list),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/products/detail", true, "生产 CNY 商品公开详情", detail),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/products/sku-options", true, "已上架商品的快捷规格与可售状态", skuOptions),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/products/spec-filters", true, "公开叶子类目的同 SKU 组合筛选项", specFilters),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/merchant/products", true, "本人商品游标列表", mine),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/merchant/products/detail", true, "本人草稿详情", mineDetail),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/merchant/products/offers", true, "本店已审核 SKU 价格和库存", offers, permission.HGMallProductUpdate),
@@ -106,6 +109,31 @@ func hgCommerceRoutes(h *commerce.HGHandler) []RouteSpec {
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/admin/simulated-payment/reconcile", true, "隔离 debug 模拟订单对账漂移报告", reconcile, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/merchant/orders", true, "本店已付订单列表", merchantOrders, permission.HGMallOrderRead),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/merchant/orders/detail", true, "本店已付订单详情", merchantDetail, permission.HGMallOrderRead),
-		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/merchant/orders/ship", true, "debug 已付本店订单发货", shipment, permission.HGMallOrderShip),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/merchant/orders/ship", true, "本人已付可履约订单发货", shipment, permission.HGMallOrderShip),
+	}
+	if config.IsCommerceFormalEnvironment() {
+		routes = append(routes, hgCommerceFormalRoutes(h)...)
+	}
+	return routes
+}
+
+func hgCommerceFormalRoutes(h *commerce.HGHandler) []RouteSpec {
+	var capabilities, preview, create, orders, detail, groups, start, refresh, cancel, refund http.HandlerFunc
+	if h != nil {
+		capabilities, preview, create, orders = h.HGCheckoutCapabilities, h.HGCheckoutPreview, h.HGCheckoutCreate, h.HGCheckoutOrders
+		detail, groups, start, refresh = h.HGCheckoutDetail, h.HGCheckoutGroups, h.HGCheckoutStart, h.HGCheckoutRefresh
+		cancel, refund = h.HGCheckoutCancel, h.HGCheckoutRefund
+	}
+	return []RouteSpec{
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/checkout/capabilities", true, "正式人民币可用渠道能力", capabilities),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/checkout/preview", true, "正式单买或拼单报价", preview),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/checkout/orders", true, "本人正式订单与权威 M 币抵扣", create),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/checkout/orders", true, "本人正式订单游标页", orders),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/checkout/orders/detail", true, "本人正式订单与拼单进度", detail),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/checkout/groups", true, "当前 SKU 可参与的正式拼单", groups),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/checkout/orders/payment", true, "发起本人订单的正式支付", start),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/checkout/orders/refresh", true, "服务端对账正式订单", refresh),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/checkout/orders/cancel", true, "关闭本人正式待付订单", cancel),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/checkout/orders/refund", true, "本人正式订单原路全额退款", refund),
 	}
 }

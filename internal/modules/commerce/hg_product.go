@@ -127,12 +127,13 @@ type HGProduct struct {
 	MaxPriceCent     int64                `json:"maxPriceCent,omitempty"`      // 已启用 SKU 最高卖价，人民币分；未投影时为 0。
 	MinGroupPrice    *int64               `json:"minGroupPriceCent,omitempty"` // 最低拼单展示价，人民币分；未设置为空。
 	SKUCount         int                  `json:"skuCount,omitempty"`          // 公共摘要中的规格数量；旧读法未投影时省略。
+	MatchedSKUID     string               `json:"matchedSkuId,omitempty"`      // 仅组合检索返回：同一条匹配全部条件的已发布 SKU。
 }
 
 // HGPage 是生产 CNY 商品有界游标页；不返回大表 count。
 type HGPage struct {
 	List       []HGProduct `json:"list"`       // 当前最多20个商品。
-	NextCursor string      `json:"nextCursor"` // 最后一条内部 ID；无下一页为空。
+	NextCursor string      `json:"nextCursor"` // 最后一条已扫描的内部 ID，规格筛选允许空页续查；无下一页为空。
 	HasMore    bool        `json:"hasMore"`    // 是否还有后续记录。
 }
 
