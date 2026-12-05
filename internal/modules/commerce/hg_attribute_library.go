@@ -191,14 +191,29 @@ func (s *HGService) HGAttributeGroups(ctx context.Context, actor string) ([]HGAt
 	return groups, rows.Err()
 }
 
+// hgValidLibraryItem 商城商品属性库的数据合法性校验函数。它负责检查商品属性的基本信息、数据类型、计量单位、可选项、默认值是否合法，防止不符合业务规范的数据进入后续业务流程
+//
+//	@param a
+//	@return bool
 func hgValidLibraryItem(a HGAttributeLibraryItem) bool {
+	/*
+	   Code	属性编码格式是否合法
+	   GroupCode	属性分组编码是否合法
+	   Name	属性名称是否合法，限制参数为 32
+	   Description	属性描述是否合法，限制参数为 512
+	   OptionCount	必须为 0
+	   Options	可选项数量不能超过上限
+	   DefaultValues	默认值数量不能超过上限
+	*/
 	if !hgAttributeCode.MatchString(a.Code) || !hgAttributeCode.MatchString(a.GroupCode) ||
 		!hgText(a.Name, 32, true) || !hgLongText(a.Description, 512) || a.OptionCount != 0 ||
 		len(a.Options) > hgMaxTemplateOptions || len(a.DefaultValues) > hgMaxTemplateValues {
 		return false
 	}
+	// 校验数据类型和计量单位
 	switch a.DataType {
 	case "measurement":
+		// 允许配置计量单位，并且单位必须与计量维度匹配
 		if !hgCompatibleAttributeUnit(a.UnitDimension, a.DefaultUnit) {
 			return false
 		}
@@ -209,11 +224,13 @@ func hgValidLibraryItem(a HGAttributeLibraryItem) bool {
 	default:
 		return false
 	}
+	// 如果不是枚举类属性：不允许设置可选项；最多只能设置一个默认值
 	if !hgEnumAttribute(a.DataType) && (len(a.Options) > 0 || len(a.DefaultValues) > 1) {
 		return false
 	}
-	options := make(map[string]bool, len(a.Options))
-	labels := make(map[string]bool, len(a.Options))
+	// 校验可选项是否合法、重复
+	options := make(map[string]bool, len(a.Options)) //可选项 ID,是否启用
+	labels := make(map[string]bool, len(a.Options))// 可选项名称（小写）,是否已经存在
 	for _, item := range a.Options {
 		label := strings.ToLower(item.Label)
 		if !hgID(item.ID) || len(item.ID) > 32 || !hgText(item.Label, 64, true) ||

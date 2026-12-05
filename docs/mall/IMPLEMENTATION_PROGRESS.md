@@ -19,7 +19,7 @@
 
 - `000099` 扩展五级，补齐四个一级类目及二、三级种子；如果已有商品引用父候选，不新增其子节点。独立 MySQL 8.4 初始化后统计 `16 / 101 / 99`。旧 `GET /admin/categories` 数组不变，管理端用 `?view=page&cursor=…` 分段；买家按直属节点下钻。
 - `GET/POST /admin/merchant/categories` 管理已批准店铺范围，`null` 保持旧准入，`[]` 明确禁止发布。新建、编辑、提审及重新上架校验名单；不批量下架历史商品。名称与上级仍使用普通类目编辑协议。
-- Go 构建、Commerce/Router 定向测试、隔离 MySQL 五级/店铺名单/原发布与正式单回归、19 项 Web 类目测试及 `build:pre` 通过。常用 debug 库的首次 `000099` 因种子名称排序规则不一致停在 `99 dirty=true`；修正后的 `000099` 已在独立库从 `1` 正向应用，`99 dirty=false`。未对常用库执行 force、down 或重跑。
+- Go 构建、Commerce/Router 定向测试、隔离 MySQL 五级/店铺名单/原发布与正式单回归、19 项 Web 类目测试及 `build:pre` 通过。常用 debug 库首次应用 `000099` 时因类目名称的排序规则不一致停在 `99 dirty=true`；后续已备份并按现场恢复到 `102 dirty=false`，见 Phase 6。
 
 ### Phase 2：公共属性库
 
@@ -31,14 +31,14 @@
 
 - `000101` 仅给 `commerce_category_template` 增加本层 `rules` 和发布人；商家继续读原已编译 `attributes`。为未配置且没有商品的初始可经营叶子添加起步快照，保留已有 V1 和历史隐式空模板。受监管、暂无履约类型的节点不开放发布。
 - 父节点可发布继承配置；子节点可覆盖、排除普通属性，但不可改写或排除强制合规项。模板保存编译，发布前重复编译并拒绝已变化的依赖结果；父模板后来变化不会自动修改子节点历史。新增 `/admin/categories/template/validate`、`/history` 和现有读取的指定版本参数。
-- 在独立 MySQL 验证字典白名单、父模板发布、强制合规不可排除、显式吸收父级新版以及原子历史快照。Commerce/Router/IAM 测试、Go 生产构建、Web 58 项、`build:pre` 通过。
+- 在独立 MySQL 验证字典白名单、父模板发布、强制合规不可排除、显式吸收父级新版以及原子历史快照。扩展浏览器验收发现公共绑定编辑器回调未接通；修复后，覆盖默认值随新版本保存并发布，旧版仍可读取。Commerce/Router/IAM 测试、Go 生产构建及 Web 构建通过。
 
 ### Phase 4：商家发布、模板升级和 SKU
 
 - `000102` 给 `commerce_product_version` 增加 `custom_specs_json`、`attribute_filter_pairs_json`，给 `commerce_sku` 增加 `filter_pairs_json`。不补写历史行；私有规格属于特定 SPU 内容版本，商品和订单主键、历史哈希、已审核报价与实时库存不迁移。
 - 商家通过 `GET /api/v1/commerce/categories?view=publish` 和 `/categories/template` 获取可经营类目及对应版本的六类属性。不按类目名称写死表单；支持条件必填、计量值、标准值、商品授权媒体及可编辑默认值。`POST /merchant/products`、`/edit`、`/submit` 沿用幂等、乐观版本、店铺归属和审核流程。
 - 私有 `dim_` / `cv_` 标识、旧 `custom:` 值和排序后的 SHA-256 组合身份保持兼容；改显示名不换 SKU ID，归入公共标准值只影响检索。旧草稿可沿用原模板和 SKU 集合；改动集合时须显式升级并重新提交审核，已上架版本在审核切换前不变。
-- `TestHGPrivateSKUIdentityMySQL`、`TestHGStructuredPublishLifecycle` 在隔离 MySQL 验证了续编恢复、SKU ID 保持、库存独立和合规值不泄露。浏览器的商家默认值扩展场景尚未跑通，见 Phase 6。
+- `TestHGPrivateSKUIdentityMySQL`、`TestHGStructuredPublishLifecycle` 在隔离 MySQL 验证了续编恢复、SKU ID 保持、库存独立和合规值不泄露。浏览器验证了商家读取平台新发布的默认值、编辑且切换步骤不丢失。
 
 ### Phase 5：买家同 SKU 筛选
 
@@ -56,17 +56,19 @@
 | 商品属性专项验收 | 实际结果 |
 | --- | --- |
 | 隔离 MySQL 8.4 | 正向应用 `000099`–`000102` 后只读确认 `102 dirty=false`；启用节点 `16 / 101 / 99`。类目、字典、继承、SKU、订单及筛选相关集成用例通过。 |
+| 常用本机 debug | `127.0.0.1:3306/HG_MLC_DB` 已恢复到 `102 dirty=false`。核验原 `000099` 两处 DDL 已生效、`000100` 尚未开始；先完整备份并校验压缩流，再仅执行校正后的种子 SQL，补齐 185 个二、三级节点，57 个原有类目保持不变。核验无剩余应补种子后执行获准的 `force 99`，再正向应用 `000100`–`000102`，新增 73 个起步模板。16 个标准根全部存在，保留本地自建类目后启用数为 `28 / 114 / 99`。商品、内容版本、SKU、库存及两类订单记录数与迁移前一致；主服务 `NewSQLManager` 初始化通过，未启动全套后台任务。 |
 | Go / React | `go build -tags production .`、商城/IAM/Router/Redis/Kafka/Outbox 定向 Go 测试通过。启用隔离 MySQL/Redis 的 `go test -race -tags production ./internal/modules/commerce/... ./internal/pkg/hg_router ./internal/consumer/commerce_catalog` 通过；Web 定向 Node 测试 83 项、`build:pre`、`build:release` 通过。Vite 有既有混合导入和大 chunk 提示。 |
 | Redis 故障 | `TestHGPublishedTemplateCacheRedisMySQL` 使用真实 Redis 验证 TTL 与发布版本切换，另以无响应连接注入故障，读取带历史版本的模板约 51 ms 回源。本地单次结果，不是压测或 Redis 高可用切换。 |
 | Kafka 实际投递 | `TestHGGovernanceOutboxInboxMySQL` 验证重复、乱序及缺失审计；加 `MLC_COMMERCE_TEST_KAFKA_ADDR` 在一次性 Kafka 3.7.1 和独占 MySQL 验证三条提交事件：producer 未装配时保留待重试，恢复后全部投递，新消费组从主题起点推进真实 Inbox。未模拟 broker 掉线、换主、DLQ 或网络分区。 |
-| 真实鉴权及浏览器 | `TestHGCommerceAttributeHTTPMySQL` 以 JWT、API Guard、IAM、Redis 会话和真实 MySQL 验证 403、CRUD、回填和过期版本 409。此前 Chrome 1280/390 在隔离 Vite 代理通过运维菜单、翻页、新建、编辑及停用。后续把脚本移入 React `scripts/hg_commerce_attribute_e2e.mjs` 并扩展场景，因 Vite 临时入口未解析和 Chrome 临时目录清理 `ENOTEMPTY` 未跑通；未把模板、商家、买家场景记为端到端通过。使用的是隔离代理，不是共享 `5174` 或生产部署，未测真实对象存储上传。 |
-| 数据库回退 | 已复核 `000099`–`000102` down 的保护条件；只读确认 `000099` 的普通仅导航节点保护实际有命中。未执行任何 down/force，待授权在新建一次性库演练；不能把正向迁移或 guard 只读查询当作回退通过。 |
+| 真实鉴权及浏览器 | `TestHGCommerceAttributeHTTPMySQL` 以 JWT、API Guard、IAM、Redis 会话和真实 MySQL 验证 403、CRUD、回填和过期版本 409。修正 React `scripts/hg_commerce_attribute_e2e.mjs` 的 Vite 入口及 Chrome 生命周期，Chrome 1280/390 在隔离代理跑通属性管理、模板编译/保存/发布/历史、商家编辑默认值、买家同 SKU 联合筛选及链接携带 `matchedSkuId`。使用隔离代理，不是共享 `5174` 或生产部署。 |
+| 真实对象存储 | 用一次性 SeaweedFS 4.51 和隔离 MySQL 调用商城媒体服务，验证上传/读回 PNG 字节、商品与 SKU 绑定、已绑定图片不能被未用图片入口删除。未写常用 debug 对象桶，未测试实际部署的 CDN 和代理。 |
+| 数据库回退 | 已复核 `000099`–`000102` down 的保护条件；只读确认 `000099` 的普通仅导航节点保护实际有命中。按本次授权不执行 down 或恢复备份；在校验种子完成后执行的 `force 99` 是确认迁移水位，不是回退演练。 |
 
-**上线与恢复前置条件**
+**上线与恢复边界**
 
-1. 常用本机 debug 库仍停在 `99 dirty=true`。先确认备份和实际连接，检查 `commerce_category` / `mall_merchant` 的列、CHECK、种子覆盖和相关字段排序规则，定位 `Error 1267` 前后已持久化的 DDL/DML，再拟定差量恢复；MySQL DDL 可能已自动提交，不能盲目 force、重跑或 down。隔离库的 `102 clean` 不代表常用库已恢复。
+1. 常用本机 debug 的健康护理、虚拟商品、本地生活三个根经核实没有现有或历史人民币商品引用，按确认保留普通一级类目（`regulated=0, publish_enabled=1`），未改其名称、ID 或原记录。发布仍只允许合格末级；有资质要求或未具备 CNY 履约能力的子类目仍按既有发布规则，不以实物流程冒充。此恢复仅适用于已核实的本机故障；其他环境发现 dirty 时不可套用版本标记。
 2. 获准环境先复核 `000098` 基线、备份、复制延迟、锁表窗口和索引，停商城发布写流量，使用既有迁移入口顺序升级并复核 `102 clean` 后才切新端。旧 Go 二进制不认识经营名单和仅导航标识，不能直接开写降级。Down 保护四/五级、仅导航节点、经营名单、非种子属性及新增授权、编译模板引用和商品属性快照；已使用时优先前向修复。停写并独立预检全部回退前提；迁移工具即使在 guard 拒绝时也可能先标 dirty。
-3. 保持 `debug` 隔离模拟；没有对 `pre`/`prod` 迁移、支付或退款。生产仍需代表性 `EXPLAIN`、热点 SKU 压测、Redis 多实例故障、真实媒体、扩展浏览器链路和授权回退演练。重点看父类目聚合排序、JSON 比较、池等待、锁等待、P95/P99 和积压；不将本机测试外推为生产容量。
+3. 保持 `debug` 隔离模拟；没有对 `pre`/`prod` 迁移、支付或退款。生产仍需代表性 `EXPLAIN`、热点 SKU 压测、Redis 多实例故障、部署代理/媒体以及授权回退演练。重点看父类目聚合排序、JSON 比较、池等待、锁等待、P95/P99 和积压；不将本机测试外推为生产容量。
 
 ## 早期商品发布与交易基线（`24.商品发布技术方案.md`）
 
@@ -117,6 +119,6 @@
 
 ## 交易基线的后续验收
 
-1. 用有权限的隔离账号，通过实际部署代理验收完整商家、平台审核员、买家链路，并验证真实媒体上传和历史图保护。属性 CRUD 的隔离浏览器验收不代替该项。
+1. 用有权限的隔离账号，通过实际部署代理验收完整商家、平台审核员、买家链路及 CDN。属性浏览器和 SeaweedFS 媒体验收已在本机隔离完成，不代替部署验证。
 2. Kafka 单节点投递和 Redis 单次故障已在属性专项验证；真实生产拓扑下的抖动、积压恢复和吞吐仍需单测之外的专项验收。
 3. 正式上线前需装配签约渠道，在隔离 `pre` 验证真实支付、取消与迟到收款竞态、退款最终状态、钱包退款批次政策和资金对账，并监控待对账积压。正式会员购买、商户清结算及多 SKU 合并结算不在本轮开放范围。
