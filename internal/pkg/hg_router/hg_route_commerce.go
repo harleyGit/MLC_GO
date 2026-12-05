@@ -27,10 +27,18 @@ func HGCommerceRouteCatalog() []RouteCatalogItem {
 func hgCommerceRoutes(h *commerce.HGHandler) []RouteSpec {
 	var categories, publicCategories, adminCategories, createCategory, editCategory, deleteCategory, categoryImage, categoryUnused, categoryRemove, create, edit, submit, review, publish, unpublish, archive, list, mine, pending, detail, mineDetail, pendingDetail, image, unused, remove http.HandlerFunc
 	var inventory, adjust, preview, createOrder, orderDetail, orders, cancelOrder, payment, refund, callback, settle, reconcile, merchantOrders, merchantDetail, shipment http.HandlerFunc
+	var template, adminTemplate, saveTemplate, publishTemplate http.HandlerFunc
+	var offers, batchOffers, skuOptions, banProduct http.HandlerFunc
+	var cart, setCart, plans, savePlan, myMemberships http.HandlerFunc
 	if h != nil {
 		categories, createCategory = h.HGCategories, h.HGCreateCategory
 		adminCategories = h.HGAdminCategories
 		publicCategories = h.HGPublicCategories
+		template, adminTemplate, saveTemplate, publishTemplate = h.HGCategoryTemplate, h.HGAdminTemplateGET, h.HGAdminTemplateSave, h.HGAdminTemplatePublish
+		offers, batchOffers = h.HGOffers, h.HGBatchOffers
+		skuOptions = h.HGSKUOptions
+		banProduct = h.HGBanProduct
+		cart, setCart, plans, savePlan, myMemberships = h.HGCart, h.HGSetCart, h.HGMerchantPlans, h.HGSaveMerchantPlan, h.HGMyMemberships
 		editCategory = h.HGEditCategory
 		deleteCategory = h.HGDeleteCategory
 		categoryImage = h.HGUploadCategoryImage
@@ -47,11 +55,15 @@ func hgCommerceRoutes(h *commerce.HGHandler) []RouteSpec {
 	}
 	return []RouteSpec{
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/merchant/categories", true, "本人可经营普通类目", categories),
-		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/categories", true, "买家普通类目只读下钻", publicCategories),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/categories", true, "普通类目只读下钻及店铺可发布类目", publicCategories),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/categories/template", true, "店铺读取已发布的类目模板", template),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/admin/categories", true, "平台普通父子类目", adminCategories, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/categories", true, "平台维护类目", createCategory, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/categories/edit", true, "平台编辑普通类目", editCategory, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/categories/delete", true, "平台停用类目", deleteCategory, permission.HGMallMerchantReview),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/admin/categories/template", true, "平台读取最新类目模板版本", adminTemplate, permission.HGMallMerchantReview),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/categories/template", true, "平台保存新模板草稿", saveTemplate, permission.HGMallMerchantReview),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/categories/template/publish", true, "平台发布类目模板", publishTemplate, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/categories/images", true, "管理员上传类目图片", categoryImage, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/admin/categories/images/unused", true, "本人未绑定类目图片", categoryUnused, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/categories/images/delete", true, "清理本人未绑定类目图片", categoryRemove, permission.HGMallMerchantReview),
@@ -59,13 +71,22 @@ func hgCommerceRoutes(h *commerce.HGHandler) []RouteSpec {
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/merchant/products/edit", true, "本人编辑草稿版本", edit, permission.HGMallProductUpdate),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/merchant/products/submit", true, "商品提交审核", submit, permission.HGMallProductPublish),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/products/decision", true, "商品审批", review, permission.HGMallMerchantReview),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/products/ban", true, "封禁商品并保留历史订单", banProduct, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/merchant/products/publish", true, "本人商品上架", publish, permission.HGMallProductPublish),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/merchant/products/unpublish", true, "本人商品下架", unpublish, permission.HGMallProductPublish),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/merchant/products/archive", true, "本人商品永久归档", archive, permission.HGMallProductUpdate),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/products", true, "生产 CNY 已上架目录", list),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/products/detail", true, "生产 CNY 商品公开详情", detail),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/products/sku-options", true, "已上架商品的快捷规格与可售状态", skuOptions),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/merchant/products", true, "本人商品游标列表", mine),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/merchant/products/detail", true, "本人草稿详情", mineDetail),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/merchant/products/offers", true, "本店已审核 SKU 价格和库存", offers, permission.HGMallProductUpdate),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/merchant/products/offers", true, "本店批量改价、库存盘点及停售 SKU", batchOffers, permission.HGMallProductUpdate),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/merchant/membership-plans", true, "本店会员方案列表", plans),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/merchant/membership-plans", true, "本店会员方案版本", savePlan, permission.HGMallProductUpdate),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/cart/items", true, "本人购物车", cart),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/cart/items", true, "设置本人购物车规格与数量", setCart),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/membership/me", true, "本人隔离模拟会员权益", myMemberships),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/admin/products/pending", true, "待审商品游标列表", pending, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/admin/products/detail", true, "待审商品审核详情", pendingDetail, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/merchant/images", true, "本人上传生产商品图片", image, permission.HGMallProductCreate),

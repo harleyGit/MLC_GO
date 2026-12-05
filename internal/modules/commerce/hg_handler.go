@@ -39,7 +39,11 @@ func hgAuth(w http.ResponseWriter, r *http.Request) (string, bool) {
 }
 
 func hgDecode(w http.ResponseWriter, r *http.Request, value any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+	return hgDecodeLimit(w, r, value, 256<<10)
+}
+
+func hgDecodeLimit(w http.ResponseWriter, r *http.Request, value any, limit int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(value); err != nil {
@@ -57,12 +61,34 @@ func hgDecode(w http.ResponseWriter, r *http.Request, value any) bool {
 func hgError(w http.ResponseWriter, r *http.Request, err error) {
 	var typed *hgerrors.AppError
 	if errors.As(err, &typed) {
-		resp.HGFailError(w, r, hgerrors.Resolve(err).HTTPStatus, resp.HGErrorResult{Code: resp.InvalidParam.Code, Message: ErrHGStock.Error()}, err)
+		def := hgerrors.Resolve(err)
+		code := resp.InvalidParam.Code
+		if def.HTTPStatus == http.StatusForbidden {
+			code = resp.Forbidden.Code
+		}
+		if def.HTTPStatus >= http.StatusInternalServerError {
+			code = resp.InternalError.Code
+		}
+		message := def.Message
+		if errors.Is(err, ErrHGStock) {
+			message = ErrHGStock.Error()
+		}
+		resp.HGFailError(w, r, def.HTTPStatus, resp.HGErrorResult{Code: code, Message: message}, err)
 		return
 	}
 	status, message := http.StatusInternalServerError, "人民币商品服务暂不可用"
 	var business hgerrors.Code
 	switch {
+	case errors.Is(err, ErrHGTemplateChanged):
+		business = hgerrors.HGMallCategoryTemplateChanged
+	case errors.Is(err, ErrHGTemplateInvalid):
+		business = hgerrors.HGMallCategoryTemplateInvalid
+	case errors.Is(err, ErrHGAttributeRequired):
+		business = hgerrors.HGMallAttributeRequired
+	case errors.Is(err, ErrHGAttributeInvalid):
+		business = hgerrors.HGMallAttributeInvalid
+	case errors.Is(err, ErrHGCategoryNotAllowed):
+		business = hgerrors.HGMallCategoryNotAllowed
 	case errors.Is(err, ErrHGCategoryIDInvalid):
 		status, message = http.StatusBadRequest, "类目 ID 无效：填写 1-64 位 ASCII 字母、数字、连字符或下划线"
 	case errors.Is(err, ErrHGCategoryIDConflict):
@@ -98,6 +124,10 @@ func hgError(w http.ResponseWriter, r *http.Request, err error) {
 		status, message = http.StatusServiceUnavailable, "交易渠道未验收，当前操作未开放"
 	case errors.Is(err, sql.ErrNoRows):
 		status, message = http.StatusNotFound, "商品或类目不存在"
+	}
+	if business != 0 && status == http.StatusInternalServerError {
+		def := business.Definition()
+		status, message = def.HTTPStatus, def.Message
 	}
 	code := resp.InvalidParam.Code
 	if status == http.StatusForbidden {
@@ -174,6 +204,15 @@ func (h *HGHandler) HGPublicCategories(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := hgContext(r)
 	defer cancel()
+	if r.URL.Query().Get("view") == "publish" {
+		items, err := h.service.HGPublishCategories(ctx, id, r.URL.Query().Get("cursor"))
+		if err != nil {
+			hgError(w, r, err)
+			return
+		}
+		resp.SuccessResult(w, r, items)
+		return
+	}
 	items, err := h.service.HGPublicCategories(ctx, id, r.URL.Query().Get("parentId"))
 	if err != nil {
 		hgError(w, r, err)
@@ -327,7 +366,7 @@ func (h *HGHandler) HGCreateDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req HGDraftInput
-	if !hgDecode(w, r, &req) {
+	if !hgDecodeLimit(w, r, &req, 1<<20) {
 		return
 	}
 	ctx, cancel := hgContext(r)
@@ -348,7 +387,7 @@ func (h *HGHandler) HGEditDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	productID := r.URL.Query().Get("productId")
 	var req HGDraftInput
-	if !hgDecode(w, r, &req) {
+	if !hgDecodeLimit(w, r, &req, 1<<20) {
 		return
 	}
 	ctx, cancel := hgContext(r)
@@ -402,16 +441,17 @@ func (h *HGHandler) HGReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ProductID string `json:"productId"`
-		Approve   bool   `json:"approve"`
-		Reason    string `json:"reason"`
+		ProductID       string `json:"productId"`                 // 管理员选择的商品编号。
+		Approve         bool   `json:"approve"`                   // true 批准、false 驳回。
+		Reason          string `json:"reason"`                    // 驳回必填，批准必须留空。
+		ExpectedVersion uint64 `json:"expectedVersion,omitempty"` // 审核员已经核对的商品版本；旧商品可缺省。
 	}
 	if !hgDecode(w, r, &req) {
 		return
 	}
 	ctx, cancel := hgContext(r)
 	defer cancel()
-	if err := h.service.HGReview(ctx, id, req.ProductID, req.Approve, req.Reason); err != nil {
+	if err := h.service.HGReview(ctx, id, req.ProductID, req.Approve, req.Reason, req.ExpectedVersion); err != nil {
 		hgError(w, r, err)
 		return
 	}
@@ -496,7 +536,14 @@ func (h *HGHandler) hgDetail(w http.ResponseWriter, r *http.Request, scope strin
 	}
 	ctx, cancel := hgContext(r)
 	defer cancel()
-	item, err := h.service.HGDetail(ctx, id, r.URL.Query().Get("productId"), scope)
+	var item HGProduct
+	var err error
+	productID := r.URL.Query().Get("productId")
+	if scope == "public" && r.URL.Query().Get("view") == "summary" {
+		item, err = h.service.HGSummary(ctx, id, productID)
+	} else {
+		item, err = h.service.HGDetail(ctx, id, productID, scope)
+	}
 	if err != nil {
 		hgError(w, r, err)
 		return

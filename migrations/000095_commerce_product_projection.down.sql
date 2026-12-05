@@ -1,0 +1,2 @@
+ALTER TABLE commerce_product DROP INDEX idx_commerce_product_sale_id;
+DROP TABLE commerce_product_projection;

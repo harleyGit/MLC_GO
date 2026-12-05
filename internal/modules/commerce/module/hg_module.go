@@ -8,6 +8,7 @@ import (
 	router "MLC_GO/internal/pkg/hg_router"
 	mysql "MLC_GO/internal/pkg/mysql"
 	q "MLC_GO/internal/pkg/mysql/queries"
+	hgredis "MLC_GO/internal/pkg/redis"
 	upload "MLC_GO/internal/pkg/upload"
 	"context"
 	"net/http"
@@ -28,7 +29,7 @@ func (m *HGModule) Handler() http.Handler {
 }
 
 // HGRegisterModules 使用现有 MySQL 和对象存储配置，不自动迁移、不发布测试商品。
-func HGRegisterModules(manager *mysql.HGSQLManager) {
+func HGRegisterModules(manager *mysql.HGSQLManager, redis *hgredis.RedisService) {
 	if manager == nil {
 		panic("人民币商品模块需要数据库管理器")
 	}
@@ -62,7 +63,16 @@ func HGRegisterModules(manager *mysql.HGSQLManager) {
 			panic("人民币商品 debug 模拟渠道要求独立的高熵回调密钥")
 		}
 	}
-	checker := iam.NewHGAssetAuthorizer(iam.NewHGService(iam.NewHGRepository(db)))
-	service := commerce.HGNewService(commerce.HGNewRepository(db), checker)
-	module.RegisterModule(&HGModule{handler: commerce.HGNewHandler(service, commerce.HGNewMediaStore(db, uploader)).HGWithOrderStore(commerce.HGNewOrderStore(db)), authorizer: checker})
+	iamService := iam.NewHGService(iam.NewHGRepository(db))
+	checker := iam.NewHGAssetAuthorizer(iamService)
+	repo := commerce.HGNewRepository(db)
+	eventConfig, _, eventErr := config.GetKafkaConfig()
+	if eventErr != nil {
+		panic(eventErr)
+	}
+	if eventConfig.Business.Consumers.CommerceCatalog.Enabled {
+		repo.HGWithCatalogOutbox(eventConfig.Business.Topics[0])
+	}
+	service := commerce.HGNewService(repo, checker).HGWithCatalogCache(redis)
+	module.RegisterModule(&HGModule{handler: commerce.HGNewHandler(service, commerce.HGNewMediaStore(db, uploader)).HGWithOrderStore(commerce.HGNewOrderStore(db)), authorizer: hgCommerceAuthorizer{db: db, iam: iamService, platform: checker}})
 }

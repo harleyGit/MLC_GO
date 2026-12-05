@@ -4,6 +4,14 @@ const (
 	HGMallProductNotFound         Code = 1401001
 	HGMallProductOffShelf         Code = 1401002
 	HGMallSKUNotFound             Code = 1401003
+	HGMallCategoryTemplateChanged Code = 1401004
+	HGMallCategoryTemplateInvalid Code = 1401005
+	HGMallAttributeRequired       Code = 1401006
+	HGMallAttributeInvalid        Code = 1401007
+	HGMallCategoryNotAllowed      Code = 1401008
+	HGMallSKUCombinationDuplicate Code = 1401009
+	HGMallSKULimitExceeded        Code = 1401010
+	HGMallMembershipPlanInvalid   Code = 1401011
 	HGMallStockLockFailed         Code = 1402001
 	HGMallStockReservationExpired Code = 1402002
 	HGMallPurchaseLimitExceeded   Code = 1402003
@@ -24,6 +32,14 @@ var hgMall = []Definition{
 	{HGMallProductNotFound, "MALL_PRODUCT_NOT_FOUND", "商品不存在", 404, false},
 	{HGMallProductOffShelf, "MALL_PRODUCT_OFF_SHELF", "商品已下架", 409, false},
 	{HGMallSKUNotFound, "MALL_SKU_NOT_FOUND", "SKU 不存在", 404, false},
+	{HGMallCategoryTemplateChanged, "MALL_CATEGORY_TEMPLATE_CHANGED", "类目模板已更新，请重新加载后核对商品属性", 409, false},
+	{HGMallCategoryTemplateInvalid, "MALL_CATEGORY_TEMPLATE_INVALID", "类目模板或商品类型无效", 400, false},
+	{HGMallAttributeRequired, "MALL_ATTRIBUTE_REQUIRED", "请填写必填属性并选择必填销售规格", 400, false},
+	{HGMallAttributeInvalid, "MALL_ATTRIBUTE_VALUE_INVALID", "属性或销售规格不符合类目模板", 400, false},
+	{HGMallCategoryNotAllowed, "MALL_CATEGORY_NOT_ALLOWED", "请选择当前店铺可经营的叶子类目", 403, false},
+	{HGMallSKUCombinationDuplicate, "MALL_SKU_COMBINATION_DUPLICATE", "SKU 规格组合重复", 409, false},
+	{HGMallSKULimitExceeded, "MALL_SKU_LIMIT_EXCEEDED", "商品最多支持 5 个销售规格维度、500 个 SKU", 400, false},
+	{HGMallMembershipPlanInvalid, "MALL_MEMBERSHIP_PLAN_INVALID", "请选择本店有效的会员权益方案及版本", 400, false},
 	{HGMallStockLockFailed, "MALL_STOCK_LOCK_FAILED", "库存锁定失败", 503, true},
 	{HGMallStockReservationExpired, "MALL_STOCK_RESERVATION_EXPIRED", "库存预占已失效", 409, false},
 	{HGMallPurchaseLimitExceeded, "MALL_PURCHASE_LIMIT_EXCEEDED", "超过限购数量", 409, false},

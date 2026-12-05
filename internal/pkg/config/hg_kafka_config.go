@@ -57,6 +57,10 @@ func GetKafkaConfig() (HGKafkaPackage.HGKafkaClusterConfig, bool, error) {
 	if len(cfg.Business.Topics) == 0 {
 		return cfg, true, fmt.Errorf("业务 Kafka 配置非法: consumer topics 不能为空")
 	}
+	if group := cfg.Business.Consumers.CommerceCatalog; group.Enabled && len(group.Topics) != 0 &&
+		(len(group.Topics) != 1 || strings.TrimSpace(group.Topics[0]) != cfg.Business.Topics[0]) {
+		return cfg, true, fmt.Errorf("商品目录投影须与 Outbox 一起使用业务主 topic")
+	}
 	if err := validateKafkaConsumerGroups(cfg.Business.Consumers); err != nil {
 		return cfg, true, fmt.Errorf("业务 Kafka 消费组配置非法: %w", err)
 	}
@@ -83,6 +87,7 @@ func validateKafkaConsumerGroups(groups HGKafkaPackage.HGConsumerGroupConfigs) e
 		{name: "interaction", cfg: groups.Interaction},
 		{name: "notification", cfg: groups.Notification},
 		{name: "notification_send", cfg: groups.NotificationSend},
+		{name: "commerce_catalog", cfg: groups.CommerceCatalog},
 		{name: "danmaku", cfg: groups.Danmaku},
 		{name: "crawler_fetch", cfg: groups.CrawlerFetch},
 		{name: "crawler_clean", cfg: groups.CrawlerClean},
@@ -92,7 +97,7 @@ func validateKafkaConsumerGroups(groups HGKafkaPackage.HGConsumerGroupConfigs) e
 	seen := make(map[string]string, len(configs))
 	for _, item := range configs {
 		// 新消费组可在旧配置中缺席；仅启用时强制提供独立 group_id，兼容已有启动配置。
-		if (strings.HasPrefix(item.name, "crawler_") || item.name == "notification" || item.name == "notification_send") && !item.cfg.Enabled && item.cfg.GroupID == "" {
+		if (strings.HasPrefix(item.name, "crawler_") || item.name == "notification" || item.name == "notification_send" || item.name == "commerce_catalog") && !item.cfg.Enabled && item.cfg.GroupID == "" {
 			continue
 		}
 		item.cfg.GroupID = strings.TrimSpace(item.cfg.GroupID)

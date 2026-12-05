@@ -1,6 +1,7 @@
 package commerce
 
 import (
+	config "MLC_GO/internal/pkg/config"
 	q "MLC_GO/internal/pkg/mysql/queries"
 	util "MLC_GO/internal/pkg/utils"
 	"MLC_GO/internal/response/hgerrors"
@@ -23,26 +24,34 @@ var (
 
 // HGReserveRequest 是未来生产 CNY 结算协议；当前不注册 HTTP 写路由，不能用 debug 支付完成它。
 type HGReserveRequest struct {
-	ProductID    string `json:"productId"`    // 上架生产 CNY 商品 ID，不接受 M币或沙箱商品。
-	SKUID        string `json:"skuId"`        // 当前公开内容版本的 SKU ID。
-	Quantity     uint32 `json:"quantity"`     // 单笔 1-10 件。
-	AddressID    string `json:"addressId"`    // 本人地址业务 ID，由服务端读取地址快照。
-	ExpectedCent int64  `json:"expectedCent"` // 浏览器试算总额，人民币分；服务端重新计算并比较。
-	RequestID    string `json:"requestId"`    // 本买家不可复用的创建幂等键，同键异正文冲突。
+	ProductID    string `json:"productId"`                 // 上架生产 CNY 商品 ID，不接受 M币或沙箱商品。
+	SKUID        string `json:"skuId"`                     // 当前公开内容版本的 SKU ID。
+	Quantity     uint32 `json:"quantity"`                  // 单笔 1-10 件。
+	AddressID    string `json:"addressId"`                 // 本人地址业务 ID，由服务端读取地址快照。
+	ExpectedCent int64  `json:"expectedCent"`              // 浏览器试算总额，人民币分；服务端重新计算并比较。
+	RequestID    string `json:"requestId"`                 // 本买家不可复用的创建幂等键，同键异正文冲突。
+	Membership   bool   `json:"membership,omitempty"`      // 购买会员权益；每次一份，不填写物流地址。
+	ApplyMember  bool   `json:"applyMembership,omitempty"` // 实物使用同店有效模拟会员权益，不与会员商品共用。
+	PreviewCoins uint64 `json:"previewCoins,omitempty"`    // 仅报价的 M 币抵扣试算数量；订单不接受。
 }
 
 // HGOrderQuote 为待支付订单的只读服务端报价，库存只表示瞬时可售量，不保证已预留。
 type HGOrderQuote struct {
-	ProductID  string          `json:"productId"`  // 生产商品业务 ID。
-	SKUID      string          `json:"skuId"`      // 已审核线上版本 SKU ID。
-	MerchantID string          `json:"merchantId"` // 卖家业务 ID，用于禁止本人购买。
-	Title      string          `json:"title"`      // 公开标题快照。
-	SKUCode    string          `json:"skuCode"`    // 跨版本库存标识，客户端不能自定库存行。
-	Specs      json.RawMessage `json:"specs"`      // 已审核规格 JSON 快照。
-	Quantity   uint32          `json:"quantity"`   // 单笔购买数量 1-10 件。
-	UnitCent   int64           `json:"unitCent"`   // 单价人民币分。
-	TotalCent  int64           `json:"totalCent"`  // 当前报价人民币分，暂不含运费、优惠和币抵扣。
-	Available  int64           `json:"available"`  // 查询时可售件数，可能并发变化。
+	ProductID              string          `json:"productId"`                        // 生产商品业务 ID。
+	SKUID                  string          `json:"skuId"`                            // 已审核线上版本 SKU ID。
+	MerchantID             string          `json:"merchantId"`                       // 卖家业务 ID，用于禁止本人购买。
+	Title                  string          `json:"title"`                            // 公开标题快照。
+	SKUCode                string          `json:"skuCode"`                          // 跨版本库存标识，客户端不能自定库存行。
+	Specs                  json.RawMessage `json:"specs"`                            // 已审核规格 JSON 快照。
+	Quantity               uint32          `json:"quantity"`                         // 单笔购买数量 1-10 件。
+	UnitCent               int64           `json:"unitCent"`                         // 单价人民币分。
+	TotalCent              int64           `json:"totalCent"`                        // 可提交的应付人民币分，已扣已验资的会员折扣，不包含 M 币试算。
+	Available              int64           `json:"available"`                        // 查询时可售件数，可能并发变化。
+	MembershipDiscountCent int64           `json:"membershipDiscountCent,omitempty"` // 权威会员折扣，人民币分。
+	MembershipPlan         *HGMemberPlan   `json:"membershipPlan,omitempty"`         // 会员购买的固定权益参数，实物为空。
+	CoinEstimateCent       *int64          `json:"coinEstimateCent,omitempty"`       // 只读 M 币抵扣估算，人民币分；nil 为未试算。
+	CoinBalance            string          `json:"coinBalance,omitempty"`            // 当前本人整币余额的十进制字符串，不做扣款。
+	membershipGrantID      string          // 服务端折扣使用的权益 ID，不接受客户端提供。
 }
 
 // HGOrder 是生产 CNY 待支付订单及历史授权快照；买家列表和商家列表不填充私人地址字段。
@@ -120,7 +129,11 @@ type HGOrderStore struct{ db *sql.DB }
 func HGNewOrderStore(db *sql.DB) *HGOrderStore { return &HGOrderStore{db: db} }
 
 func hgReserveValid(r HGReserveRequest) bool {
-	return hgID(r.ProductID) && hgID(r.SKUID) && hgID(r.AddressID) && hgID(r.RequestID) && r.Quantity >= 1 && r.Quantity <= 10 && r.ExpectedCent >= 1 && r.ExpectedCent <= 10000000000
+	if r.Membership && (r.AddressID != "" || r.Quantity != 1 || r.ApplyMember || r.PreviewCoins != 0) {
+		return false
+	}
+	return hgID(r.ProductID) && hgID(r.SKUID) && (r.Membership || hgID(r.AddressID)) && hgID(r.RequestID) &&
+		r.Quantity >= 1 && r.Quantity <= 10 && r.ExpectedCent >= 1 && r.ExpectedCent <= 10000000000 && r.PreviewCoins <= 100000
 }
 
 func hgRequestHash(r HGReserveRequest) [32]byte {
@@ -131,7 +144,13 @@ func hgRequestHash(r HGReserveRequest) [32]byte {
 func hgQuoteScan(row interface{ Scan(...any) error }, req HGReserveRequest) (HGOrderQuote, error) {
 	result := HGOrderQuote{ProductID: req.ProductID, SKUID: req.SKUID, Quantity: req.Quantity}
 	var specs []byte
-	err := row.Scan(&result.MerchantID, &result.Title, &result.SKUCode, &specs, &result.UnitCent, &result.Available)
+	fields := []any{&result.MerchantID, &result.Title, &result.SKUCode, &specs, &result.UnitCent, &result.Available}
+	if req.Membership {
+		p := &HGMemberPlan{}
+		result.MembershipPlan = p
+		fields = append(fields, &p.ID, &p.Version, &p.Level, &p.DurationDays, &p.DiscountBPS, &p.DiscountCapCent)
+	}
+	err := row.Scan(fields...)
 	if err != nil {
 		return HGOrderQuote{}, err
 	}
@@ -143,15 +162,40 @@ func hgQuoteScan(row interface{ Scan(...any) error }, req HGReserveRequest) (HGO
 	return result, nil
 }
 
+func hgQuoteForOrder(ctx context.Context, db hgTemplateQuerier, user string, req HGReserveRequest, lock bool) (HGOrderQuote, error) {
+	query := q.HGCommerceOrderQuoteSQL
+	if req.Membership {
+		if !config.IsCommerceDebugTradingEnabled() {
+			return HGOrderQuote{}, ErrHGPaymentUnavailable
+		}
+		query = q.HGCommerceMembershipQuoteSQL
+	}
+	quote, err := hgQuoteScan(db.QueryRowContext(ctx, query, req.SKUID, req.ProductID), req)
+	if errors.Is(err, sql.ErrNoRows) {
+		return HGOrderQuote{}, ErrHGStock
+	}
+	if err != nil {
+		return HGOrderQuote{}, err
+	}
+	if req.ApplyMember {
+		if err = hgApplyMembershipDiscount(ctx, db, user, &quote, lock); err != nil {
+			return HGOrderQuote{}, err
+		}
+	}
+	if req.PreviewCoins > 0 {
+		if err = hgQuoteCoinEstimate(ctx, db, user, req.PreviewCoins, &quote); err != nil {
+			return HGOrderQuote{}, err
+		}
+	}
+	return quote, nil
+}
+
 // HGPreview 只读公开 SKU 的服务端报价，调用方不能将报价当作已锁库存或已支付。
 func (s *HGOrderStore) HGPreview(ctx context.Context, user string, r HGReserveRequest) (HGOrderQuote, error) {
 	if user == "" || !hgReserveValid(r) {
 		return HGOrderQuote{}, ErrHGInvalid
 	}
-	quote, err := hgQuoteScan(s.db.QueryRowContext(ctx, q.HGCommerceOrderQuoteSQL, r.SKUID, r.ProductID), r)
-	if errors.Is(err, sql.ErrNoRows) {
-		return HGOrderQuote{}, ErrHGStock
-	}
+	quote, err := hgQuoteForOrder(ctx, s.db, user, r, false)
 	if err != nil {
 		return HGOrderQuote{}, err
 	}
@@ -164,7 +208,7 @@ func (s *HGOrderStore) HGPreview(ctx context.Context, user string, r HGReserveRe
 // HGReserve 只供后续已验收支付渠道的受控结算入口调用；在渠道接入前不注册 HTTP。
 // 商品行锁→库存条件更新→统一订单/明细→生产订单/预占同事务；失败回滚不遗留已扣库存。
 func (s *HGOrderStore) HGReserve(ctx context.Context, user string, r HGReserveRequest) (HGOrder, error) {
-	if user == "" || !hgReserveValid(r) {
+	if user == "" || !hgReserveValid(r) || r.PreviewCoins != 0 {
 		return HGOrder{}, ErrHGInvalid
 	}
 	hash := hgRequestHash(r)
@@ -196,10 +240,7 @@ func (s *HGOrderStore) HGReserve(ctx context.Context, user string, r HGReserveRe
 	if !errors.Is(err, sql.ErrNoRows) {
 		return HGOrder{}, err
 	}
-	quote, err := hgQuoteScan(tx.QueryRowContext(ctx, q.HGCommerceOrderQuoteSQL, r.SKUID, r.ProductID), r)
-	if errors.Is(err, sql.ErrNoRows) {
-		return HGOrder{}, ErrHGStock
-	}
+	quote, err := hgQuoteForOrder(ctx, tx, user, r, true)
 	if err != nil {
 		return HGOrder{}, err
 	}
@@ -214,16 +255,20 @@ func (s *HGOrderStore) HGReserve(ctx context.Context, user string, r HGReserveRe
 	if !errors.Is(err, sql.ErrNoRows) {
 		return HGOrder{}, err
 	}
-	var name, phone, region, detail string
-	err = tx.QueryRowContext(ctx, q.HGCommerceOrderAddressSQL, r.AddressID, user).Scan(&name, &phone, &region, &detail)
-	if errors.Is(err, sql.ErrNoRows) {
-		return HGOrder{}, ErrHGForbidden
-	}
-	if err != nil {
-		return HGOrder{}, err
-	}
-	if !hgText(name, 64, true) || !hgText(region, 128, true) || !hgText(detail, 512, true) || len(phone) < 7 || len(phone) > 32 {
-		return HGOrder{}, ErrHGInvalid
+	var name, phone, address string
+	if !r.Membership {
+		var region, detail string
+		err = tx.QueryRowContext(ctx, q.HGCommerceOrderAddressSQL, r.AddressID, user).Scan(&name, &phone, &region, &detail)
+		if errors.Is(err, sql.ErrNoRows) {
+			return HGOrder{}, ErrHGForbidden
+		}
+		if err != nil {
+			return HGOrder{}, err
+		}
+		if !hgText(name, 64, true) || !hgText(region, 128, true) || !hgText(detail, 512, true) || len(phone) < 7 || len(phone) > 32 {
+			return HGOrder{}, ErrHGInvalid
+		}
+		address = region + " " + detail
 	}
 	if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceStockReserveSQL, r.Quantity, r.Quantity, r.ProductID, quote.SKUCode, r.Quantity)); err != nil {
 		if errors.Is(err, ErrHGConflict) {
@@ -233,16 +278,30 @@ func (s *HGOrderStore) HGReserve(ctx context.Context, user string, r HGReserveRe
 	}
 	id := HGReserveID()
 	expiry := time.Now().UTC().Add(15 * time.Minute)
-	if _, err = tx.ExecContext(ctx, q.HGCommerceTradeCreateSQL, id, user, r.RequestID, hex.EncodeToString(hash[:]), quote.Title, quote.TotalCent, quote.TotalCent, expiry); err != nil {
+	subtotal := quote.UnitCent * int64(r.Quantity)
+	orderType := "PRODUCT"
+	if r.Membership {
+		orderType = "MEMBERSHIP"
+	}
+	if _, err = tx.ExecContext(ctx, q.HGCommerceTradeCreateSQL, id, user, r.RequestID, hex.EncodeToString(hash[:]), orderType, quote.Title, subtotal, quote.MembershipDiscountCent, quote.TotalCent, expiry); err != nil {
 		return s.hgReserveFailure(ctx, tx, user, r.RequestID, hash, err)
 	}
-	if _, err = tx.ExecContext(ctx, q.HGCommerceTradeItemSQL, util.GenerateBusinessID("COMITEM"), id, user, r.ProductID, r.SKUID, quote.Title, quote.SKUCode, r.Quantity, quote.UnitCent, quote.TotalCent); err != nil {
+	if _, err = tx.ExecContext(ctx, q.HGCommerceTradeItemSQL, util.GenerateBusinessID("COMITEM"), id, user, r.ProductID, r.SKUID, quote.Title, quote.SKUCode, r.Quantity, quote.UnitCent, subtotal); err != nil {
 		return HGOrder{}, err
 	}
-	if _, err = tx.ExecContext(ctx, q.HGCommerceOrderCreateSQL, id, user, quote.MerchantID, r.ProductID, quote.SKUCode, r.SKUID, quote.Title, quote.Specs, r.Quantity, quote.UnitCent, quote.TotalCent, r.RequestID, hash[:], r.AddressID, name, phone, region+" "+detail, expiry); err != nil {
+	if _, err = tx.ExecContext(ctx, q.HGCommerceOrderCreateSQL, id, user, quote.MerchantID, r.ProductID, quote.SKUCode, r.SKUID, quote.Title, quote.Specs, r.Quantity, quote.UnitCent, quote.TotalCent, r.RequestID, hash[:], r.AddressID, name, phone, address, expiry, quote.MembershipDiscountCent, quote.membershipGrantID); err != nil {
 		return s.hgReserveFailure(ctx, tx, user, r.RequestID, hash, err)
 	}
+	if plan := quote.MembershipPlan; plan != nil {
+		if _, err = tx.ExecContext(ctx, q.HGCommerceMembershipOrderSQL, id, plan.ID, plan.Version, plan.Level, plan.DurationDays, plan.DiscountBPS, plan.DiscountCapCent); err != nil {
+			return HGOrder{}, hgDBError(err)
+		}
+	}
 	if _, err = tx.ExecContext(ctx, q.HGCommerceReservationCreateSQL, util.GenerateBusinessID("COMRES"), id, r.ProductID, quote.SKUCode, r.Quantity); err != nil {
+		return HGOrder{}, err
+	}
+	// 删除恰好结算的本人购物车行；与建单失败一起回滚，幂等重放不再触碰购物车。
+	if _, err = tx.ExecContext(ctx, q.HGCommerceCartCheckoutSQL, user, r.ProductID, r.SKUID, r.Quantity); err != nil {
 		return HGOrder{}, err
 	}
 	if err = tx.Commit(); err != nil {

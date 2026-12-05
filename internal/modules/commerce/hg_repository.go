@@ -1,8 +1,10 @@
 package commerce
 
 import (
+	"MLC_GO/internal/outbox"
 	q "MLC_GO/internal/pkg/mysql/queries"
 	util "MLC_GO/internal/pkg/utils"
+	"MLC_GO/internal/response/hgerrors"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -14,7 +16,10 @@ import (
 )
 
 // HGRepository 使用共享 MySQL 连接池；写操作在同一短事务内验证身份、版本和状态。
-type HGRepository struct{ db *sql.DB }
+type HGRepository struct {
+	db            *sql.DB            // 业务权威数据及投影共用的连接池。
+	catalogOutbox *outbox.Repository // 可选领域事件投递；为空时仍同步更新读模型。
+}
 
 // HGNewRepository 创建生产 CNY 商品仓储；不访问 debug 沙箱表或旧币商品。
 func HGNewRepository(db *sql.DB) *HGRepository { return &HGRepository{db: db} }
@@ -328,12 +333,8 @@ func hgOwnerState(row interface{ Scan(...any) error }, id string) (HGProduct, er
 	return p, err
 }
 
-func hgWriteVersion(ctx context.Context, tx *sql.Tx, user, id string, version uint64, d HGDraftInput) error {
-	images, _ := json.Marshal(d.ImageURLs)
-	if _, err := tx.ExecContext(ctx, q.HGCommerceCreateVersionSQL, id, version, d.Title, d.Subtitle, d.Description, images); err != nil {
-		return hgDBError(err)
-	}
-	for _, url := range d.ImageURLs {
+func hgBindVersionMedia(ctx context.Context, tx *sql.Tx, user, id string, images []string) error {
+	for _, url := range images {
 		// 已绑定本商品的图片可以继续被本商品的新审核版本引用；不得冒用另一商品或商家的 URL。
 		var owned string
 		err := tx.QueryRowContext(ctx, q.HGCommerceMediaReuseSQL, url, url, user, id).Scan(&owned)
@@ -343,6 +344,17 @@ func hgWriteVersion(ctx context.Context, tx *sql.Tx, user, id string, version ui
 		if err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func hgWriteVersion(ctx context.Context, tx *sql.Tx, user, id string, version uint64, d HGDraftInput) error {
+	images, _ := json.Marshal(d.ImageURLs)
+	if _, err := tx.ExecContext(ctx, q.HGCommerceCreateVersionSQL, id, version, d.Title, d.Subtitle, d.Description, images); err != nil {
+		return hgDBError(err)
+	}
+	if err := hgBindVersionMedia(ctx, tx, user, id, d.ImageURLs); err != nil {
+		return err
 	}
 	for _, sku := range d.SKUs {
 		data, _ := json.Marshal(sku.Specs)
@@ -372,7 +384,7 @@ func (r *HGRepository) HGCreateDraft(ctx context.Context, user, requestID string
 	err = tx.QueryRowContext(ctx, q.HGCommerceCreateReplaySQL, merchant, requestID).Scan(&oldHash, &existing)
 	if err == nil {
 		if string(oldHash) != string(hash[:]) {
-			return HGProduct{}, ErrHGConflict
+			return HGProduct{}, hgerrors.Wrap(hgerrors.HGCommonIdempotencyConflict, ErrHGConflict)
 		}
 		_ = tx.Rollback()
 		return r.HGDetail(ctx, user, existing, "mine")
@@ -381,17 +393,34 @@ func (r *HGRepository) HGCreateDraft(ctx context.Context, user, requestID string
 		return HGProduct{}, err
 	}
 	if err = hgValidateCategory(ctx, tx, d.CategoryID); err != nil {
-		return HGProduct{}, err
+		return HGProduct{}, hgDraftCategoryError(err, d.TemplateVersion != 0)
+	}
+	if d.TemplateVersion == 0 {
+		var allowed bool
+		if err = tx.QueryRowContext(ctx, q.HGCommerceLegacyTemplateAllowedSQL, d.CategoryID).Scan(&allowed); err != nil {
+			return HGProduct{}, err
+		}
+		if !allowed {
+			return HGProduct{}, ErrHGTemplateChanged
+		}
 	}
 	id := util.GenerateBusinessID("CPRD")
 	if _, err = tx.ExecContext(ctx, q.HGCommerceCreateProductSQL, id, merchant, d.CategoryID); err != nil {
 		return HGProduct{}, hgDBError(err)
 	}
-	if err = hgWriteVersion(ctx, tx, user, id, 1, d); err != nil {
+	if d.TemplateVersion != 0 {
+		err = hgWriteStructuredVersion(ctx, tx, user, merchant, id, 1, d, false)
+	} else {
+		err = hgWriteVersion(ctx, tx, user, id, 1, d)
+	}
+	if err != nil {
 		return HGProduct{}, err
 	}
 	if _, err = tx.ExecContext(ctx, q.HGCommerceCreateKeySQL, merchant, requestID, hash[:], id); err != nil {
 		return HGProduct{}, hgDBError(err)
+	}
+	if err = r.hgPublishCatalogEvent(ctx, tx, id, 1); err != nil {
+		return HGProduct{}, err
 	}
 	if err = tx.Commit(); err != nil {
 		return HGProduct{}, err
@@ -410,23 +439,49 @@ func (r *HGRepository) HGEditDraft(ctx context.Context, user, id string, d HGDra
 	if err != nil {
 		return HGProduct{}, err
 	}
-	if p.Version != d.ExpectedVersion || p.AuditStatus == "PENDING" || p.SaleStatus == "DELETED" {
+	if p.Version != d.ExpectedVersion || p.AuditStatus == "PENDING" || hgFrozenSale(p.SaleStatus) {
 		return HGProduct{}, ErrHGConflict
 	}
-	if p.PublishedVersion != 0 && d.CategoryID != p.CategoryID {
-		return HGProduct{}, ErrHGInvalid
-	} // 在售类目不允许未审核切换。
-	if err = hgValidateCategory(ctx, tx, d.CategoryID); err != nil {
+	oldCategory, oldKind, oldTemplate, err := hgReadVersionTemplate(ctx, tx, id, p.DraftVersion, p.CategoryID)
+	if err != nil {
 		return HGProduct{}, err
+	}
+	structured := d.TemplateVersion != 0
+	// 旧在售 SKU 尚无稳定身份表，禁止在新版中重用其历史编码；已有模板的商品也不接受降级写入。
+	if (oldTemplate != 0 && !structured) || (oldTemplate == 0 && structured && p.PublishedVersion != 0) ||
+		(!structured && p.PublishedVersion != 0 && d.CategoryID != p.CategoryID) || (oldTemplate != 0 && oldKind != d.ProductType) {
+		return HGProduct{}, ErrHGInvalid
+	}
+	if err = hgValidateCategory(ctx, tx, d.CategoryID); err != nil {
+		return HGProduct{}, hgDraftCategoryError(err, structured)
 	}
 	if p.DraftVersion == math.MaxUint64 {
 		return HGProduct{}, ErrHGConflict
 	}
 	version := p.DraftVersion + 1
-	if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceProductCategorySQL, d.CategoryID, version, id, p.Version)); err != nil {
+	if structured {
+		// 待审类目只属于版本快照，线上类目在审批成功后一起更新。
+		if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceDraftVersionStateSQL, version, id, p.Version)); err == nil {
+			err = hgWriteStructuredVersion(ctx, tx, user, p.MerchantID, id, version, d, oldCategory == d.CategoryID && oldTemplate == d.TemplateVersion)
+		}
+	} else {
+		if oldCategory != d.CategoryID {
+			var allowed bool
+			if err = tx.QueryRowContext(ctx, q.HGCommerceLegacyTemplateAllowedSQL, d.CategoryID).Scan(&allowed); err != nil {
+				return HGProduct{}, err
+			}
+			if !allowed {
+				return HGProduct{}, ErrHGTemplateChanged
+			}
+		}
+		if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceProductCategorySQL, d.CategoryID, version, id, p.Version)); err == nil {
+			err = hgWriteVersion(ctx, tx, user, id, version, d)
+		}
+	}
+	if err != nil {
 		return HGProduct{}, err
 	}
-	if err = hgWriteVersion(ctx, tx, user, id, version, d); err != nil {
+	if err = r.hgPublishCatalogEvent(ctx, tx, id, p.Version+1); err != nil {
 		return HGProduct{}, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -447,15 +502,19 @@ func (r *HGRepository) HGSubmit(ctx context.Context, user, id string, version ui
 		return err
 	}
 	// 本人同一商品及期望版本的提交重放，在首次成功后返回成功；不同版本仍是冲突。
-	if p.AuditStatus == "PENDING" && p.Version > 0 && p.Version-1 == version {
+	if p.AuditStatus == "PENDING" && !hgFrozenSale(p.SaleStatus) && p.Version > 0 && p.Version-1 == version {
 		return nil
 	}
 	// 已驳回版本含审核人记录，不得直接重审；商家先编辑生成新版本。
-	if p.Version != version || p.SaleStatus == "DELETED" || p.AuditStatus != "DRAFT" {
+	if p.Version != version || hgFrozenSale(p.SaleStatus) || p.AuditStatus != "DRAFT" {
 		return ErrHGConflict
 	}
-	if err = hgValidateCategory(ctx, tx, p.CategoryID); err != nil {
+	category, _, template, err := hgReadVersionTemplate(ctx, tx, id, p.DraftVersion, p.CategoryID)
+	if err != nil {
 		return err
+	}
+	if err = hgValidateCategory(ctx, tx, category); err != nil {
+		return hgDraftCategoryError(err, template != 0)
 	}
 	if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceDraftStatusSQL, id, version)); err != nil {
 		return err
@@ -464,7 +523,7 @@ func (r *HGRepository) HGSubmit(ctx context.Context, user, id string, version ui
 }
 
 // HGReview 先锁商品，再记录审核人及结果；线上版本只在批准时原子切换。
-func (r *HGRepository) HGReview(ctx context.Context, user, id string, approve bool, reason string) error {
+func (r *HGRepository) HGReview(ctx context.Context, user, id string, approve bool, reason string, expected ...uint64) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -483,17 +542,28 @@ func (r *HGRepository) HGReview(ctx context.Context, user, id string, approve bo
 	if owner == user {
 		return ErrHGForbidden
 	}
-	if p.AuditStatus != "PENDING" || p.SaleStatus == "DELETED" {
+	if p.AuditStatus != "PENDING" || hgFrozenSale(p.SaleStatus) || (len(expected) != 0 && expected[0] != 0 && expected[0] != p.Version) {
+		return ErrHGConflict
+	}
+	category, _, template, err := hgReadVersionTemplate(ctx, tx, id, p.DraftVersion, category)
+	if err != nil {
+		return err
+	}
+	if template != 0 && (len(expected) == 0 || expected[0] == 0) {
 		return ErrHGConflict
 	}
 	status := "REJECTED"
 	if approve {
 		if err = hgValidateCategory(ctx, tx, category); err != nil {
-			return err
+			return hgDraftCategoryError(err, template != 0)
 		}
-		// 新审核 SKU 只登记零可售库存；跨版本相同编码保留原库存及已预占量。
 		if _, err = tx.ExecContext(ctx, q.HGCommerceInventoryEnsureSQL, id, p.DraftVersion); err != nil {
 			return err
+		}
+		if template != 0 {
+			if _, err = tx.ExecContext(ctx, q.HGCommerceOfferEnsureSQL, id, p.DraftVersion); err != nil {
+				return err
+			}
 		}
 		status = "APPROVED"
 		p.PublishedVersion = p.DraftVersion
@@ -501,7 +571,20 @@ func (r *HGRepository) HGReview(ctx context.Context, user, id string, approve bo
 	if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceReviewVersionSQL, user, reason, id, p.DraftVersion)); err != nil {
 		return err
 	}
-	if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceProductStateSQL, status, p.SaleStatus, p.DraftVersion, p.PublishedVersion, id, p.Version)); err != nil {
+	if approve && template != 0 {
+		err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceSetApprovedStateSQL, category, id, p.Version))
+	} else {
+		err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceProductStateSQL, status, p.SaleStatus, p.DraftVersion, p.PublishedVersion, id, p.Version))
+	}
+	if err != nil {
+		return err
+	}
+	if approve && template != 0 {
+		if _, err = tx.ExecContext(ctx, q.HGCommerceProjectionRefreshSQL, id); err != nil {
+			return err
+		}
+	}
+	if err = r.hgPublishCatalogEvent(ctx, tx, id, p.Version+1); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -518,7 +601,7 @@ func (r *HGRepository) HGSetSale(ctx context.Context, user, id string, version u
 	if err != nil {
 		return err
 	}
-	if p.Version != version || p.SaleStatus == "DELETED" {
+	if p.Version != version || hgFrozenSale(p.SaleStatus) {
 		return ErrHGConflict
 	}
 	status := "OFF_SHELF"
@@ -536,6 +619,14 @@ func (r *HGRepository) HGSetSale(ctx context.Context, user, id string, version u
 	if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceProductStateSQL, p.AuditStatus, status, p.DraftVersion, p.PublishedVersion, id, version)); err != nil {
 		return err
 	}
+	if publish {
+		if _, err = tx.ExecContext(ctx, q.HGCommerceProjectionRefreshSQL, id); err != nil {
+			return err
+		}
+	}
+	if err = r.hgPublishCatalogEvent(ctx, tx, id, p.Version+1); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -550,25 +641,31 @@ func (r *HGRepository) HGArchive(ctx context.Context, user, id string, version u
 	if err != nil {
 		return err
 	}
-	if p.Version != version || p.SaleStatus == "DELETED" || p.AuditStatus == "PENDING" {
+	if p.Version != version || hgFrozenSale(p.SaleStatus) || p.AuditStatus == "PENDING" {
 		return ErrHGConflict
 	}
 	if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceProductStateSQL, p.AuditStatus, "DELETED", p.DraftVersion, p.PublishedVersion, id, version)); err != nil {
 		return err
 	}
+	if err = r.hgPublishCatalogEvent(ctx, tx, id, p.Version+1); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
-func hgScanPage(row interface{ Scan(...any) error }) (HGProduct, error) {
+func hgScanPage(row interface{ Scan(...any) error }, public bool) (HGProduct, error) {
 	var p HGProduct
 	var images []byte
 	var price sql.NullInt64
-	err := row.Scan(&p.ID, &p.ProductID, &p.MerchantID, &p.CategoryID, &p.AuditStatus, &p.SaleStatus, &p.Version, &p.DraftVersion, &p.PublishedVersion, &p.Title, &images, &price)
+	fields := []any{&p.ID, &p.ProductID, &p.MerchantID, &p.CategoryID, &p.AuditStatus, &p.SaleStatus, &p.Version, &p.DraftVersion, &p.PublishedVersion, &p.Title, &images, &price, &p.ProductType, &p.TemplateVersion}
+	if public {
+		fields = append(fields, &p.MaxPriceCent, &p.MinGroupPrice, &p.SKUCount, &p.ShopName)
+	}
+	err := row.Scan(fields...)
 	if err != nil {
 		return p, err
 	}
 	p.Currency = "CNY"
-	p.ProductType = "PHYSICAL"
 	p.MinPriceCent = price.Int64
 	if err = json.Unmarshal(images, &p.ImageURLs); err != nil {
 		return p, err
@@ -597,7 +694,7 @@ func (r *HGRepository) HGList(ctx context.Context, user string, cursor uint64, s
 	defer rows.Close()
 	items := make([]HGProduct, 0, 21)
 	for rows.Next() {
-		item, scanErr := hgScanPage(rows)
+		item, scanErr := hgScanPage(rows, scope == "public")
 		if scanErr != nil {
 			return HGPage{}, scanErr
 		}
@@ -635,16 +732,27 @@ func (r *HGRepository) HGDetail(ctx context.Context, user, id, scope string) (HG
 		p.AuditStatus = "APPROVED"
 		p.DraftVersion = p.PublishedVersion
 	}
-	var images, description, subtitle, title, reason string
-	err = r.db.QueryRowContext(ctx, q.HGCommerceVersionSQL, id, version).Scan(&title, &subtitle, &description, &images, &reason)
+	var images, reason, category string
+	var attributes, attributeDisplay []byte
+	err = r.db.QueryRowContext(ctx, q.HGCommerceVersionSQL, id, version).Scan(&p.Title, &p.Subtitle, &p.Description, &images, &reason, &category, &p.ProductType, &p.TemplateVersion, &attributes, &attributeDisplay)
 	if err != nil {
 		return HGProduct{}, err
 	}
-	p.Title = title
-	p.Subtitle = subtitle
-	p.Description = description
+	if category != "" {
+		p.CategoryID = category
+	}
+	if len(attributeDisplay) > 0 {
+		if err = json.Unmarshal(attributeDisplay, &p.AttributeDisplay); err != nil {
+			return HGProduct{}, err
+		}
+	}
 	if scope == "mine" {
 		p.RejectReason = reason
+		if len(attributes) > 0 {
+			if err = json.Unmarshal(attributes, &p.Attributes); err != nil {
+				return HGProduct{}, err
+			}
+		}
 	}
 	if err = json.Unmarshal([]byte(images), &p.ImageURLs); err != nil {
 		return HGProduct{}, err
@@ -657,19 +765,28 @@ func (r *HGRepository) HGDetail(ctx context.Context, user, id, scope string) (HG
 	p.SKUs = make([]HGSKU, 0, 4)
 	for rows.Next() {
 		var sku HGSKU
-		var specs []byte
-		if err = rows.Scan(&sku.SKUID, &sku.SKUCode, &specs, &sku.PriceCent, &sku.InitialStock); err != nil {
+		var specs, pairs []byte
+		if err = rows.Scan(&sku.SKUID, &sku.SKUCode, &specs, &sku.PriceCent, &sku.InitialStock, &pairs, &sku.GroupPriceCent, &sku.ImageURL, &sku.MembershipPlanID, &sku.MembershipPlanVersion, &sku.StockKnown); err != nil {
 			return HGProduct{}, err
 		}
 		if err = json.Unmarshal(specs, &sku.Specs); err != nil {
 			return HGProduct{}, err
+		}
+		if len(pairs) > 0 {
+			if err = json.Unmarshal(pairs, &sku.SpecPairs); err != nil {
+				return HGProduct{}, err
+			}
+		}
+		if scope == "public" {
+			sku.InitialStock, sku.StockKnown = 0, false
+			sku.MembershipPlanID, sku.MembershipPlanVersion = "", 0
 		}
 		p.SKUs = append(p.SKUs, sku)
 	}
 	if err = rows.Err(); err != nil {
 		return HGProduct{}, err
 	}
-	if len(p.SKUs) > 200 {
+	if len(p.SKUs) > hgMaxSKUs {
 		return HGProduct{}, ErrHGConflict
 	}
 	for _, sku := range p.SKUs {

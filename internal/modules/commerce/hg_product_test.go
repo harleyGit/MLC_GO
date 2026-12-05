@@ -422,6 +422,10 @@ func TestHGReviewRechecksMerchantAndCategory(t *testing.T) {
 			defer db.Close()
 			mock.ExpectBegin()
 			mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceReviewLockSQL)).WithArgs("CPRD_1").WillReturnRows(sqlmock.NewRows([]string{"audit_status", "sale_status", "version", "draft_version", "published_version", "user_id", "category_id"}).AddRow("PENDING", "ON_SHELF", 3, 2, 1, tc.owner, "CAT-0005"))
+			if tc.owner != "reviewer" {
+				mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceVersionTemplateSQL)).WithArgs("CPRD_1", uint64(2)).
+					WillReturnRows(sqlmock.NewRows([]string{"category_id", "product_type", "template_version"}).AddRow("", "PHYSICAL", 0))
+			}
 			if tc.approve && tc.owner != "reviewer" {
 				rows := sqlmock.NewRows([]string{"id"})
 				if tc.category {
@@ -502,8 +506,8 @@ func TestHGPublicDetailOnlyReadsPublishedVersion(t *testing.T) {
 	}
 	defer db.Close()
 	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommercePublicOneSQL)).WithArgs("CPRD_1").WillReturnRows(sqlmock.NewRows([]string{"id", "product_id", "merchant_id", "category_id", "audit_status", "sale_status", "version", "draft_version", "published_version"}).AddRow(1, "CPRD_1", "SHOP_1", "CAT-0005", "PENDING", "ON_SHELF", 4, 2, 1))
-	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceVersionSQL)).WithArgs("CPRD_1", uint64(1)).WillReturnRows(sqlmock.NewRows([]string{"title", "subtitle", "description", "images_json", "reject_reason"}).AddRow("已审核标题", "", "公开介绍", `["/one.jpg"]`, ""))
-	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceSKUsSQL)).WithArgs("CPRD_1", uint64(1)).WillReturnRows(sqlmock.NewRows([]string{"sku_id", "sku_code", "specs_json", "price_cent", "initial_stock"}).AddRow("CSKU_1", "BLACK", `{}`, 100, 2))
+	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceVersionSQL)).WithArgs("CPRD_1", uint64(1)).WillReturnRows(sqlmock.NewRows([]string{"title", "subtitle", "description", "images_json", "reject_reason", "category_id", "product_type", "template_version", "attributes_json", "attribute_display_json"}).AddRow("已审核标题", "", "公开介绍", `["/one.jpg"]`, "", "", "PHYSICAL", 0, nil, nil))
+	mock.ExpectQuery(regexp.QuoteMeta(q.HGCommerceSKUsSQL)).WithArgs("CPRD_1", uint64(1)).WillReturnRows(sqlmock.NewRows([]string{"sku_id", "sku_code", "specs_json", "price_cent", "initial_stock", "spec_pairs_json", "group_price_cent", "image_url", "membership_plan_id", "membership_plan_version", "stock_initialized"}).AddRow("CSKU_1", "BLACK", `{}`, 100, 2, nil, nil, "", "", 0, true))
 	p, err := HGNewRepository(db).HGDetail(context.Background(), "viewer", "CPRD_1", "public")
 	if err != nil || p.Title != "已审核标题" || p.AuditStatus != "APPROVED" || p.DraftVersion != 1 || p.PublishedVersion != 1 {
 		t.Fatalf("公开视图泄露草稿或读取失败：%+v %v", p, err)

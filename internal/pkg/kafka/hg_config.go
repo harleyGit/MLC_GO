@@ -51,6 +51,7 @@ type HGConsumerGroupConfigs struct {
 	Interaction      HGConsumerConfig `yaml:"interaction" mapstructure:"interaction"`
 	Notification     HGConsumerConfig `yaml:"notification" mapstructure:"notification"`           // 已提交业务事件的站内信消费组。
 	NotificationSend HGConsumerConfig `yaml:"notification_send" mapstructure:"notification_send"` // 专用任务 topic；不订阅关注事件。
+	CommerceCatalog  HGConsumerConfig `yaml:"commerce_catalog" mapstructure:"commerce_catalog"`   // 商品读模型的独立消费组；默认关闭。
 	Danmaku          HGConsumerConfig `yaml:"danmaku" mapstructure:"danmaku"`
 	CrawlerFetch     HGConsumerConfig `yaml:"crawler_fetch" mapstructure:"crawler_fetch"`     // 详情抓取独立消费组。
 	CrawlerClean     HGConsumerConfig `yaml:"crawler_clean" mapstructure:"crawler_clean"`     // 原始详情清洗消费组。
@@ -130,6 +131,7 @@ func hgNormalizeConsumerGroups(groups HGConsumerGroupConfigs) HGConsumerGroupCon
 		Interaction:      normalize(groups.Interaction),
 		Notification:     normalize(groups.Notification),
 		NotificationSend: normalize(groups.NotificationSend),
+		CommerceCatalog:  normalize(groups.CommerceCatalog),
 		Danmaku:          normalize(groups.Danmaku),
 		CrawlerFetch:     normalize(groups.CrawlerFetch),
 		CrawlerClean:     normalize(groups.CrawlerClean),

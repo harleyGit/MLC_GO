@@ -36,7 +36,13 @@ const (
 	IAMPermissionKeyPrefix                  = "iam:permission:v1:"
 	IAMMFAAttemptKeyPrefix                  = "iam:mfa:attempt:"
 	HGUserDeleteFenceKeyPrefix              = "user:delete:fence:"
+	hgCommerceSummaryKeyPrefix              = "commerce:public:summary:v1:"
 )
+
+// HGCommerceSummaryKey 仅按公开商品与权威版本存储展示摘要；不同版本永不混用。
+func HGCommerceSummaryKey(product string, version uint64) string {
+	return fmt.Sprintf("%s%s:%d", hgCommerceSummaryKeyPrefix, product, version)
+}
 
 // HGUserDeleteFenceKey 标记用户删除期间及旧令牌有效期内不可再认证的账号。
 func HGUserDeleteFenceKey(userID string) string {

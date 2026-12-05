@@ -18,7 +18,8 @@ const (
 	HGCommerceSimTradeRefundSQL  = `UPDATE trade_order SET trade_status=7 WHERE trade_order_id=? AND currency='CNY' AND trade_status=2`
 	HGCommerceSimRefundReadSQL   = `SELECT refund_order_id,refund_status FROM refund_order WHERE trade_order_id=? AND request_id=?`
 	// 严格检查支付事实来自 SIMULATED，不以客户端声明或者现有 ALIPAY/WECHAT 模拟成功作为证明。
-	HGCommerceSimShipLockSQL  = `SELECT o.status FROM commerce_order o JOIN mall_merchant m ON m.merchant_id=o.merchant_id AND m.user_id=? AND m.status=1 WHERE o.trade_order_id=? FOR UPDATE`
+	HGCommerceSimShipLockSQL = `SELECT o.status FROM commerce_order o JOIN mall_merchant m ON m.merchant_id=o.merchant_id AND m.user_id=? AND m.status=1 WHERE o.trade_order_id=?
+		AND NOT EXISTS(SELECT 1 FROM commerce_membership_order mo WHERE mo.order_id=o.trade_order_id) FOR UPDATE`
 	HGCommerceSimShipProofSQL = `SELECT 1 FROM trade_order t JOIN payment_order pay ON pay.trade_order_id=t.trade_order_id AND pay.currency='CNY' AND pay.payment_type='SIMULATED' AND pay.channel='SIMULATED' AND pay.payment_status=2 AND pay.external_payment_id IS NOT NULL WHERE t.trade_order_id=? AND t.currency='CNY' AND t.trade_status=2 LIMIT 1`
 	HGCommerceSimReconcileSQL = `SELECT o.status,t.trade_status,COALESCE(p.payment_status,0),r.status,COALESCE(e.result,''),COALESCE(f.refund_status,0) FROM commerce_order o JOIN trade_order t ON t.trade_order_id=o.trade_order_id JOIN commerce_inventory_reservation r ON r.trade_order_id=o.trade_order_id LEFT JOIN payment_order p ON p.trade_order_id=o.trade_order_id AND p.payment_type='SIMULATED' AND p.channel='SIMULATED' LEFT JOIN commerce_simulated_payment_event e ON e.trade_order_id=o.trade_order_id LEFT JOIN refund_order f ON f.trade_order_id=o.trade_order_id AND f.request_id=CONCAT('SIMREF_',o.trade_order_id) WHERE o.trade_order_id=? LIMIT 1`
 )

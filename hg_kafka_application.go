@@ -13,6 +13,7 @@ import (
 	StatisticConsumerPackage "MLC_GO/internal/consumer/statistic"
 	InfrastructureEventBusPackage "MLC_GO/internal/infrastructure/eventbus"
 	InfrastructureKafkaPackage "MLC_GO/internal/infrastructure/kafka"
+	CommercePackage "MLC_GO/internal/modules/commerce"
 	CrawlerRepositoryPackage "MLC_GO/internal/modules/crawler/repository"
 	CrawlerServicePackage "MLC_GO/internal/modules/crawler/service"
 	NotificationPackage "MLC_GO/internal/modules/notification"
@@ -191,6 +192,9 @@ func initKafkaWithDependencies(redisService *PersistenceRedisPackage.RedisServic
 		runtimeDeps.DanmakuRecent = DanmakuConsumerPackage.NewRecentProjector(redisService, danmakuConfig.RecentMessageLimit)
 	}
 	if sqlManager != nil {
+		if cfg.Business.Consumers.CommerceCatalog.Enabled {
+			runtimeDeps.CommerceCatalog = CommercePackage.HGNewRepository(sqlManager.GetSQLDB())
+		}
 		topic := ""
 		if len(cfg.Business.Topics) > 0 {
 			topic = cfg.Business.Topics[0]

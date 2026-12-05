@@ -235,6 +235,9 @@ func (s *HGOrderStore) HGApplySimulatedEvent(ctx context.Context, secret, raw []
 		if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceSimTradePaidSQL, event.OrderID)); err != nil {
 			return HGSimulatedReceipt{}, err
 		}
+		if err = hgGrantMembershipTx(ctx, tx, event.OrderID, owner, merchant); err != nil {
+			return HGSimulatedReceipt{}, err
+		}
 	case late:
 		result.Result = "REFUNDED_LATE"
 		if status == 1 {
@@ -312,6 +315,9 @@ func (s *HGOrderStore) HGRefundSimulated(ctx context.Context, user, orderID stri
 	}
 	if payer != user || paidAmount != amount || paymentStatus != 2 {
 		return ErrHGConflict
+	}
+	if err = hgRevokeMembershipTx(ctx, tx, orderID, owner, merchant); err != nil {
+		return err
 	}
 	if err = hgSimRefund(ctx, tx, orderID, paymentID, user, amount, "模拟未发货退款"); err != nil {
 		return err

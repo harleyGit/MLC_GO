@@ -60,7 +60,7 @@ func TestHGCommerceDebugLifecycle(t *testing.T) {
 	defer stop()
 	var migration uint64
 	var dirty bool
-	if err = db.QueryRowContext(ctx, q.HGGetCrawlerMigrationVersionSQL).Scan(&migration, &dirty); err != nil || migration != 69 || dirty {
+	if err = db.QueryRowContext(ctx, q.HGGetCrawlerMigrationVersionSQL).Scan(&migration, &dirty); err != nil || migration < 95 || dirty {
 		t.Fatalf("隔离库版本不符合约束：version=%d dirty=%t err=%v", migration, dirty, err)
 	}
 	seller := util.GenerateBusinessID("COMTESTSELL")
@@ -107,6 +107,7 @@ func TestHGCommerceDebugLifecycle(t *testing.T) {
 		}
 		clean(q.HGCommerceFixtureRemoveAddressSQL, address, buyer)
 		if product != "" {
+			clean(q.HGCommerceFixtureRemoveProjectionSQL, product)
 			clean(q.HGCommerceFixtureRemoveStockAuditSQL, product, seller)
 			clean(q.HGCommerceFixtureRemoveStockSQL, product)
 			clean(q.HGCommerceFixtureRemoveSKUSQL, product)

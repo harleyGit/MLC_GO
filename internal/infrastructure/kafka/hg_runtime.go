@@ -3,6 +3,7 @@ package kafka
 import (
 	"MLC_GO/internal/consumer"
 	AuditConsumerPackage "MLC_GO/internal/consumer/audit"
+	CommerceCatalogConsumer "MLC_GO/internal/consumer/commerce_catalog"
 	CrawlerConsumerPackage "MLC_GO/internal/consumer/crawler"
 	DanmakuConsumerPackage "MLC_GO/internal/consumer/danmaku"
 	FeedConsumerPackage "MLC_GO/internal/consumer/feed"
@@ -55,8 +56,9 @@ type RuntimeDependencies struct {
 	StatisticReconcileConfig   StatisticConsumerPackage.HGReconcileConfig
 	StatisticReconcileInterval time.Duration
 	InteractionStore           InteractionConsumerPackage.EventStore
-	NotificationService        *NotificationPackage.HGService    // 通知存储必须先迁移后启用。
-	NotificationSendWorker     *NotificationSendPackage.HGWorker // Kafka 任务只处理匹配代次，不启动 MySQL 轮询。
+	NotificationService        *NotificationPackage.HGService      // 通知存储必须先迁移后启用。
+	NotificationSendWorker     *NotificationSendPackage.HGWorker   // Kafka 任务只处理匹配代次，不启动 MySQL 轮询。
+	CommerceCatalog            CommerceCatalogConsumer.HGProjector // 商品 Inbox 与价格投影权威库。
 	DanmakuStore               DanmakuConsumerPackage.HistoryStore
 	DanmakuRecent              DanmakuConsumerPackage.RecentProjector
 	CrawlerStore               CrawlerConsumerPackage.HGStore           // 采集阶段权威存储与Outbox。
@@ -171,6 +173,10 @@ func NewRuntime(parent context.Context, cfg HGKafkaPackage.HGClusterConfig, deps
 		runtime.Close()
 		return nil, fmt.Errorf("通知发送 Kafka 消费者缺少权威任务工作者")
 	}
+	if cfg.Consumers.CommerceCatalog.Enabled && deps.CommerceCatalog == nil {
+		runtime.Close()
+		return nil, fmt.Errorf("商品目录投影缺少 MySQL 存储")
+	}
 	if cfg.Consumers.Danmaku.Enabled && (deps.DanmakuStore == nil || deps.DanmakuRecent == nil) {
 		runtime.Close()
 		return nil, fmt.Errorf("danmaku history store and recent projector cannot be nil")
@@ -215,6 +221,8 @@ func NewRuntime(parent context.Context, cfg HGKafkaPackage.HGClusterConfig, deps
 		{name: "notification", config: cfg.Consumers.Notification, handler: NotificationConsumerPackage.HGNewConsumer(deps.NotificationService), implemented: true},
 		{name: "notification_send", config: cfg.Consumers.NotificationSend,
 			handler: NotificationSendConsumerPackage.HGNewConsumer(deps.NotificationSendWorker), implemented: true},
+		{name: "commerce_catalog", config: cfg.Consumers.CommerceCatalog,
+			handler: CommerceCatalogConsumer.HGNewConsumer(deps.CommerceCatalog), implemented: true},
 		{name: "danmaku", config: cfg.Consumers.Danmaku, handler: DanmakuConsumerPackage.NewConsumer(deps.DanmakuStore, deps.DanmakuRecent), implemented: true},
 		{name: "crawler_fetch", config: cfg.Consumers.CrawlerFetch, handler: CrawlerConsumerPackage.NewHGStageConsumer(CrawlerEventPackage.HGDiscovered, deps.CrawlerStore, deps.CrawlerHTTP, nil), implemented: true},
 		{name: "crawler_clean", config: cfg.Consumers.CrawlerClean, handler: CrawlerConsumerPackage.NewHGStageConsumer(CrawlerEventPackage.HGRaw, deps.CrawlerStore, nil, nil), implemented: true},
@@ -246,6 +254,9 @@ func NewRuntime(parent context.Context, cfg HGKafkaPackage.HGClusterConfig, deps
 		topics := spec.config.Topics
 		if len(topics) == 0 {
 			topics = cfg.Topics
+			if spec.name == "commerce_catalog" && len(topics) > 1 {
+				topics = topics[:1] // 商品 Outbox 复用业务主 topic，不订阅其他专用流。
+			}
 		}
 		// 创建 Kafka Consumer 所需的配置选项。
 		// 这里两个概念需要区分：
@@ -256,7 +267,7 @@ func NewRuntime(parent context.Context, cfg HGKafkaPackage.HGClusterConfig, deps
 			runtime.Close()
 			return nil, fmt.Errorf("build %s kafka consumer: %w", spec.name, err)
 		}
-		if spec.name == "notification_send" {
+		if spec.name == "notification_send" || spec.name == "commerce_catalog" {
 			// 新消费组必须重放专用 topic 中可能早于启动发布的任务；MySQL 代次与游标负责跳过过期事件。
 			opts = append(opts, kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
 		}
