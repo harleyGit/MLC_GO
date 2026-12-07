@@ -73,9 +73,9 @@ func HGRouteCatalog() []HGRouter.RouteCatalogItem {
 	return HGRouter.BuildRouteCatalogItems(hgRoutes(nil))
 }
 
-// HGInventoryModule 提供不依赖对象存储的盘点、场景管理和上传停用响应。
+// HGInventoryModule 提供不依赖对象存储的盘点、站内头像预览、场景管理和上传停用响应。
 type HGInventoryModule struct {
-	handler    *HGHandler                 // 只使用数据库查询的管理盘点入口。
+	handler    *HGHandler                 // 管理盘点和本地头像只读入口。
 	authorizer HGRouter.HGRouteAuthorizer // 活动管理员和全局 IAM 权限，缺失时拒绝访问。
 }
 
@@ -92,12 +92,14 @@ func hgInventoryOnlyRoutes(h *HGHandler) []HGRouter.RouteSpec {
 }
 
 func hgInventoryRoutes(h *HGHandler) []HGRouter.RouteSpec {
-	var inventory http.HandlerFunc
+	var inventory, hgAvatarPreview http.HandlerFunc
 	if h != nil {
 		inventory = h.HGInventoryList
+		hgAvatarPreview = h.hgAdminAvatarPreview
 	}
 	return []HGRouter.RouteSpec{
 		HGRouter.NewRouteSpec("media", http.MethodGet, hgBasePath, "/admin/assets/list", true, "管理端分页盘点新旧媒体元数据，不授予下载或删除", inventory, Permission.HGMediaInventoryRead),
+		HGRouter.NewRouteSpec("media", http.MethodGet, hgBasePath, "/admin/avatars/preview", true, "管理端预览用户当前保存的站内头像", hgAvatarPreview, Permission.HGMediaInventoryRead, Permission.HGMediaAssetPreview),
 	}
 }
 

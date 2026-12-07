@@ -21,16 +21,18 @@ type HGInventoryItem struct {
 	MIME      string `json:"mime_type"`               // 声明 MIME；旧头像/商品没有此字段时为空，不能据此预览。
 	Size      uint64 `json:"file_size"`               // 已登记字节数；旧头像/商品未知时为零，不表示空文件。
 	Status    string `json:"status"`                  // 新媒体状态或 legacy: 原来源状态；旧状态绝不等同新媒体 ready。
-	OwnedByMe bool   `json:"owned_by_me,omitempty"`   // 只在本人新资源显示；不会返回其他人的归属信息。
+	OwnedByMe bool   `json:"owned_by_me,omitempty"`   // 仅本人新资源或本人当前头像为真；标记不授予操作权限。
+	FileName  string `json:"file_name,omitempty"`     // 仅本人当前头像的系统上传文件名；外链或未识别路径省略，不含 URL。
 	UndoUntil int64  `json:"undo_until_ms,omitempty"` // 管理删除的撤销截止 Unix 毫秒；不适用或已过期时不返回。
 }
 
 // HGInventoryPage 按固定来源顺序逐来源主键倒序游标分页；next_cursor 为空表示已遍历已知来源。
 type HGInventoryPage struct {
-	Items      []HGInventoryItem `json:"items"`             // 最多 50 条；仅含只读非敏感元数据。
-	NextCursor string            `json:"next_cursor"`       // 绑定种类、场景、来源序号与上次主键；变更任一筛选必须回到首页。
-	PreviewOn  bool              `json:"preview_available"` // 服务端是否配置封存读取身份；不代表当前管理员获授权。
-	DeleteOn   bool              `json:"delete_available"`  // 服务端是否启用后台清理；不代表单个资源可以删除。
+	Items           []HGInventoryItem `json:"items"`                    // 最多 50 条；仅含只读非敏感元数据。
+	NextCursor      string            `json:"next_cursor"`              // 绑定种类、场景、来源序号与上次主键；变更任一筛选必须回到首页。
+	PreviewOn       bool              `json:"preview_available"`        // 服务端是否配置新媒体封存读取身份；不代表当前管理员获授权。
+	AvatarPreviewOn bool              `json:"avatar_preview_available"` // 旧头像预览入口已注册，独立于封存读取，不代表权限或文件存在。
+	DeleteOn        bool              `json:"delete_available"`         // 服务端是否启用后台清理；不代表单个资源可以删除。
 }
 
 // 前五个序号已用于无场景的旧游标；新来源只追加，不能插入或重排。
@@ -162,6 +164,7 @@ func (s *HGService) hgInventoryForActor(ctx context.Context, actor string, filte
 		return page, HGErrInvalid
 	}
 	page.PreviewOn, page.DeleteOn = s.previewRead != nil, s.sealed != nil
+	page.AvatarPreviewOn = true // 两种媒体路由组均注册站内头像预览。
 	source, bound, err := filter.decodeCursor(cursor)
 	if err != nil {
 		return page, err
@@ -249,6 +252,7 @@ func (s *HGService) hgInventorySource(ctx context.Context, source int, actor, ki
 		}
 	case hgInventoryAvatar:
 		query = SQL.HGMediaInventoryAvatarFirstSQL
+		args = append(args, actor)
 		if bound != "" {
 			query = SQL.HGMediaInventoryAvatarSQL
 			args = append(args, numericBound)
@@ -317,8 +321,13 @@ func hgScanInventoryRow(rows *sql.Rows, source int) (HGInventoryItem, error) {
 			return item, err
 		}
 	case hgInventoryAvatar:
-		if err := rows.Scan(&id); err != nil {
+		var hgOwnedAvatarURL sql.NullString // SQL 只返回本人头像引用，非本人为 NULL。
+		if err := rows.Scan(&id, &hgOwnedAvatarURL); err != nil {
 			return item, err
+		}
+		item.OwnedByMe = hgOwnedAvatarURL.Valid
+		if item.OwnedByMe {
+			item.FileName = hgLegacyAvatarFileName(hgOwnedAvatarURL.String)
 		}
 		status = "unverified" // 用户资料持有头像，不表示隔离审核已完成。
 	case hgInventoryIM:

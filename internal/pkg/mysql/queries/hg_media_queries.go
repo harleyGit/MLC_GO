@@ -98,9 +98,14 @@ const (
 	HGMediaInventoryMallSQL       = `SELECT id,status FROM mall_product_image WHERE id<? ORDER BY id DESC LIMIT ?`
 	HGMediaInventoryVideoFirstSQL = `SELECT id,mime_type,file_size,upload_status FROM video_files ORDER BY id DESC LIMIT ?`
 	HGMediaInventoryVideoSQL      = `SELECT id,mime_type,file_size,upload_status FROM video_files WHERE id<? ORDER BY id DESC LIMIT ?`
-	// 旧头像走 idx_users_avatar_inventory(hg_has_avatar,id)，只读是否存在，不返回 avatar_url 或用户标识。
-	HGMediaInventoryAvatarFirstSQL = `SELECT id FROM users WHERE hg_has_avatar=1 ORDER BY id DESC LIMIT ?`
-	HGMediaInventoryAvatarSQL      = `SELECT id FROM users WHERE hg_has_avatar=1 AND id<? ORDER BY id DESC LIMIT ?`
+	// 旧头像沿 idx_users_avatar_inventory(hg_has_avatar,id) 倒序限界，最多回表读取 51 行。
+	// 仅本人当前头像提供 URL 给服务层提取文件名；空操作者与其他用户均投影为 NULL。
+	hgMediaInventoryAvatarBaseSQL = `SELECT id,CASE WHEN user_id=NULLIF(?, '') THEN avatar_url END AS owned_avatar_url
+	  FROM users FORCE INDEX (idx_users_avatar_inventory) WHERE hg_has_avatar=1`
+	HGMediaInventoryAvatarFirstSQL = hgMediaInventoryAvatarBaseSQL + ` ORDER BY id DESC LIMIT ?`
+	HGMediaInventoryAvatarSQL      = hgMediaInventoryAvatarBaseSQL + ` AND id<? ORDER BY id DESC LIMIT ?`
+	// 点开头像预览后按 users 主键读取当前引用，最多一行；列表不做逐行点查。
+	HGMediaAdminAvatarRefSQL = `SELECT avatar_url FROM users WHERE id=? AND hg_has_avatar=1 LIMIT 1`
 	// 商城两张图片资产表分别走 PRIMARY(id) 的有界倒序游标，无需联查 SKU、类目或交易，也不读取展示 URL。
 	HGMediaInventoryCommerceFirstSQL = `SELECT id,status FROM commerce_media ORDER BY id DESC LIMIT ?`
 	HGMediaInventoryCommerceSQL      = `SELECT id,status FROM commerce_media WHERE id<? ORDER BY id DESC LIMIT ?`
