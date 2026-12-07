@@ -5,6 +5,7 @@ import (
 	UserJWT "MLC_GO/internal/modules/user/middleware"
 	UserService "MLC_GO/internal/modules/user/service"
 	HGRouter "MLC_GO/internal/pkg/hg_router"
+	SQL "MLC_GO/internal/pkg/mysql/queries"
 	Permission "MLC_GO/internal/pkg/permission"
 	HGResponse "MLC_GO/internal/response"
 	"MLC_GO/internal/response/hgerrors"
@@ -123,7 +124,7 @@ func TestHGInventoryCursorRejectsInvalidAndCrossKind(t *testing.T) {
 	for _, tc := range []struct{ kind, cursor string }{
 		{"invalid", ""},
 		{"image", "video:1:123"},
-		{"", ":5:123"},
+		{"", ":99:123"},
 		{"image", "image:2:123"},
 		{"", ":4:bad-hex"},
 		{"", ":1:1 OR 1=1"},
@@ -161,7 +162,8 @@ func TestHGInventorySourceCursorAndCategory(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT HEX(id),media_type,mime_type,byte_size,state FROM im_private_attachment WHERE media_type=? ORDER BY id DESC LIMIT ?")).
 		WithArgs("image", 3).WillReturnRows(sqlmock.NewRows([]string{"id", "media_type", "mime_type", "byte_size", "state"}).AddRow("0123456789ABCDEF0123456789ABCDEF", "image", "image/png", uint64(100), "ready"))
 	next, err := service.HGInventory(context.Background(), "image", page.NextCursor, 2)
-	if err != nil || len(next.Items) != 1 || next.NextCursor != "" || next.Items[0].Status != "legacy:ready" || next.Items[0].Purpose != "legacy_im" {
+	if err != nil || len(next.Items) != 1 || next.NextCursor != "" || next.Items[0].Status != "legacy:ready" ||
+		next.Items[0].Purpose != "legacy_im" || next.Items[0].Scene != "chat_image" {
 		t.Fatalf("旧 IM 私有附件元数据游标错误: %+v, %v", next, err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -191,9 +193,139 @@ func TestHGInventoryOnlyMarksActorOwnedRows(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"asset_id", "purpose", "mime_type", "file_size", "status", "owned", "undo_until_ms"}).
 			AddRow(hgAdminActionAsset, "chat_audio", "audio/ogg", 100, "deleting", true, 1796200000000).
 			AddRow("019ac000-0000-7000-8000-000000000002", "chat_audio", "audio/ogg", 100, "ready", false, nil))
-	page, err := service.hgInventoryForActor(context.Background(), "current-actor", "audio", "", 1)
+	page, err := service.hgInventoryForActor(context.Background(), "current-actor", hgInventoryFilter{kind: "audio"}, "", 1)
 	if err != nil || len(page.Items) != 1 || !page.Items[0].OwnedByMe || page.Items[0].UndoUntil != 1796200000000 || page.NextCursor == "" {
 		t.Fatalf("未标记当前操作者自己的资源: %+v, %v", page, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHGInventoryPurposeAvatarBeforePagination(t *testing.T) {
+	db, mock := hgMockDB(t)
+	service := &HGService{db: db}
+	filter := hgInventoryFilter{kind: "image", purpose: "user_avatar"}
+	columns := []string{"asset_id", "purpose", "mime_type", "file_size", "status", "owned", "undo_until_ms"}
+	mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaInventoryPurposeKindFirstSQL)).WithArgs("actor", "user_avatar", "image", 3).
+		WillReturnRows(sqlmock.NewRows(columns).AddRow(hgAdminActionAsset, "user_avatar", "image/webp", 123, "ready", true, nil))
+	mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaInventoryAvatarFirstSQL)).WithArgs(2).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(uint64(19)).AddRow(uint64(7)))
+
+	page, err := service.hgInventoryForActor(context.Background(), "actor", filter, "", 2)
+	if err != nil || len(page.Items) != 2 || page.NextCursor != "image:user_avatar:3:19" {
+		t.Fatalf("头像盘点或游标错误: %+v，%v", page, err)
+	}
+	if page.Items[0].Scene != "user_avatar" || page.Items[1].Source != "legacy_avatar" ||
+		page.Items[1].Purpose != "legacy_avatar" || page.Items[1].Scene != "user_avatar" || page.Items[1].OwnedByMe {
+		t.Fatalf("旧头像未归入同一场景，或误授予新媒体能力: %+v", page.Items)
+	}
+	for _, changed := range []hgInventoryFilter{{kind: "image", purpose: "product_main"}, {purpose: "user_avatar"}, {kind: "image"}} {
+		if _, err = service.hgInventoryForActor(context.Background(), "actor", changed, page.NextCursor, 2); !errors.Is(err, HGErrInvalid) {
+			t.Fatalf("复用其他场景/种类的游标: %+v，%v", changed, err)
+		}
+	}
+	mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaInventoryAvatarSQL)).WithArgs(uint64(19), 3).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(uint64(7)))
+	next, err := service.hgInventoryForActor(context.Background(), "actor", filter, page.NextCursor, 2)
+	if err != nil || len(next.Items) != 1 || next.Items[0].ID != "7" || next.NextCursor != "" {
+		t.Fatalf("头像续页错误: %+v，%v", next, err)
+	}
+	if err = mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHGInventoryPurposeSeparateCommerceAndCategorySources(t *testing.T) {
+	db, mock := hgMockDB(t)
+	service := &HGService{db: db}
+	columns := []string{"asset_id", "purpose", "mime_type", "file_size", "status", "owned", "undo_until_ms"}
+	mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaInventoryPurposeFirstSQL)).WithArgs("actor", "product_main", 3).
+		WillReturnRows(sqlmock.NewRows(columns))
+	mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaInventoryMallFirstSQL)).WithArgs(3).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(uint64(9), 2))
+	mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaInventoryCommerceFirstSQL)).WithArgs(2).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(uint64(9), 1).AddRow(uint64(2), 2))
+	filter := hgInventoryFilter{purpose: "product_main"}
+	page, err := service.hgInventoryForActor(context.Background(), "actor", filter, "", 2)
+	if err != nil || len(page.Items) != 2 || page.Items[0].Source != "legacy_mall" || page.Items[1].Source != "legacy_commerce" ||
+		page.Items[0].Scene != "product_main" || page.Items[1].Scene != "product_main" || page.NextCursor != ":product_main:5:9" {
+		t.Fatalf("商品主图未按来源与场景收敛: %+v，%v", page, err)
+	}
+	mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaInventoryCommerceSQL)).WithArgs(uint64(9), 3).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(uint64(2), 2))
+	next, err := service.hgInventoryForActor(context.Background(), "actor", filter, page.NextCursor, 2)
+	if err != nil || len(next.Items) != 1 || next.Items[0].ID != "2" || next.NextCursor != "" {
+		t.Fatalf("人民币商品图续页失败: %+v，%v", next, err)
+	}
+	mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaInventoryPurposeKindFirstSQL)).WithArgs("actor", "category_image", "image", 3).
+		WillReturnRows(sqlmock.NewRows(columns))
+	mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaInventoryCategoryFirstSQL)).WithArgs(3).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(uint64(6), 2))
+	categories, err := service.hgInventoryForActor(context.Background(), "actor", hgInventoryFilter{kind: "image", purpose: "category_image"}, "", 2)
+	if err != nil || len(categories.Items) != 1 || categories.Items[0].Source != "legacy_commerce_category" ||
+		categories.Items[0].Scene != "category_image" || categories.Items[0].Kind != "image" {
+		t.Fatalf("类目图混入商品主图，或无法独立盘点: %+v，%v", categories, err)
+	}
+	if err = mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHGInventoryPurposeHTTPValidation(t *testing.T) {
+	db, mock := hgMockDB(t)
+	handler := HGNewHandler(&HGService{db: db})
+	request := func(query string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, hgBasePath+"/admin/assets/list?"+query, nil)
+		ctx := context.WithValue(req.Context(), UserJWT.UserIDKey, &UserService.HGClaims{UserID: "actor-fixture"})
+		w := httptest.NewRecorder()
+		handler.HGInventoryList(w, req.WithContext(ctx))
+		return w
+	}
+	for _, query := range []string{
+		"kind=image&purpose=USER_AVATAR", "purpose=user_avatar&purpose=product_main",
+		"purpose=user_avatar&cursor=image%3A3%3A20&kind=image", "purpose=bad%ZZ", "purpose=user_avatar&limit=51",
+	} {
+		if w := request(query); w.Code != http.StatusBadRequest {
+			t.Errorf("%s 未按参数错误处理: %d", query, w.Code)
+		}
+	}
+	mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaInventoryPurposeKindFirstSQL)).WithArgs("actor-fixture", "user_avatar", "video", 21).
+		WillReturnRows(sqlmock.NewRows([]string{"asset_id", "purpose", "mime_type", "file_size", "status", "owned", "undo_until_ms"}))
+	w := request("kind=video&purpose=user_avatar&cursor=&limit=20")
+	var response struct {
+		Result HGInventoryPage `json:"result"` // 未协商业务媒体类型时旧协议的成功负载。
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil ||
+		w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" ||
+		response.Result.Items == nil || len(response.Result.Items) != 0 {
+		t.Fatalf("合法但无匹配的交集未返回空页: %d %s", w.Code, w.Body)
+	}
+	for _, sql := range []string{
+		SQL.HGMediaInventoryNewKindFirstSQL, SQL.HGMediaInventoryMallFirstSQL,
+		SQL.HGMediaInventoryAvatarFirstSQL, SQL.HGMediaInventoryIMKindFirstSQL,
+	} {
+		expect := mock.ExpectQuery(regexp.QuoteMeta(sql))
+		switch sql {
+		case SQL.HGMediaInventoryNewKindFirstSQL:
+			expect.WithArgs("actor-fixture", "image", 2).WillReturnRows(sqlmock.NewRows([]string{"asset_id", "purpose", "mime_type", "file_size", "status", "owned", "undo_until_ms"}))
+		case SQL.HGMediaInventoryIMKindFirstSQL:
+			expect.WithArgs("image", 2).WillReturnRows(sqlmock.NewRows([]string{"id", "media_type", "mime_type", "file_size", "state"}))
+		default:
+			expect.WithArgs(2).WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
+		}
+	}
+	mock.ExpectQuery(regexp.QuoteMeta(SQL.HGMediaInventoryCommerceFirstSQL)).WithArgs(2).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(uint64(6), 2).AddRow(uint64(5), 1))
+	w = request("kind=image&purpose=&cursor=&limit=1")
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || w.Code != http.StatusOK ||
+		len(response.Result.Items) != 1 || response.Result.Items[0].Source != "legacy_commerce" ||
+		response.Result.NextCursor != "image::5:6" {
+		t.Fatalf("空场景应按种类筛选并包含新增来源: %d %s", w.Code, w.Body)
+	}
+	w = request("kind=image&cursor=image%3A%3A5%3A6&limit=1")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("旧请求不能复用新版盘点来源的游标: %d %s", w.Code, w.Body)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)

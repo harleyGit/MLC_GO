@@ -85,6 +85,14 @@ const (
 	HGMediaInventoryNewAllSQL       = hgMediaInventoryColumnsSQL + ` WHERE asset_id<? ORDER BY asset_id DESC LIMIT ?`
 	HGMediaInventoryNewKindFirstSQL = hgMediaInventoryColumnsSQL + ` WHERE media_kind=? ORDER BY asset_id DESC LIMIT ?`
 	HGMediaInventoryNewKindSQL      = hgMediaInventoryColumnsSQL + ` WHERE media_kind=? AND asset_id<? ORDER BY asset_id DESC LIMIT ?`
+	// 场景单选与场景+种类分别走 000104 的复合索引，等值前缀后再按 asset_id 限界倒序。
+	// 索引未部署时报错，不退化为扫描媒体表后过滤；未按场景筛选的旧请求不依赖新增索引。
+	hgMediaInventoryPurposeSQL          = hgMediaInventoryColumnsSQL + ` FORCE INDEX (idx_media_inventory_purpose) WHERE purpose=?`
+	hgMediaInventoryPurposeKindSQL      = hgMediaInventoryColumnsSQL + ` FORCE INDEX (idx_media_inventory_purpose_kind) WHERE purpose=? AND media_kind=?`
+	HGMediaInventoryPurposeFirstSQL     = hgMediaInventoryPurposeSQL + ` ORDER BY asset_id DESC LIMIT ?`
+	HGMediaInventoryPurposeNextSQL      = hgMediaInventoryPurposeSQL + ` AND asset_id<? ORDER BY asset_id DESC LIMIT ?`
+	HGMediaInventoryPurposeKindFirstSQL = hgMediaInventoryPurposeKindSQL + ` ORDER BY asset_id DESC LIMIT ?`
+	HGMediaInventoryPurposeKindNextSQL  = hgMediaInventoryPurposeKindSQL + ` AND asset_id<? ORDER BY asset_id DESC LIMIT ?`
 	// 旧商品与视频均按 PRIMARY(id) 游标；视频源只对应 video 类型，商品图片只对应 image。
 	HGMediaInventoryMallFirstSQL  = `SELECT id,status FROM mall_product_image ORDER BY id DESC LIMIT ?`
 	HGMediaInventoryMallSQL       = `SELECT id,status FROM mall_product_image WHERE id<? ORDER BY id DESC LIMIT ?`
@@ -93,6 +101,11 @@ const (
 	// 旧头像走 idx_users_avatar_inventory(hg_has_avatar,id)，只读是否存在，不返回 avatar_url 或用户标识。
 	HGMediaInventoryAvatarFirstSQL = `SELECT id FROM users WHERE hg_has_avatar=1 ORDER BY id DESC LIMIT ?`
 	HGMediaInventoryAvatarSQL      = `SELECT id FROM users WHERE hg_has_avatar=1 AND id<? ORDER BY id DESC LIMIT ?`
+	// 商城两张图片资产表分别走 PRIMARY(id) 的有界倒序游标，无需联查 SKU、类目或交易，也不读取展示 URL。
+	HGMediaInventoryCommerceFirstSQL = `SELECT id,status FROM commerce_media ORDER BY id DESC LIMIT ?`
+	HGMediaInventoryCommerceSQL      = `SELECT id,status FROM commerce_media WHERE id<? ORDER BY id DESC LIMIT ?`
+	HGMediaInventoryCategoryFirstSQL = `SELECT id,status FROM commerce_category_media ORDER BY id DESC LIMIT ?`
+	HGMediaInventoryCategorySQL      = `SELECT id,status FROM commerce_category_media WHERE id<? ORDER BY id DESC LIMIT ?`
 	// 旧私有 IM 仅返回类别/声明 MIME/大小/审核状态；无类别走 PRIMARY(id)，按类别走 idx_im_inventory_type。
 	HGMediaInventoryIMAllFirstSQL  = `SELECT HEX(id),media_type,mime_type,byte_size,state FROM im_private_attachment ORDER BY id DESC LIMIT ?`
 	HGMediaInventoryIMAllSQL       = `SELECT HEX(id),media_type,mime_type,byte_size,state FROM im_private_attachment WHERE id<UNHEX(?) ORDER BY id DESC LIMIT ?`

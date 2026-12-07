@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 )
@@ -123,19 +124,19 @@ func (h *HGHandler) HGOwnerDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 // HGInventoryList 全平台新旧媒体只读盘点；RouteSpec 先验证活动管理员和 media:inventory:read。
-// kind=空/image/video/audio/file，limit 默认 20、最大 50；游标绑定种类并限制长度。
+// kind 和 purpose 均可省略或组合；limit 默认 20、最大 50，游标绑定整组筛选。
 func (h *HGHandler) HGInventoryList(w http.ResponseWriter, r *http.Request) {
 	actor, ok := h.hgUser(w, r)
 	if !ok {
 		return
 	}
-	query := r.URL.Query()
-	if len(query) > 3 || len(query["kind"]) > 1 || len(query["cursor"]) > 1 || len(query["limit"]) > 1 {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
 		hgFail(w, r, HGErrInvalid)
 		return
 	}
-	for key := range query {
-		if key != "kind" && key != "cursor" && key != "limit" {
+	for key, values := range query {
+		if len(values) != 1 || (key != "kind" && key != "purpose" && key != "cursor" && key != "limit") {
 			hgFail(w, r, HGErrInvalid)
 			return
 		}
@@ -149,13 +150,15 @@ func (h *HGHandler) HGInventoryList(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = parsed
 	}
-	if !hgInventoryKindValid(query.Get("kind")) || len(query.Get("cursor")) > 90 {
+	filter := hgInventoryFilter{kind: query.Get("kind"), purpose: query.Get("purpose"), sceneAware: query.Has("purpose")}
+	cursor := query.Get("cursor")
+	if !filter.valid() || len(cursor) > 90 {
 		hgFail(w, r, HGErrInvalid)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	page, err := h.service.hgInventoryForActor(ctx, actor, query.Get("kind"), query.Get("cursor"), limit)
+	page, err := h.service.hgInventoryForActor(ctx, actor, filter, cursor, limit)
 	if err != nil {
 		hgFail(w, r, err)
 		return
