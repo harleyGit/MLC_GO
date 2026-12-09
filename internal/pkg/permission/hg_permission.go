@@ -71,7 +71,7 @@ const (
 	HGNotificationSendApprove     HGPermission = "notification:send:approve"     // 审批另一位管理员的定时或营销任务。
 	HGMediaInventoryRead          HGPermission = "media:inventory:read"          // 全平台新旧媒体元数据只读盘点；不授予内容读取或删除。
 	HGMediaAssetPreview           HGPermission = "media:asset:preview"           // 管理预览独立授权；仍须校验审核状态、用途和归属。
-	HGMediaAssetDelete            HGPermission = "media:asset:delete"            // 单个无引用新资源的异步清理；不授予旧链路删除权限。
+	HGMediaAssetDelete            HGPermission = "media:asset:delete"            // 单个无引用新资源的异步清理；旧资源须另经入口、本人归属及业务状态校验。
 	HGMediaSceneRead              HGPermission = "media:scene:read"              // 查阅文件场景及规划配置。
 	HGMediaSceneWrite             HGPermission = "media:scene:write"             // 创建、修改、停用文件场景；不授予存储访问。
 )

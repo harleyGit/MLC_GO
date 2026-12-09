@@ -92,14 +92,18 @@ func hgInventoryOnlyRoutes(h *HGHandler) []HGRouter.RouteSpec {
 }
 
 func hgInventoryRoutes(h *HGHandler) []HGRouter.RouteSpec {
-	var inventory, hgAvatarPreview http.HandlerFunc
+	var inventory, hgAvatarPreview, hgLegacyImageDelete, hgLegacyIMDelete http.HandlerFunc
 	if h != nil {
 		inventory = h.HGInventoryList
 		hgAvatarPreview = h.hgAdminAvatarPreview
+		hgLegacyImageDelete = h.hgAdminLegacyImageDelete
+		hgLegacyIMDelete = h.hgAdminLegacyIMDelete
 	}
 	return []HGRouter.RouteSpec{
 		HGRouter.NewRouteSpec("media", http.MethodGet, hgBasePath, "/admin/assets/list", true, "管理端分页盘点新旧媒体元数据，不授予下载或删除", inventory, Permission.HGMediaInventoryRead),
 		HGRouter.NewRouteSpec("media", http.MethodGet, hgBasePath, "/admin/avatars/preview", true, "管理端预览用户当前保存的站内头像", hgAvatarPreview, Permission.HGMediaInventoryRead, Permission.HGMediaAssetPreview),
+		HGRouter.NewRouteSpec("media", http.MethodPost, hgBasePath, "/admin/legacy-images/delete", true, "清理本人无引用商城旧图片", hgLegacyImageDelete, Permission.HGMediaInventoryRead, Permission.HGMediaAssetDelete, Permission.HGMallMerchantReview, Permission.HGMallProductCreate),
+		HGRouter.NewRouteSpec("media", http.MethodPost, hgBasePath, "/admin/legacy-im/delete", true, "清理本人已撤销且无引用的旧 IM 附件", hgLegacyIMDelete, Permission.HGMediaInventoryRead, Permission.HGMediaAssetDelete),
 	}
 }
 
@@ -113,13 +117,21 @@ func HGConfigured() bool { return os.Getenv("MLC_MEDIA_S3_ENDPOINT") != "" }
 
 // HGRegister 从进程环境读取受信配置；密钥不得写入配置文件、日志或 API 响应。
 func HGRegister(db *sql.DB) (*HGRuntime, error) {
+	hgIMCleanup, hgErr := hgConfigureLegacyIMCleanup()
+	if hgErr != nil {
+		return nil, hgErr
+	}
+	hgImages, hgErr := hgConfigureLegacyImageCleanup()
+	if hgErr != nil {
+		return nil, hgErr
+	}
 	if !HGConfigured() {
 		if db == nil {
 			return nil, errors.New("媒体盘点数据库未配置")
 		}
 		// 盘点与场景配置继续可用；上传入口经过鉴权后返回停用响应。
 		authorizer := IAM.NewHGAssetAuthorizer(IAM.NewHGService(IAM.NewHGRepository(db)))
-		HGHandlerRegistry.RegisterModule(&HGInventoryModule{handler: HGNewHandler(&HGService{db: db}), authorizer: authorizer})
+		HGHandlerRegistry.RegisterModule(&HGInventoryModule{handler: HGNewHandler(&HGService{db: db, hgInventoryReferenceChecks: true, hgLegacyImages: hgImages, hgLegacyIMCleanup: hgIMCleanup}), authorizer: authorizer})
 		return nil, nil
 	}
 	bucket := os.Getenv("MLC_MEDIA_S3_BUCKET")
@@ -156,6 +168,9 @@ func HGRegister(db *sql.DB) (*HGRuntime, error) {
 	if err != nil {
 		return nil, err
 	}
+	service.hgInventoryReferenceChecks = true
+	service.hgLegacyImages = hgImages
+	service.hgLegacyIMCleanup = hgIMCleanup
 	url, token := os.Getenv("MLC_MEDIA_REVIEW_URL"), os.Getenv("MLC_MEDIA_REVIEW_TOKEN")
 	if url == "" || token == "" {
 		return nil, errors.New("可信媒体审核服务未配置")

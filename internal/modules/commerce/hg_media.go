@@ -148,7 +148,7 @@ func (s *HGMediaStore) HGUnusedCategoryImages(ctx context.Context, user string) 
 	return urls, rows.Err()
 }
 
-// HGDeleteUnusedCategoryImage 仅允许上传者删除未绑定的类目图片，存储失败恢复可重试状态。
+// HGDeleteUnusedCategoryImage 仅允许上传者删除未绑定的类目图片，存储结果未知时保留删除中供重试。
 func (s *HGMediaStore) HGDeleteUnusedCategoryImage(ctx context.Context, user, url string) error {
 	if user == "" || url == "" || len(url) > 1024 {
 		return ErrHGInvalid
@@ -164,9 +164,7 @@ func (s *HGMediaStore) HGDeleteUnusedCategoryImage(ctx context.Context, user, ur
 		return err
 	}
 	if err := s.uploader.DeleteFileContext(ctx, key); err != nil {
-		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_, _ = s.db.ExecContext(cleanup, q.HGCommerceCategoryMediaUndoDeleteSQL, url, url, user)
+		// 另一个清理请求可能已删原图，不能恢复成可挂接状态。
 		return err
 	}
 	cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -212,9 +210,7 @@ func (s *HGMediaStore) HGDeleteUnused(ctx context.Context, user, url string) err
 		return err
 	}
 	if err := s.uploader.DeleteFileContext(ctx, key); err != nil {
-		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_, _ = s.db.ExecContext(cleanup, q.HGCommerceMediaUndoDeleteSQL, url, url, user)
+		// 保留删除中以识别“文件已删除但响应丢失”的幂等重试。
 		return err
 	}
 	cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)

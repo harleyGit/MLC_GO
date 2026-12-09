@@ -141,9 +141,7 @@ func (s *HGImageStore) HGDeleteUnusedImage(ctx context.Context, user, url string
 		return err
 	}
 	if err := s.uploader.DeleteFileContext(ctx, key); err != nil {
-		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_, _ = s.db.ExecContext(cleanup, q.HGMallImageUndoDeleteSQL, url, url, user)
+		// 删除结果不明或另一入口正在清理时，禁止重新绑定已可能消失的文件。
 		return err
 	}
 	return hgOne(s.db.ExecContext(ctx, q.HGMallImageFinishDeleteSQL, url, url, user))

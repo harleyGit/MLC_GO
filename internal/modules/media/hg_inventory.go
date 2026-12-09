@@ -13,26 +13,30 @@ import (
 
 // HGInventoryItem 是管理端元数据盘点协议；旧来源只报告记录，不授予对象读取、引用或迁移权限。
 type HGInventoryItem struct {
-	Source    string `json:"source"`                  // new 或 legacy_* 来源；每一来源独立按主键倒序分页。
-	ID        string `json:"id"`                      // 来源内主键（新资源 UUID、旧 IM 十六进制 ID 或旧表数字 ID），不可用于跨来源操作。
-	Kind      string `json:"kind"`                    // image/video/audio/file；由 MIME 或旧来源分类，不代表审核通过。
-	Purpose   string `json:"purpose"`                 // 新媒体实际业务用途；旧来源继续返回历史 legacy_* 标记，保持协议兼容。
-	Scene     string `json:"scene"`                   // 盘点场景，可作为 purpose 筛选值；旧来源映射为可比较的业务场景，不构成上传权限。
-	MIME      string `json:"mime_type"`               // 声明 MIME；旧头像/商品没有此字段时为空，不能据此预览。
-	Size      uint64 `json:"file_size"`               // 已登记字节数；旧头像/商品未知时为零，不表示空文件。
-	Status    string `json:"status"`                  // 新媒体状态或 legacy: 原来源状态；旧状态绝不等同新媒体 ready。
-	OwnedByMe bool   `json:"owned_by_me,omitempty"`   // 仅本人新资源或本人当前头像为真；标记不授予操作权限。
-	FileName  string `json:"file_name,omitempty"`     // 仅本人当前头像的系统上传文件名；外链或未识别路径省略，不含 URL。
-	UndoUntil int64  `json:"undo_until_ms,omitempty"` // 管理删除的撤销截止 Unix 毫秒；不适用或已过期时不返回。
+	Source        string `json:"source"`                            // new 或 legacy_* 来源；每一来源独立按主键倒序分页。
+	ID            string `json:"id"`                                // 来源内主键（新资源 UUID、旧 IM 十六进制 ID 或旧表数字 ID），不可用于跨来源操作。
+	Kind          string `json:"kind"`                              // image/video/audio/file；由 MIME 或旧来源分类，不代表审核通过。
+	Purpose       string `json:"purpose"`                           // 新媒体实际业务用途；旧来源继续返回历史 legacy_* 标记，保持协议兼容。
+	Scene         string `json:"scene"`                             // 盘点场景，可作为 purpose 筛选值；旧来源映射为可比较的业务场景，不构成上传权限。
+	MIME          string `json:"mime_type"`                         // 声明 MIME；旧头像/商品没有此字段时为空，不能据此预览。
+	Size          uint64 `json:"file_size"`                         // 已登记字节数；旧头像/商品未知时为零，不表示空文件。
+	Status        string `json:"status"`                            // 新媒体状态或 legacy: 原来源状态；旧状态绝不等同新媒体 ready。
+	OwnedByMe     bool   `json:"owned_by_me,omitempty"`             // 本人新资源、当前头像、登记的旧商城图或旧 IM 附件为真；不授予权限。
+	FileName      string `json:"file_name,omitempty"`               // 仅本人当前头像的系统上传文件名；外链或未识别路径省略，不含 URL。
+	UndoUntil     int64  `json:"undo_until_ms,omitempty"`           // 管理删除的撤销截止 Unix 毫秒；不适用或已过期时不返回。
+	Reference     string `json:"reference_status"`                  // referenced 已关联业务、unreferenced 未见权威引用、unknown 无法确认；不代表可删除。
+	LegacyIMReady bool   `json:"legacy_im_cleanup_ready,omitempty"` // 旧 IM 已封存、撤销且无活跃上传或审核；仍须检查引用、归属和环境。
 }
 
 // HGInventoryPage 按固定来源顺序逐来源主键倒序游标分页；next_cursor 为空表示已遍历已知来源。
 type HGInventoryPage struct {
-	Items           []HGInventoryItem `json:"items"`                    // 最多 50 条；仅含只读非敏感元数据。
-	NextCursor      string            `json:"next_cursor"`              // 绑定种类、场景、来源序号与上次主键；变更任一筛选必须回到首页。
-	PreviewOn       bool              `json:"preview_available"`        // 服务端是否配置新媒体封存读取身份；不代表当前管理员获授权。
-	AvatarPreviewOn bool              `json:"avatar_preview_available"` // 旧头像预览入口已注册，独立于封存读取，不代表权限或文件存在。
-	DeleteOn        bool              `json:"delete_available"`         // 服务端是否启用后台清理；不代表单个资源可以删除。
+	Items               []HGInventoryItem `json:"items"`                                   // 最多 50 条；仅含只读非敏感元数据。
+	NextCursor          string            `json:"next_cursor"`                             // 绑定种类、场景、来源序号与上次主键；变更任一筛选必须回到首页。
+	PreviewOn           bool              `json:"preview_available"`                       // 服务端是否配置新媒体封存读取身份；不代表当前管理员获授权。
+	AvatarPreviewOn     bool              `json:"avatar_preview_available"`                // 旧头像预览入口已注册，独立于封存读取，不代表权限或文件存在。
+	LegacyImageDeleteOn bool              `json:"legacy_image_delete_available,omitempty"` // 已启用受控旧商城图片清理，不代表所有来源可删。
+	LegacyIMDeleteOn    bool              `json:"legacy_im_delete_available,omitempty"`    // 已配置隔离旧 IM 清理存储，实际成功仍须确认对象已清除。
+	DeleteOn            bool              `json:"delete_available"`                        // 服务端是否启用后台清理；不代表单个资源可以删除。
 }
 
 // 前五个序号已用于无场景的旧游标；新来源只追加，不能插入或重排。
@@ -165,6 +169,8 @@ func (s *HGService) hgInventoryForActor(ctx context.Context, actor string, filte
 	}
 	page.PreviewOn, page.DeleteOn = s.previewRead != nil, s.sealed != nil
 	page.AvatarPreviewOn = true // 两种媒体路由组均注册站内头像预览。
+	page.LegacyImageDeleteOn = s.hgLegacyImages != nil
+	page.LegacyIMDeleteOn = s.hgLegacyIMCleanup != nil
 	source, bound, err := filter.decodeCursor(cursor)
 	if err != nil {
 		return page, err
@@ -190,6 +196,9 @@ func (s *HGService) hgInventoryForActor(ctx context.Context, actor string, filte
 			}
 		}
 		page.Items = page.Items[:limit]
+	}
+	if s.hgInventoryReferenceChecks {
+		s.hgAnnotateInventoryReferences(ctx, actor, page.Items)
 	}
 	return page, nil
 }
@@ -303,7 +312,7 @@ func (s *HGService) hgInventorySource(ctx context.Context, source int, actor, ki
 }
 
 func hgScanInventoryRow(rows *sql.Rows, source int) (HGInventoryItem, error) {
-	item := HGInventoryItem{Source: hgInventorySources[source]}
+	item := HGInventoryItem{Source: hgInventorySources[source], Reference: hgInventoryReferenceUnknown}
 	var id uint64
 	var status string
 	switch source {
@@ -329,7 +338,8 @@ func hgScanInventoryRow(rows *sql.Rows, source int) (HGInventoryItem, error) {
 		if item.OwnedByMe {
 			item.FileName = hgLegacyAvatarFileName(hgOwnedAvatarURL.String)
 		}
-		status = "unverified" // 用户资料持有头像，不表示隔离审核已完成。
+		item.Reference = hgInventoryReferenced // 盘点头像来自 users 当前引用，不是历史文件登记。
+		status = "unverified"                  // 用户资料持有头像，不表示隔离审核已完成。
 	case hgInventoryIM:
 		if err := rows.Scan(&item.ID, &item.Kind, &item.MIME, &item.Size, &status); err != nil {
 			return item, err

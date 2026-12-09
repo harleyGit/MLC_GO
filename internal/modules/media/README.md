@@ -26,6 +26,8 @@
 | `GET /api/v1/media/admin/assets/download?asset_id=...` | 另需全局 `media:asset:preview` 和封存读取身份。只为原上传者签发已审核且无业务绑定的 `chat_file`（PDF/ZIP）或 `support_evidence`（PDF）封存附件，返回 `download_url`、`mime_type`、`expires_in`（30 秒）。对象存储以附件方式响应，不开放实名认证文件或旧 IM。 |
 | `POST /api/v1/media/admin/assets/delete` | 另需全局 `media:asset:delete` 和清理 worker；JSON `{ "asset_id": "..." }`。仅接受用途、会话和对象归属一致、无业务引用且已结束审核的合规新资源；音视频草稿限本人，普通附件仅限上述下载用途且为本人已审核资源；已解绑的资源仍保留 24 小时保护期。 |
 | `POST /api/v1/media/admin/assets/delete/undo` | 权限及资源范围同删除；JSON `{ "asset_id": "...", "undo_until_ms": 1796200000000 }`，截止 Unix 毫秒从删除响应或管理列表取得。数据库时间未到期、两项任务均未领取时，恢复原 `ready` 或 `failed`；过期、已领取或无可撤销申请返回 `409`。 |
+| `POST /api/v1/media/admin/legacy-images/delete` | 显式启用的隔离 debug 才支持。需全局 `media:inventory:read`、`media:asset:delete`、`mall:merchant:review`、`mall:product:create`，仅清理本人未绑定的 M 币商品图、人民币商品图或商城类目图。只接收 `source` 和数字字符串 `id`。 |
+| `POST /api/v1/media/admin/legacy-im/delete` | 显式启用的隔离 debug 才支持。需全局 `media:inventory:read`、`media:asset:delete`，只清理本人已撤销、已封存、无消息引用且直传与审核期限已结束的旧 IM 附件。仅接收列表给出的 `id`；不授权预览或下载。 |
 
 API Guard 目前只支持固定路径；变更为文档示例中的 `{id}` 路径前，必须一并改造 Guard 并测试动态路径认证。`ready` 需要受信审核器返回与申请一致的 MIME、SHA256、大小、宽高/时长和指定封存键，并由服务器再次 HEAD 校验封存对象长度；真实字节内容的审核责任仍在外部审核器。
 
@@ -34,9 +36,17 @@ API Guard 目前只支持固定路径；变更为文档示例中的 `{id}` 路�
 - 例如 `GET /api/v1/media/admin/assets/list?kind=image&purpose=user_avatar&cursor=&limit=20`。列表 `scene` 是可传回 `purpose` 的场景编码，响应中旧记录的 `purpose` 保留原值。换种类或场景时须用空游标从首页开始，同一组筛选内将 `next_cursor` 原样回传。只按种类筛选并包含新增来源时传 `purpose=`；省略该参数的旧客户端仍取得原有来源，旧游标仍有效。
 - `user_avatar` 同时查询新媒体和 `users` 中已保存的当前头像，不枚举用户换下的旧头像。本人资料头像仍为 `legacy_avatar`，会标记 `owned_by_me: true`；识别到系统本地上传文件时附带 `file_name`，不返回 URL。其他用户不返回这两个字段，外链不返回文件名。`product_main` 同时查询新媒体、M 币和人民币商家图片登记；`category_image` 查询商城类目图片登记。视频与 IM 旧资源按其确定的场景归类。旧记录按各自来源主键倒序，不是跨来源的上传时间排序；未保存的本地选图不会出现在列表。
 - 场景与种类在分页前生效。部署场景筛选前，在获准环境应用 `000104_media_inventory_purpose`，先建 `(purpose,asset_id)` 和 `(purpose,media_kind,asset_id)` 索引再部署应用。新增索引会增加资产写入成本；需核对磁盘、建索引期间的写入延迟和复制积压。不回填、迁移或公开旧文件，除独立站内头像预览外，旧记录仍只能看元数据。
-- `avatar_preview_available` 与新媒体的 `preview_available` 独立，只表示头像预览入口已注册。点击时按 `users.id` 点查当前引用，只读取 `uploads/user` 下受支持的普通图片；拒绝外链、链接文件和其他上传目录。无头像、文件丢失或不符合要求返回 `404`。头像不经新媒体审核链路，原有上传、公开静态服务、旧资源下载与删除权限均不变。
+- `avatar_preview_available` 与新媒体的 `preview_available` 独立，只表示头像预览入口已注册。点击时按 `users.id` 点查当前引用，只读取 `uploads/user` 下受支持的普通图片；拒绝外链、链接文件和其他上传目录。无头像、文件丢失或不符合要求返回 `404`。
+- 列表 `reference_status` 为 `referenced`、`unreferenced` 或 `unknown`，只按当前返回页面至多 50 个主键对各自权威关联做有界批查，不从列表返回文件路径、聊天会话或他人的账号。查询失败、无历史登记或无法确认时保留 `unknown`。未引用不等于可删；写入入口始终再次校验归属、状态及引用。
 
-发布管理操作前须在获准环境应用 `000089_media_admin_actions`，仅向活动超级管理员引导独立权限。新媒体的管理预览、下载和删除仅在启用 S3 时挂载。管理删除先返回 `deleting`，15 分钟内可撤销，撤销原子移除两件任务且不访问 S3；原上传会话有效期不变，原自动过期策略继续生效。更新前已受理、未记录原状态的请求不提供撤销。到期后后台清理隔离和封存对象；两项都成功且无业务引用后才硬删除 `media_assets` 主记录，保留已终结的会话、任务和 IAM 审计。重复提交不延长窗口，历史已完成的管理删除可按原 `asset_id` 重提补删主记录，不批量回填。自动过期仍只标记 `deleted`。签名预览不能即时撤销；浏览器音视频分段请求须在签名有效期内，超时需重新打开。旧来源资源必须由各业务按原授权处理。
+发布管理操作前须在获准环境应用 `000089_media_admin_actions`，仅向活动超级管理员引导独立权限。新媒体的管理预览、下载和删除仅在启用 S3 时挂载。管理删除先返回 `deleting`，15 分钟内可撤销，撤销原子移除两件任务且不访问 S3；原上传会话有效期不变，原自动过期策略继续生效。更新前已受理、未记录原状态的请求不提供撤销。到期后后台清理隔离和封存对象；两项都成功且无业务引用后才硬删除 `media_assets` 主记录，保留已终结的会话、任务和 IAM 审计。重复提交不延长窗口，历史已完成的管理删除可按原 `asset_id` 重提补删主记录，不批量回填。自动过期仍只标记 `deleted`。签名预览不能即时撤销；浏览器音视频分段请求须在签名有效期内，超时需重新打开。
+
+### 旧资源定点清理边界
+
+- 当前头像是 `users` 的在用引用；保存新头像先写新文件，再替换资料。旧头像没有独立的历史归属/引用记录，不扫描头像目录猜测归属或物理删除。旧视频还没有可信的分 P 解绑及派生文件清理链路：找到稿件就标记已引用，否则无法确认，不从盘点删除文件或稿件。
+- `MLC_MEDIA_LEGACY_LOCAL_IMAGE_CLEANUP=true` 只用于已确认 `uploads` 与原上传者使用同一份实际数据的单节点 debug 本地存储。`MLC_MEDIA_LEGACY_S3_IMAGE_CLEANUP=true` 则要求原业务配置使用独立非版本 S3 商城桶，并配置仅限商城图片前缀的 `MLC_MEDIA_LEGACY_S3_IMAGE_CLEANUP_ACCESS_KEY` / `MLC_MEDIA_LEGACY_S3_IMAGE_CLEANUP_SECRET_KEY`。清理前按主键抢占原业务的删除中状态并审计；事务提交后删除且确认同一存储中的原图，再删除资源登记。失败保持不可绑定，可由同一上传者按 ID 重试。不要在仍有旧二进制可把删除中恢复为可绑定的节点上启用。
+- `MLC_MEDIA_LEGACY_IM_CLEANUP=true` 只用于 IM 与新媒体分别使用独立桶的隔离 debug。`MLC_MEDIA_LEGACY_IM_CLEANUP_ACCESS_KEY` / `MLC_MEDIA_LEGACY_IM_CLEANUP_SECRET_KEY` 专用于旧 IM 桶版本检查、定向删除和确证两个对象不存在，不复用上传或审核身份。S3 版本化、共享桶、确认对象不存在受限（如 HEAD 返回 403）、存储故障或未配置时均失败关闭。只删除 `im_private_attachment` 资产登记，保留消息和审计。
+- 两类旧清理默认关闭，不自动迁移、不自动授予任何角色、不批量扫描或删除。旧资源成功清理不可撤销；重新绑定、创建消息和实际数据验收必须使用各业务入口及获准环境。
 
 ## 事务与后台
 
