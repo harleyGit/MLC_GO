@@ -47,7 +47,8 @@ type hgLockedAsset struct {
 	session string // 会话状态 ready/attached；其他状态不可引用。
 }
 
-func (s *HGService) hgLockReferenceAssets(ctx context.Context, tx *sql.Tx, ids ...string) (map[string]hgLockedAsset, error) {
+// hgLockReferenceAssets 只允许业务已绑定的旧槽清理已永久删除的资产引用，不允许把其作为新资源绑定。
+func (s *HGService) hgLockReferenceAssets(ctx context.Context, tx *sql.Tx, hgAllowRemoved string, ids ...string) (map[string]hgLockedAsset, error) {
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
 	statuses := make(map[string]hgLockedAsset, len(ids))
 	for _, id := range ids {
@@ -65,7 +66,15 @@ func (s *HGService) hgLockReferenceAssets(ctx context.Context, tx *sql.Tx, ids .
 			continue
 		}
 		data := statuses[id]
-		if err := tx.QueryRowContext(ctx, SQL.HGMediaReferenceAssetSQL, id).Scan(&data.owner, &data.purpose, &data.status); err != nil {
+		err := tx.QueryRowContext(ctx, SQL.HGMediaReferenceAssetSQL, id).Scan(&data.owner, &data.purpose, &data.status)
+		if errors.Is(err, sql.ErrNoRows) && id == hgAllowRemoved && data.session == "deleted" {
+			if err = tx.QueryRowContext(ctx, SQL.HGMediaRemovedReferenceOwnerSQL, id).Scan(&data.owner, &data.purpose); err != nil {
+				return nil, err
+			}
+			statuses[id] = data
+			continue
+		}
+		if err != nil {
 			return nil, err
 		}
 		if data.status != "ready" || data.session != "ready" && data.session != "attached" {
@@ -93,7 +102,11 @@ func (s *HGService) HGReplaceReferenceTx(ctx context.Context, tx *sql.Tx, cmd HG
 	if old != cmd.ExpectedOld {
 		return HGErrConflict
 	}
-	statuses, err := s.hgLockReferenceAssets(ctx, tx, cmd.AssetID, old)
+	hgAllowRemoved := old // 若新旧 ID 相同，仍需证明资源可用，不能恢复删除资产的使用。
+	if old == cmd.AssetID {
+		hgAllowRemoved = ""
+	}
+	statuses, err := s.hgLockReferenceAssets(ctx, tx, hgAllowRemoved, cmd.AssetID, old)
 	if err != nil {
 		return err
 	}
@@ -167,7 +180,7 @@ func (s *HGService) HGDetachReferenceTx(ctx context.Context, tx *sql.Tx, cmd HGR
 	if old != cmd.ExpectedOld || old == "" {
 		return HGErrConflict
 	}
-	statuses, err := s.hgLockReferenceAssets(ctx, tx, old)
+	statuses, err := s.hgLockReferenceAssets(ctx, tx, old, old)
 	if err != nil {
 		return err
 	}

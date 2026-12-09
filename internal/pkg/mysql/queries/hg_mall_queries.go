@@ -53,8 +53,12 @@ const HGMallImageBindSQL = `UPDATE mall_product_image SET product_id=?,status=2 
 const HGMallImageReserveSQL = `INSERT INTO mall_product_image(image_url,storage_key,user_id,status) SELECT ?,?,?,0 WHERE (SELECT COUNT(*) FROM mall_product_image WHERE user_id=? AND status IN (0,1))<20`
 const HGMallImageReadySQL = `UPDATE mall_product_image SET status=1 WHERE image_url_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=0`
 const HGMallImageRemoveSQL = `DELETE FROM mall_product_image WHERE image_url_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=0`
-const HGMallImageClaimDeleteSQL = `UPDATE mall_product_image SET status=3 WHERE image_url_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=1`
-const HGMallImageKeySQL = `SELECT storage_key FROM mall_product_image WHERE image_url_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=3`
+
+// 独立商城删除不能越过盘点撤销窗口；资产按 URL 哈希点查，任务按来源+主键唯一键点查。
+const hgMallImageNotReservedSQL = ` AND NOT EXISTS(SELECT 1 FROM media_removal_jobs j
+  WHERE j.source='legacy_mall' AND j.resource_id=CAST(mall_product_image.id AS CHAR CHARACTER SET ascii) AND j.phase='record')`
+const HGMallImageClaimDeleteSQL = `UPDATE mall_product_image SET status=3 WHERE image_url_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=1` + hgMallImageNotReservedSQL
+const HGMallImageKeySQL = `SELECT storage_key FROM mall_product_image WHERE image_url_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=3` + hgMallImageNotReservedSQL
 const HGMallImageFinishDeleteSQL = `DELETE FROM mall_product_image WHERE image_url_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=3`
 const HGMallImageUndoDeleteSQL = `UPDATE mall_product_image SET status=1 WHERE image_url_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=3`
 

@@ -1,7 +1,6 @@
 package UserServicePackage
 
 import (
-	UserDtoPackage "MLC_GO/internal/modules/user/dto"
 	"MLC_GO/internal/pkg/logHG"
 	HGUploadPackage "MLC_GO/internal/pkg/upload"
 	"context"
@@ -9,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
-	"sync"
 )
 
 // region 错误定义
@@ -34,13 +32,10 @@ type AvatarUploadResult struct {
 
 // region 头像服务
 
-// AvatarService 头像服务，支持百万级并发。
+// AvatarService 保存站内头像；跨进程并发替换由数据库行锁串行提交，不在写文件时持锁。
 type AvatarService struct {
-	userSvc  *UserService
-	uploader *HGUploadPackage.Uploader
-
-	// 并发控制：每个用户同时只能上传一次
-	userLocks sync.Map
+	userSvc  *UserService              // 用户资料、归属事务和资料列表缓存。
+	uploader *HGUploadPackage.Uploader // 默认本地头像上传器，只写固定 user 目录。
 }
 
 // NewAvatarService 创建头像服务。
@@ -51,12 +46,6 @@ func NewAvatarService(userSvc *UserService) *AvatarService {
 	}
 }
 
-// getUserLock 获取用户级别的锁，防止同一用户并发上传。
-func (s *AvatarService) getUserLock(userID string) *sync.Mutex {
-	val, _ := s.userLocks.LoadOrStore(userID, &sync.Mutex{})
-	return val.(*sync.Mutex)
-}
-
 // endregion
 
 // region 业务方法
@@ -64,47 +53,47 @@ func (s *AvatarService) getUserLock(userID string) *sync.Mutex {
 // UploadAvatarFromBytes 先保存新头像文件，成功后才替换当前资料的引用。
 func (s *AvatarService) UploadAvatarFromBytes(ctx context.Context, userID string, imageData []byte, ext string) (*AvatarUploadResult, error) {
 	return s.uploadAvatar(ctx, userID, func() (*HGUploadPackage.UploadResult, error) {
-		return s.uploader.UploadFromBytes(imageData, "user", ext)
+		return s.uploader.UploadFromBytes(imageData, HGUploadPackage.HGAvatarUploadDir, ext)
 	})
 }
 
 // UploadAvatarFromReader 从流上传用户头像，避免高并发下整文件常驻内存。
 func (s *AvatarService) UploadAvatarFromReader(ctx context.Context, userID string, reader io.Reader, size int64, ext string) (*AvatarUploadResult, error) {
 	return s.uploadAvatar(ctx, userID, func() (*HGUploadPackage.UploadResult, error) {
-		return s.uploader.UploadFromReader(reader, size, "user", ext)
+		return s.uploader.UploadFromReader(reader, size, HGUploadPackage.HGAvatarUploadDir, ext)
 	})
 }
 
-// uploadAvatar 先保存再切换引用。旧 URL 无归属登记，不能由替换请求推断文件已无其他引用。
+// uploadAvatar 先保存新文件，再原子切换资料并登记可确认的旧原件回收；外链或未登记原件不碰。
 func (s *AvatarService) uploadAvatar(ctx context.Context, userID string, upload func() (*HGUploadPackage.UploadResult, error)) (*AvatarUploadResult, error) {
-	// 1. 获取用户锁，防止并发上传
-	lock := s.getUserLock(userID)
-	lock.Lock()
-	defer lock.Unlock()
-
-	// 2. 查询用户当前头像
 	if _, err := s.userSvc.GetUserByID(ctx, userID); err != nil {
 		return nil, fmt.Errorf("查询用户失败: %w", err)
+	}
+	hgScope, err := HGUploadPackage.HGLocalUploadScope()
+	if err != nil {
+		return nil, ErrAvatarUploadFailed
 	}
 
 	// 用户显式选择并保存新图时，旧文件存在也不能提前返回旧头像。
 	result, err := upload()
 	if err != nil {
-		logHG.ErrFInfo("上传头像失败: %v", err)
+		logHG.ErrFInfo("上传头像文件失败")
 		return nil, ErrAvatarUploadFailed
 	}
 
-	// 新文件已写入后才修改当前资料引用，避免上传失败而丢失原头像。
-	avatarURL := result.FileURL
-	updateDTO := &UserDtoPackage.HGUpdateUserProfileReqDTO{
-		AvatarURL: &avatarURL,
-	}
-	if _, err := s.userSvc.UpdateProfile(ctx, userID, updateDTO); err != nil {
+	hgDiscardNew, err := s.userSvc.repo.HGSaveUploadedAvatar(ctx, userID, result.FileURL, result.FileName, hgScope)
+	if err != nil {
+		if hgDiscardNew {
+			if hgErr := HGUploadPackage.HGRemoveLocalUploadFile(HGUploadPackage.DefaultUploadDir, HGUploadPackage.HGAvatarUploadDir, result.FileName); hgErr != nil {
+				logHG.ErrFInfo("未提交的新头像文件回收失败")
+			}
+		}
 		return nil, fmt.Errorf("更新头像URL失败: %w", err)
 	}
+	s.userSvc.clearUserListCache(ctx)
 
 	return &AvatarUploadResult{
-		AvatarURL: avatarURL,
+		AvatarURL: result.FileURL,
 		FileName:  result.FileName,
 		IsNew:     true,
 	}, nil

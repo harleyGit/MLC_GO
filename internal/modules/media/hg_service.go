@@ -24,6 +24,10 @@ type HGService struct {
 	hgInventoryReferenceChecks bool                // 路由实例是否为当前页读取业务引用；只读，不改变已有游标和定界。
 	hgLegacyImages             *hgLegacyImageStore // 显式启用的旧商城图清理定位，nil 时禁用。
 	hgLegacyIMCleanup          *HGSeaweedStore     // 隔离 debug 专有 IM 清理客户端；nil 时禁止物理清理旧 IM 对象。
+	hgLocalRemovalScope        string              // 本节点上传位置摘要，用于本地头像与已启用旧图的回收。
+	hgNewRemovalScope          string              // 新媒体存储位置摘要；未启用隔离桶时为空。
+	hgIMRemovalScope           string              // 独立旧 IM 桶的位置摘要；功能关闭时为空。
+	hgRemovalCursor            atomic.Uint32       // 公平轮询各存储的预约任务，不在内存保存待删资源。
 	expireCursor               atomic.Uint32       // 轮询过期状态；避免多范围排序与状态饥饿。
 	deleteCursor               atomic.Uint32       // 轮询待处理和租约到期任务。
 }

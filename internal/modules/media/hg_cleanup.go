@@ -67,6 +67,17 @@ func (s *HGService) HGExpireOnce(ctx context.Context) error {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	if status == "ready" || status == "failed" {
+		// 只有将要进入自动回收时才复查。持有会话和资源锁，避免使用候选查询的旧快照。
+		var hgDeadline sql.NullInt64
+		err = tx.QueryRowContext(ctx, SQL.HGMediaRemovalStateSQL, hgRemovalNew, asset).Scan(&hgDeadline)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
 	res, err := tx.ExecContext(ctx, SQL.HGMediaExpireAssetSQL, asset)
 	if err != nil {
 		return err

@@ -27,7 +27,7 @@ const (
 	HGMediaInventoryIMReferenceSQL = `SELECT HEX(a.id),IF(EXISTS(
 	  SELECT 1 FROM im_message_attachment r WHERE r.attachment_id=a.id LIMIT 1
 	  ),'referenced','unreferenced'),(a.owner_id=?),
-	  (a.state='deleted' AND a.immutable_key<>'' AND a.lease_token IS NULL
+	  (a.state IN ('ready','deleted') AND a.immutable_key<>'' AND a.lease_token IS NULL
 	    AND a.upload_expires_at<=NOW(3) AND a.next_check_at<=NOW(3))
 	  FROM im_private_attachment a WHERE a.id IN (`
 )

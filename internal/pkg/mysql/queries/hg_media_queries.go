@@ -30,14 +30,17 @@ const (
 	// 过期检查仅使用 (status,expires_at,upload_id) 索引，单次只锁一个会话；不得在事务内删除 S3 对象。
 	HGMediaExpireClaimSQL      = `SELECT upload_id,asset_id,object_key,status FROM media_upload_sessions WHERE status='pending' AND expires_at<=NOW(3) AND (lease_token IS NULL OR next_check_at<=NOW(3)) ORDER BY expires_at,upload_id LIMIT 1 FOR UPDATE SKIP LOCKED`
 	HGMediaExpireProcessingSQL = `SELECT upload_id,asset_id,object_key,status FROM media_upload_sessions WHERE status='processing' AND expires_at<=NOW(3) AND (lease_token IS NULL OR next_check_at<=NOW(3)) ORDER BY expires_at,upload_id LIMIT 1 FOR UPDATE SKIP LOCKED`
-	HGMediaExpireFailedSQL     = `SELECT upload_id,asset_id,object_key,status FROM media_upload_sessions WHERE status='failed' AND expires_at<=NOW(3) AND (lease_token IS NULL OR next_check_at<=NOW(3)) ORDER BY expires_at,upload_id LIMIT 1 FOR UPDATE SKIP LOCKED`
-	HGMediaExpireReadySQL      = `SELECT upload_id,asset_id,object_key,status FROM media_upload_sessions WHERE status='ready' AND expires_at<=NOW(3) AND (lease_token IS NULL OR next_check_at<=NOW(3)) ORDER BY expires_at,upload_id LIMIT 1 FOR UPDATE SKIP LOCKED`
-	HGMediaExpireAssetLockSQL  = `SELECT status,sealed_key FROM media_assets WHERE asset_id=? FOR UPDATE`
-	HGMediaHasRefSQL           = `SELECT 1 FROM media_asset_refs WHERE asset_id=? LIMIT 1`
-	HGMediaExpireAttachSQL     = `UPDATE media_upload_sessions SET status='attached',lease_token=NULL WHERE upload_id=? AND status='ready'`
-	HGMediaExpireAssetSQL      = `UPDATE media_assets SET status='deleting',updated_at=NOW(3) WHERE asset_id=? AND status IN ('pending','processing','failed','ready')`
-	HGMediaExpireSessionSQL    = `UPDATE media_upload_sessions SET status='deleting',lease_token=NULL WHERE upload_id=? AND status IN ('pending','processing','failed','ready')`
-	HGMediaDeleteQueueSQL      = `INSERT INTO media_delete_jobs (asset_id,bucket,object_key,execute_after,updated_at) VALUES (?,?,?,NOW(3),NOW(3))`
+	// 预约通过任务复合唯一键反查；候选仍按 (status,expires_at,upload_id) 顺序，避免待删头部反复被领取。
+	hgMediaExpireExceptRemovalSQL = ` AND NOT EXISTS(SELECT 1 FROM media_removal_jobs j
+	  WHERE j.source='new' AND j.resource_id=media_upload_sessions.asset_id AND j.phase='record')`
+	HGMediaExpireFailedSQL    = `SELECT upload_id,asset_id,object_key,status FROM media_upload_sessions WHERE status='failed' AND expires_at<=NOW(3) AND (lease_token IS NULL OR next_check_at<=NOW(3))` + hgMediaExpireExceptRemovalSQL + ` ORDER BY expires_at,upload_id LIMIT 1 FOR UPDATE SKIP LOCKED`
+	HGMediaExpireReadySQL     = `SELECT upload_id,asset_id,object_key,status FROM media_upload_sessions WHERE status='ready' AND expires_at<=NOW(3) AND (lease_token IS NULL OR next_check_at<=NOW(3))` + hgMediaExpireExceptRemovalSQL + ` ORDER BY expires_at,upload_id LIMIT 1 FOR UPDATE SKIP LOCKED`
+	HGMediaExpireAssetLockSQL = `SELECT status,sealed_key FROM media_assets WHERE asset_id=? FOR UPDATE`
+	HGMediaHasRefSQL          = `SELECT 1 FROM media_asset_refs WHERE asset_id=? LIMIT 1`
+	HGMediaExpireAttachSQL    = `UPDATE media_upload_sessions SET status='attached',lease_token=NULL WHERE upload_id=? AND status='ready'`
+	HGMediaExpireAssetSQL     = `UPDATE media_assets SET status='deleting',updated_at=NOW(3) WHERE asset_id=? AND status IN ('pending','processing','failed','ready')`
+	HGMediaExpireSessionSQL   = `UPDATE media_upload_sessions SET status='deleting',lease_token=NULL WHERE upload_id=? AND status IN ('pending','processing','failed','ready')`
+	HGMediaDeleteQueueSQL     = `INSERT INTO media_delete_jobs (asset_id,bucket,object_key,execute_after,updated_at) VALUES (?,?,?,NOW(3),NOW(3))`
 	// 删除任务由 (status,execute_after,job_id) 索引驱动；租约提交后才允许对象存储 I/O。
 	HGMediaDeleteClaimSQL        = `SELECT job_id,asset_id,bucket,object_key,attempts FROM media_delete_jobs WHERE status='pending' AND execute_after<=NOW(3) ORDER BY execute_after,job_id LIMIT 1 FOR UPDATE SKIP LOCKED`
 	HGMediaDeleteReclaimSQL      = `SELECT job_id,asset_id,bucket,object_key,attempts FROM media_delete_jobs WHERE status='leased' AND execute_after<=NOW(3) ORDER BY execute_after,job_id LIMIT 1 FOR UPDATE SKIP LOCKED`
@@ -128,7 +131,7 @@ const (
 	  (expires_at>DATE_ADD(created_at,INTERVAL 24 HOUR) AND expires_at>NOW(3))
 	  FROM media_upload_sessions WHERE asset_id=? FOR UPDATE`
 	HGMediaAdminDeleteAssetSQL = `SELECT owner_id,purpose,mime_type,object_key,bucket,status,sealed_key FROM media_assets WHERE asset_id=? FOR UPDATE`
-	// 逻辑标记立即生效；对象至少保留 15 分钟，覆盖此前最长 10 分钟的 PUT 签名及时间偏差。
+	// 旧管理删除的测试和对照 SQL；新提交只走 HGMediaRemovalScheduleSQL，不立即改变资源状态。
 	HGMediaAdminDeleteQueueSQL = `INSERT INTO media_delete_jobs (asset_id,bucket,object_key,execute_after,updated_at)
 	  VALUES (?,?,?,DATE_ADD(NOW(3),INTERVAL 15 MINUTE),NOW(3)),(?,?,?,DATE_ADD(NOW(3),INTERVAL 15 MINUTE),NOW(3))`
 	// 管理申请与任务同事务落审计；通过 idx_iam_audit_target_time 点查单资源，旧申请与自动过期不含硬删除意图。

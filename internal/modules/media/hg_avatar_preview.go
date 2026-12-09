@@ -12,22 +12,18 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
 
-const hgLegacyAvatarDir = "user" // 头像上传器使用的固定目录，不接受客户端指定存储位置。
-
-// 只识别站内上传器使用的两代头像文件名；外链、自定义路径和查询串均不可打开。
-var hgLegacyAvatarNamePattern = regexp.MustCompile(`^hg_user_([0-9]{23}_[0-9]{6}_[0-9a-f]{16}|[0-9]{14}_[0-9]{3,20})\.(jpe?g|png|gif|webp)$`)
+const hgLegacyAvatarDir = HGUpload.HGAvatarUploadDir // 只打开上传器固定目录。
 
 // hgLegacyAvatarFileName 同时用于盘点和预览，解析本地引用但不读取外链或返回完整 URL。
 func hgLegacyAvatarFileName(hgAvatarURL string) string {
 	hgLocalPath := strings.TrimPrefix(hgAvatarURL, HGUpload.DefaultConfig().BaseURL)
 	hgName, hgLocal := strings.CutPrefix(hgLocalPath, "/uploads/"+hgLegacyAvatarDir+"/")
-	if !hgLocal || !hgLegacyAvatarNamePattern.MatchString(hgName) {
+	if !hgLocal || !HGUpload.HGAvatarFileNameValid(hgName) {
 		return ""
 	}
 	return hgName
@@ -76,7 +72,7 @@ func (h *HGHandler) hgAdminAvatarPreview(w http.ResponseWriter, r *http.Request)
 
 // hgOpenLegacyAvatar 只读打开上传目录内的普通图片；用同一文件描述符验证并返回有界内容。
 func hgOpenLegacyAvatar(hgUploadsDir, hgName string) (*os.File, string, int64, error) {
-	if !hgLegacyAvatarNamePattern.MatchString(hgName) {
+	if !HGUpload.HGAvatarFileNameValid(hgName) {
 		return nil, "", 0, HGErrNotFound
 	}
 	hgRoot, hgErr := os.OpenRoot(hgUploadsDir)

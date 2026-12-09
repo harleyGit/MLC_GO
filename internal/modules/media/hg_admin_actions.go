@@ -121,8 +121,7 @@ func (s *HGService) hgReadAdminAsset(ctx context.Context, actor, asset string, a
 	return hgAdminReadResult{URL: link, MIME: contentType, ExpiresIn: int(ttl / time.Second)}, nil
 }
 
-// hgDeleteAdminAsset 只登记一项清理申请；复用现有 worker，不在事务中删除对象。
-// 锁住会话及资源后再查引用，避免业务绑定与删除先后穿插。
+// hgDeleteAdminAsset 锁定会话和资源，核验原有权限与存储后预约；不改读取状态或拒绝已有业务引用。
 func (s *HGService) hgDeleteAdminAsset(ctx context.Context, actor, asset string) (hgAdminDeleteResult, error) {
 	var result hgAdminDeleteResult
 	if !hgCanonicalAssetID(asset) || actor == "" || len(actor) > 64 {
@@ -161,6 +160,17 @@ func (s *HGService) hgDeleteAdminAsset(ctx context.Context, actor, asset string)
 				return result, err
 			}
 			if requested {
+				if s.hgNewRemovalScope != "" {
+					var hgDeadline sql.NullInt64
+					hgErr := tx.QueryRowContext(ctx, SQL.HGMediaRemovalStateSQL, hgRemovalNew, asset).Scan(&hgDeadline)
+					if hgErr == nil {
+						// 登记已删不等于原件已回收；仍有持久任务时不能响应 deleted。
+						return hgAdminDeleteResult{AssetID: asset, Status: "deleting"}, nil
+					}
+					if !errors.Is(hgErr, sql.ErrNoRows) {
+						return result, hgErr
+					}
+				}
 				return hgAdminDeleteResult{AssetID: asset, Status: "deleted"}, nil
 			}
 		}
@@ -182,36 +192,34 @@ func (s *HGService) hgDeleteAdminAsset(ctx context.Context, actor, asset string)
 	if status == sessionStatus && status == "deleted" {
 		return s.hgPurgePreviouslyDeleted(ctx, tx, actor, asset)
 	}
-	if protected || status != sessionStatus || (status != "ready" && (status != "failed" || ownedFile)) ||
+	if protected || !hgAdminRemovalStateValid(status, sessionStatus) || status == "failed" && ownedFile ||
 		(ownedFile && !sealed.Valid) {
 		return result, HGErrConflict
 	}
-	var found int
-	err = tx.QueryRowContext(ctx, SQL.HGMediaHasRefSQL, asset).Scan(&found)
-	if err == nil {
-		return result, HGErrConflict
+	if s.hgNewRemovalScope == "" {
+		return result, hgRemovalUnavailable
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return result, err
-	}
-	if err = hgAdminDeleteTransition(ctx, tx, asset, upload); err != nil {
-		return result, err
-	}
-	if _, err = tx.ExecContext(ctx, SQL.HGMediaAdminDeleteQueueSQL, asset, bucket, key, asset, bucket, sealedKey); err != nil {
-		return result, err
-	}
-	detail := `{"status":"deleting","purge_asset":true,"previous_status":"` + status + `"}` // 仅 ready/failed 可走到这里。
-	if err = hgAuditAdminDelete(ctx, tx, actor, asset, hgAdminAssetDeleteAction, detail); err != nil {
-		return result, err
-	}
-	result, err = hgAdminPendingDelete(ctx, tx, asset)
+	hgDeadline, hgCreated, err := hgScheduleRemoval(ctx, tx, hgRemovalTarget{
+		source: hgRemovalNew, id: asset, actor: actor, scope: s.hgNewRemovalScope, key: key, second: sealedKey,
+	})
 	if err != nil {
 		return result, err
+	}
+	if hgCreated {
+		if err = hgAuditAdminDelete(ctx, tx, actor, asset, hgAdminAssetDeleteAction, `{"status":"scheduled","purge_asset":true}`); err != nil {
+			return result, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return result, err
 	}
-	return result, nil
+	return hgAdminDeleteResult{AssetID: asset, Status: "deleting", UndoUntil: hgDeadline}, nil
+}
+
+// hgAdminRemovalStateValid 保留上传/审核保护；业务绑定的已审核会话不再被误当成状态冲突。
+func hgAdminRemovalStateValid(hgAsset, hgSession string) bool {
+	return hgAsset == "ready" && (hgSession == "ready" || hgSession == "attached") ||
+		hgAsset == "failed" && hgSession == "failed"
 }
 
 func hgAdminPendingDelete(ctx context.Context, tx *sql.Tx, asset string) (hgAdminDeleteResult, error) {
@@ -256,26 +264,6 @@ func hgAuditAdminDelete(ctx context.Context, tx *sql.Tx, actor, asset, action, d
 	return err
 }
 
-func hgAdminDeleteTransition(ctx context.Context, tx *sql.Tx, asset, upload string) error {
-	for _, change := range [...]struct {
-		query string // 状态更新 SQL，由已锁定的状态和主键限制。
-		id    string // 将要推进状态的资源或会话主键。
-	}{{SQL.HGMediaExpireAssetSQL, asset}, {SQL.HGMediaExpireSessionSQL, upload}} {
-		res, err := tx.ExecContext(ctx, change.query, change.id)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n != 1 {
-			return HGErrConflict
-		}
-	}
-	return nil
-}
-
 func (h *HGHandler) hgAdminPreview(w http.ResponseWriter, r *http.Request) {
 	h.hgAdminRead(w, r, false)
 }
@@ -316,7 +304,8 @@ func (h *HGHandler) hgAdminDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		AssetID string `json:"asset_id"` // 新媒体 UUID；不接收来源、对象键或他人身份。
+		AssetID      string `json:"asset_id"`      // 新媒体 UUID；不接收来源、对象键或他人身份。
+		ScheduleOnly bool   `json:"schedule_only"` // 新端传 true 让旧服务拒绝不支持的新协议；此路由始终只预约。
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	decoder.DisallowUnknownFields()
@@ -336,10 +325,12 @@ func (h *HGHandler) hgAdminDelete(w http.ResponseWriter, r *http.Request) {
 
 func hgAdminActionFail(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, hgRemovalUnavailable):
+		HGResponse.HGFailStatus(w, r, http.StatusServiceUnavailable, HGResponse.ServiceUnavailable)
 	case errors.Is(err, HGErrNotFound):
 		HGResponse.HGFailStatus(w, r, http.StatusNotFound, HGResponse.HGErrorResult{Code: HGResponse.InvalidParam.Code, Message: "资源不存在或不允许该操作"})
 	case errors.Is(err, HGErrConflict):
-		HGResponse.HGFailStatus(w, r, http.StatusConflict, HGResponse.HGErrorResult{Code: HGResponse.InvalidParam.Code, Message: "资源有业务引用、处于保护期或状态不允许删除"})
+		HGResponse.HGFailStatus(w, r, http.StatusConflict, HGResponse.HGErrorResult{Code: HGResponse.InvalidParam.Code, Message: "资源处于保护期、已在清理中或当前状态不允许操作"})
 	default:
 		hgFail(w, r, err)
 	}

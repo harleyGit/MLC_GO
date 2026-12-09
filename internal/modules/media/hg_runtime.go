@@ -10,7 +10,7 @@ import (
 
 // HGRuntime 管理固定数量后台 worker；多 Pod 通过 MySQL SKIP LOCKED + 租约竞争，不使用内存任务队列。
 type HGRuntime struct {
-	service       *HGService         // 审核、过期与删除共享权威 MySQL 和同一桶存储客户端。
+	service       *HGService         // 共用权威 MySQL；未启用隔离桶时只启动本地/旧存储回收。
 	closeReviewer func()             // 停止后关闭审核 HTTP 空闲连接；不在运行时热切换。
 	stop          context.CancelFunc // 启动后停止 worker，nil 表示尚未启动。
 	mu            sync.Mutex         // 保护 stop、closed 和最后一次后台错误。
@@ -31,11 +31,14 @@ func (r *HGRuntime) HGStart() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r.stop = cancel
-	r.errors = make(map[string]bool, 4)
-	r.hgLoop(ctx, "review", time.Second, 280*time.Second, r.service.HGReviewOnce)
-	r.hgLoop(ctx, "expire", time.Second, 10*time.Second, r.service.HGExpireOnce)
-	r.hgLoop(ctx, "delete", time.Second, 15*time.Second, r.service.HGDeleteOnce)
-	r.hgLoop(ctx, "repair", time.Minute, 10*time.Second, r.service.hgRecoverFinalized)
+	r.errors = make(map[string]bool, 5)
+	r.hgLoop(ctx, "removal", time.Second, 15*time.Second, r.service.hgRunRemovalOnce)
+	if r.service.sealed != nil {
+		r.hgLoop(ctx, "review", time.Second, 280*time.Second, r.service.HGReviewOnce)
+		r.hgLoop(ctx, "expire", time.Second, 10*time.Second, r.service.HGExpireOnce)
+		r.hgLoop(ctx, "delete", time.Second, 15*time.Second, r.service.HGDeleteOnce)
+		r.hgLoop(ctx, "repair", time.Minute, 10*time.Second, r.service.hgRecoverFinalized)
+	}
 }
 
 func (r *HGRuntime) hgLoop(ctx context.Context, name string, interval, budget time.Duration, run func(context.Context) error) {

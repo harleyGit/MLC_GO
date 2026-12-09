@@ -13,8 +13,11 @@ const (
 	HGCommerceCategoryMediaMoveSQL          = `UPDATE commerce_category_media SET category_id=? WHERE category_id=?`
 	HGCommerceCategoryMediaUnbindSQL        = `UPDATE commerce_category_media SET category_id=NULL,status=1 WHERE category_id=? AND image_url=? AND status=2`
 	HGCommerceCategoryMediaUnusedSQL        = `SELECT image_url FROM commerce_category_media WHERE user_id=? AND status IN (1,3) ORDER BY id DESC LIMIT 20`
-	HGCommerceCategoryMediaClaimDeleteSQL   = `UPDATE commerce_category_media SET status=3 WHERE image_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=1`
-	HGCommerceCategoryMediaKeySQL           = `SELECT storage_key FROM commerce_category_media WHERE image_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=3`
-	HGCommerceCategoryMediaUndoDeleteSQL    = `UPDATE commerce_category_media SET status=1 WHERE image_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=3`
-	HGCommerceCategoryMediaFinishDeleteSQL  = `DELETE FROM commerce_category_media WHERE image_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=3`
+	// 类目清理不能越过盘点撤销窗口；按图片 URL 哈希及任务复合唯一键做点查。
+	hgCommerceCategoryNotReservedSQL = ` AND NOT EXISTS(SELECT 1 FROM media_removal_jobs j
+	  WHERE j.source='legacy_commerce_category' AND j.resource_id=CAST(commerce_category_media.id AS CHAR CHARACTER SET ascii) AND j.phase='record')`
+	HGCommerceCategoryMediaClaimDeleteSQL  = `UPDATE commerce_category_media SET status=3 WHERE image_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=1` + hgCommerceCategoryNotReservedSQL
+	HGCommerceCategoryMediaKeySQL          = `SELECT storage_key FROM commerce_category_media WHERE image_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=3` + hgCommerceCategoryNotReservedSQL
+	HGCommerceCategoryMediaUndoDeleteSQL   = `UPDATE commerce_category_media SET status=1 WHERE image_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=3`
+	HGCommerceCategoryMediaFinishDeleteSQL = `DELETE FROM commerce_category_media WHERE image_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=3`
 )

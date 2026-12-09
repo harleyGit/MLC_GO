@@ -4,7 +4,7 @@
 
 ## 前置条件与启用
 
-在获准环境按顺序审查并部署 `000070_media_assets`、`000071_media_review_cleanup`、`000072_media_asset_refs`；本模块不会自动执行迁移。新增表缺失时，显式启用媒体模块会启动失败。旧环境与新表并行，不自动回填现有数据。2026-11-13 已获准在本机独占 debug `HG_MLC_DB` 执行 `000070`～`000072`，只读复核 `migration_version=72 dirty=false`；这不代表其他环境已应用。
+在获准环境按顺序审查并部署 `000070_media_assets`、`000071_media_review_cleanup`、`000072_media_asset_refs`；本模块不会自动执行迁移。部署预约删除及头像回收前还须应用 `000105_media_removal_jobs`；即使不启用 S3，本地头像回收也依赖这次迁移。迁移仅创建新表，不回填头像归属、不添加权限、不提交删除任务。
 
 通过进程环境注入 `MLC_MEDIA_S3_ENDPOINT`、`MLC_MEDIA_S3_REGION`、`MLC_MEDIA_S3_BUCKET`、`MLC_MEDIA_S3_ACCESS_KEY`、`MLC_MEDIA_S3_SECRET_KEY`、`MLC_MEDIA_CLEANUP_S3_ACCESS_KEY`、`MLC_MEDIA_CLEANUP_S3_SECRET_KEY`、`MLC_MEDIA_REVIEW_URL`、`MLC_MEDIA_REVIEW_TOKEN`。上传身份仅需隔离键 PUT/HEAD 和封存键 HEAD；SeaweedFS 的 HEAD 授权等同 `s3:GetObject`。独立清理身份仅授予目标私有桶 `quarantine/`、`sealed/` 的 `s3:DeleteObject`，不授予 PUT/GET；服务端组合两种身份复查与回收。可选只读身份 `MLC_MEDIA_READ_S3_ACCESS_KEY` / `MLC_MEDIA_READ_S3_SECRET_KEY` 专供低敏图片的封存短时 GET 签名；缺少时下载入口失败关闭。所有身份分离，不能复用上传或审核身份。无 S3 端点时仍提供盘点与场景配置。上传申请和完成确认经过签名及 JWT 校验后返回 HTTP 503，旧协议错误码为 `500007`。配置 S3 但缺清理身份或审核器时启动失败。非 debug 环境必须使用 HTTPS。**不要提交真实凭据或带签名 URL**。S3 Gateway 的域名/Host 须与预签名 URL 一致；私有桶禁止匿名读写，签名 Content-Length/Content-Type 及封存条件写入 `If-None-Match` 必须在隔离环境实测。`MLC_MEDIA_REVIEW_URL` 采用现有 IM 审核器的 JSON 协议：它必须真实计算摘要、探测格式、做安全扫描并将文件幂等复制到 `sealed/{asset_id去连字符}`，拒绝覆盖封存键；服务端不能仅回显上传者声明。对审核器的 HTTP 调用沿用 `internal/modules/im/transport` 的既有受信协议客户端，不复用 IM 的业务授权。
 
@@ -24,10 +24,10 @@
 | `GET /api/v1/media/admin/assets/preview?asset_id=...` | 另需全局 `media:asset:preview` 和封存读取身份。已审核低敏图片使用 30 秒签名；新模块 `video_source`、`comment_video`、`chat_audio`、`chat_video` 仅当调用者是原上传者、会话为 `ready` 且未绑定业务时可使用 300 秒签名。旧 IM 及已绑定音视频仍不从此入口读取。 |
 | `GET /api/v1/media/admin/avatars/preview?avatar_id=...` | 活动管理员，同时具备全局 `media:inventory:read` 与 `media:asset:preview`。`avatar_id` 是 `legacy_avatar` 记录的来源内数字 ID，不是新媒体 UUID。成功返回至多 10 MiB 的 JPEG、PNG、GIF 或 WebP 原始字节，`Cache-Control: no-store`；失败沿用 JSON 错误协议。不返回存储地址，不依赖对象存储。 |
 | `GET /api/v1/media/admin/assets/download?asset_id=...` | 另需全局 `media:asset:preview` 和封存读取身份。只为原上传者签发已审核且无业务绑定的 `chat_file`（PDF/ZIP）或 `support_evidence`（PDF）封存附件，返回 `download_url`、`mime_type`、`expires_in`（30 秒）。对象存储以附件方式响应，不开放实名认证文件或旧 IM。 |
-| `POST /api/v1/media/admin/assets/delete` | 另需全局 `media:asset:delete` 和清理 worker；JSON `{ "asset_id": "..." }`。仅接受用途、会话和对象归属一致、无业务引用且已结束审核的合规新资源；音视频草稿限本人，普通附件仅限上述下载用途且为本人已审核资源；已解绑的资源仍保留 24 小时保护期。 |
-| `POST /api/v1/media/admin/assets/delete/undo` | 权限及资源范围同删除；JSON `{ "asset_id": "...", "undo_until_ms": 1796200000000 }`，截止 Unix 毫秒从删除响应或管理列表取得。数据库时间未到期、两项任务均未领取时，恢复原 `ready` 或 `failed`；过期、已领取或无可撤销申请返回 `409`。 |
-| `POST /api/v1/media/admin/legacy-images/delete` | 显式启用的隔离 debug 才支持。需全局 `media:inventory:read`、`media:asset:delete`、`mall:merchant:review`、`mall:product:create`，仅清理本人未绑定的 M 币商品图、人民币商品图或商城类目图。只接收 `source` 和数字字符串 `id`。 |
-| `POST /api/v1/media/admin/legacy-im/delete` | 显式启用的隔离 debug 才支持。需全局 `media:inventory:read`、`media:asset:delete`，只清理本人已撤销、已封存、无消息引用且直传与审核期限已结束的旧 IM 附件。仅接收列表给出的 `id`；不授权预览或下载。 |
+| `POST /api/v1/media/admin/assets/delete` | 另需全局 `media:asset:delete` 和清理 worker；JSON `{ "asset_id": "...", "schedule_only": true }`。用途、会话、存储与归属必须一致，允许已绑定的审核通过资产。音视频限本人，普通附件仅限上述下载用途且本人已审核；已解绑的资源仍保留 24 小时保护期。 |
+| `POST /api/v1/media/admin/assets/delete/undo` | 权限及资源范围同删除；JSON `{ "asset_id": "...", "undo_until_ms": 1796200000000 }`，截止 Unix 毫秒从删除响应或列表取得。按数据库时间未到期且尚未领取时撤销；过期、已领取或无可撤销申请返回 `409`。 |
+| `POST /api/v1/media/admin/legacy-images/delete` / `delete/undo` | 预约须启用隔离 debug 的旧图清理。需全局 `media:inventory:read`、`media:asset:delete`、`mall:merchant:review`、`mall:product:create`。仅本人已完成上传的 M 币、人民币商品或类目图，允许有引用；按 `source` 和数字字符串 `id` 操作。预约可传 `schedule_only: true`，撤销须传 `undo_until_ms`。 |
+| `POST /api/v1/media/admin/legacy-im/delete` / `delete/undo` | 预约须启用隔离 debug 的旧 IM 清理。需全局 `media:inventory:read`、`media:asset:delete`。仅本人已封存且直传、审核权限已结束的附件，允许有消息引用；按大写十六进制 `id` 操作。预约可传 `schedule_only: true`，撤销须传 `undo_until_ms`；不授权预览或下载。 |
 
 API Guard 目前只支持固定路径；变更为文档示例中的 `{id}` 路径前，必须一并改造 Guard 并测试动态路径认证。`ready` 需要受信审核器返回与申请一致的 MIME、SHA256、大小、宽高/时长和指定封存键，并由服务器再次 HEAD 校验封存对象长度；真实字节内容的审核责任仍在外部审核器。
 
@@ -37,16 +37,20 @@ API Guard 目前只支持固定路径；变更为文档示例中的 `{id}` 路�
 - `user_avatar` 同时查询新媒体和 `users` 中已保存的当前头像，不枚举用户换下的旧头像。本人资料头像仍为 `legacy_avatar`，会标记 `owned_by_me: true`；识别到系统本地上传文件时附带 `file_name`，不返回 URL。其他用户不返回这两个字段，外链不返回文件名。`product_main` 同时查询新媒体、M 币和人民币商家图片登记；`category_image` 查询商城类目图片登记。视频与 IM 旧资源按其确定的场景归类。旧记录按各自来源主键倒序，不是跨来源的上传时间排序；未保存的本地选图不会出现在列表。
 - 场景与种类在分页前生效。部署场景筛选前，在获准环境应用 `000104_media_inventory_purpose`，先建 `(purpose,asset_id)` 和 `(purpose,media_kind,asset_id)` 索引再部署应用。新增索引会增加资产写入成本；需核对磁盘、建索引期间的写入延迟和复制积压。不回填、迁移或公开旧文件，除独立站内头像预览外，旧记录仍只能看元数据。
 - `avatar_preview_available` 与新媒体的 `preview_available` 独立，只表示头像预览入口已注册。点击时按 `users.id` 点查当前引用，只读取 `uploads/user` 下受支持的普通图片；拒绝外链、链接文件和其他上传目录。无头像、文件丢失或不符合要求返回 `404`。
-- 列表 `reference_status` 为 `referenced`、`unreferenced` 或 `unknown`，只按当前返回页面至多 50 个主键对各自权威关联做有界批查，不从列表返回文件路径、聊天会话或他人的账号。查询失败、无历史登记或无法确认时保留 `unknown`。未引用不等于可删；写入入口始终再次校验归属、状态及引用。
+- 列表 `reference_status` 为 `referenced`、`unreferenced` 或 `unknown`，只按当前返回页面至多 50 个主键对各自权威关联做有界批查，不从列表返回文件路径、聊天会话或他人的账号。查询失败、无历史登记或无法确认时保留 `unknown`。引用不是预约删除的限制；归属、资源状态和原件位置由写入入口复核。
+- 预约返回 `status: "deleting"`。列表 `deletion_pending: true` 独立于原 `status`，期间可继续使用媒体，`undo_until_ms` 为尚可撤销时的截止。旧来源撤销成功返回 `status: "restored"`；新媒体返回实际 `ready` 或 `failed`。新版客户端预约传 `schedule_only: true` 使旧服务拒绝请求，避免滚动期间调到旧同步接口；旧客户端不认识预约响应，应先升级全部后端后再启用新版 UI。
 
-发布管理操作前须在获准环境应用 `000089_media_admin_actions`，仅向活动超级管理员引导独立权限。新媒体的管理预览、下载和删除仅在启用 S3 时挂载。管理删除先返回 `deleting`，15 分钟内可撤销，撤销原子移除两件任务且不访问 S3；原上传会话有效期不变，原自动过期策略继续生效。更新前已受理、未记录原状态的请求不提供撤销。到期后后台清理隔离和封存对象；两项都成功且无业务引用后才硬删除 `media_assets` 主记录，保留已终结的会话、任务和 IAM 审计。重复提交不延长窗口，历史已完成的管理删除可按原 `asset_id` 重提补删主记录，不批量回填。自动过期仍只标记 `deleted`。签名预览不能即时撤销；浏览器音视频分段请求须在签名有效期内，超时需重新打开。
+发布管理操作前须应用 `000089_media_admin_actions`；本次不改变 IAM。预约和审计同事务提交，重复提交不延长窗口。到期后后台先按主键删除资产登记并提交回收任务的新阶段，再访问原存储；物理清理失败有退避并保留原件定位，不能恢复资产登记或撤销。业务主表、已有引用、上传会话终态和审计保留；涉及的业务位置在原媒体丢失后显示占位或不可用。新媒体仅启用 S3 才挂载管理预览、下载和删除；该隔离桶须按现有无版本物理删除契约配置。已签 URL 与浏览器缓存不能即时撤销。
+
+部署前应处理旧版已入队的管理任务，避免旧节点继续以文件优先语义执行；代码仍可读取和撤销旧版尚未领取的请求，不自动转换历史任务。自动过期继续保留原 `deleted` 标记流程，并避开已预约资产。
 
 ### 旧资源定点清理边界
 
-- 当前头像是 `users` 的在用引用；保存新头像先写新文件，再替换资料。旧头像没有独立的历史归属/引用记录，不扫描头像目录猜测归属或物理删除。旧视频还没有可信的分 P 解绑及派生文件清理链路：找到稿件就标记已引用，否则无法确认，不从盘点删除文件或稿件。
-- `MLC_MEDIA_LEGACY_LOCAL_IMAGE_CLEANUP=true` 只用于已确认 `uploads` 与原上传者使用同一份实际数据的单节点 debug 本地存储。`MLC_MEDIA_LEGACY_S3_IMAGE_CLEANUP=true` 则要求原业务配置使用独立非版本 S3 商城桶，并配置仅限商城图片前缀的 `MLC_MEDIA_LEGACY_S3_IMAGE_CLEANUP_ACCESS_KEY` / `MLC_MEDIA_LEGACY_S3_IMAGE_CLEANUP_SECRET_KEY`。清理前按主键抢占原业务的删除中状态并审计；事务提交后删除且确认同一存储中的原图，再删除资源登记。失败保持不可绑定，可由同一上传者按 ID 重试。不要在仍有旧二进制可把删除中恢复为可绑定的节点上启用。
-- `MLC_MEDIA_LEGACY_IM_CLEANUP=true` 只用于 IM 与新媒体分别使用独立桶的隔离 debug。`MLC_MEDIA_LEGACY_IM_CLEANUP_ACCESS_KEY` / `MLC_MEDIA_LEGACY_IM_CLEANUP_SECRET_KEY` 专用于旧 IM 桶版本检查、定向删除和确证两个对象不存在，不复用上传或审核身份。S3 版本化、共享桶、确认对象不存在受限（如 HEAD 返回 403）、存储故障或未配置时均失败关闭。只删除 `im_private_attachment` 资产登记，保留消息和审计。
-- 两类旧清理默认关闭，不自动迁移、不自动授予任何角色、不批量扫描或删除。旧资源成功清理不可撤销；重新绑定、创建消息和实际数据验收必须使用各业务入口及获准环境。
+- 盘点中的当前头像来自 `users.avatar_url`，不是独立资产行，所以仍为只读。头像上传先保存新文件，再短事务更新资料和上传归属，并提交上一份已登记原件的回收任务；此自动回收不同于管理预约，不另设 15 分钟。worker 仅删除上一份服务端登记且不再作为本人当前头像的站内普通文件。历史或手工填入的 URL 不是归属证据，首次登记不接管它们。禁止遍历文件名或按时间猜测历史原图归属。
+- 旧视频的分 P、原件及派生文件没有已授权的盘点清理链路，仍只读，不删除文件或稿件。
+- `MLC_MEDIA_LEGACY_LOCAL_IMAGE_CLEANUP=true` 只用于已确认 `uploads` 与原上传者使用同一份实际数据的单节点 debug 本地存储。`MLC_MEDIA_LEGACY_S3_IMAGE_CLEANUP=true` 要求独立非版本 S3 商城桶及限定商城图片前缀的 `MLC_MEDIA_LEGACY_S3_IMAGE_CLEANUP_ACCESS_KEY` / `MLC_MEDIA_LEGACY_S3_IMAGE_CLEANUP_SECRET_KEY`。到期只删除登记，商品、属性及类目数据保留；普通商城删除入口不允许绕过正在生效的预约。启用前应确保没有可走旧同步删除的二进制。
+- `MLC_MEDIA_LEGACY_IM_CLEANUP=true` 只用于 IM 与新媒体分别使用独立桶的隔离 debug。`MLC_MEDIA_LEGACY_IM_CLEANUP_ACCESS_KEY` / `MLC_MEDIA_LEGACY_IM_CLEANUP_SECRET_KEY` 专用于旧 IM 桶版本检查、定向删除和确证两个对象不存在，不复用上传或审核身份。启用版本控制、403 或网络故障时不会报告文件已清理；对象任务保留供恢复。只删除 `im_private_attachment`，不删除消息及关联。
+- 两类旧资源管理清理保持默认关闭。原存储范围必须仍可用；本地任务仅同主机和上传目录领取，部署更换本地卷、主机或桶之前须排空或另行处置任务。未配置的存储不会被另一个 worker 当成文件不存在。
 
 ## 事务与后台
 
@@ -58,8 +62,9 @@ API Guard 目前只支持固定路径；变更为文档示例中的 `{id}` 路�
 - Bucket、Prefix、可见性与保护期仅保存受控规划。现有文件及新上传仍走原隔离桶与审核封存键；不迁移对象、不自动公开、不改变现有清理任务。正式启用多桶发布、分片上传或场景级回收另行设计验收。
 
 - 审核使用行级 `SKIP LOCKED` 与 330 秒租约。失败有退避，最多 12 次；过期会话不进入 ready。新建资源无业务引用时，超过 24 小时进入回收；引用后标记 `attached`，最后一个引用解除后再保留 24 小时。
-- 内部 `HGReplaceReferenceTx` / `HGDetachReferenceTx` **不是通用公网 API**：必须由具体业务服务在同一 MySQL 事务内先核验主体、租户、业务行和版本，再绑定 `ready` 资源或解除引用；跨数据库实例不得假装原子性。旧资源仍被 SKU/消息/订单等引用时不能删除。当前未新增任何业务模块调用方，故原业务路径仍不受影响。
+- 内部 `HGReplaceReferenceTx` / `HGDetachReferenceTx` **不是通用公网 API**：必须由具体业务服务在同一 MySQL 事务内先核验主体、租户、业务行和版本，再绑定 `ready` 资源或解除引用；跨数据库实例不得假装原子性。允许用已终结会话的归属解绑已删除的旧引用，不允许新绑定该资源。
 - 过期扫描先把资源标为 `deleting`，同一事务写入隔离对象与可能存在的封存对象两件删除任务；后台租约领取后才执行 S3 Delete，失败最多 12 次并停留待人工处置。每 Pod 的审核、过期、删除和修复各有一个固定 worker，默认每秒各处理至多一件；**这不是亿级对象容量配置**。需要基于真实到期量、S3 延迟和索引执行计划评估分片、批量及扩容。`/readyz` 报告后台错误，但不能替代审核器或 SeaweedFS 故障演练。
+- 预约及旧头像回收另有一个固定 worker，按 `(storage_scope, execute_after, job_id)` 用 `SKIP LOCKED` 单行领取，60 秒租约，回写 CAS；失败退避至多一小时，任务不丢弃。每 Pod 每秒最多推进一个阶段；部署需观察按存储分组的积压、最早就绪时间及 `removal` 后台日志。回退应先停新预约并排空待处理任务；有失败任务时保留 `000105` 的表，不用 down 清理现场。
 - S3 签名在过期前可能继续有效，不能用短期链接实现即时撤销；涉及 IM 私有下载或高敏感材料，必须继续使用会话鉴权代理/可撤销凭据。审核通过前禁止开放 CDN；审核后的公开分发仍须独立配置内容策略、CDN 缓存及回源 ACL。
 
 ## 上线剩余条件

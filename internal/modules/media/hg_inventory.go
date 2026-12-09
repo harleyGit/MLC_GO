@@ -24,8 +24,9 @@ type HGInventoryItem struct {
 	OwnedByMe     bool   `json:"owned_by_me,omitempty"`             // 本人新资源、当前头像、登记的旧商城图或旧 IM 附件为真；不授予权限。
 	FileName      string `json:"file_name,omitempty"`               // 仅本人当前头像的系统上传文件名；外链或未识别路径省略，不含 URL。
 	UndoUntil     int64  `json:"undo_until_ms,omitempty"`           // 管理删除的撤销截止 Unix 毫秒；不适用或已过期时不返回。
+	DeletePending bool   `json:"deletion_pending,omitempty"`        // 已预约管理删除；相同资源在宽限期内仍使用原审核/业务状态。
 	Reference     string `json:"reference_status"`                  // referenced 已关联业务、unreferenced 未见权威引用、unknown 无法确认；不代表可删除。
-	LegacyIMReady bool   `json:"legacy_im_cleanup_ready,omitempty"` // 旧 IM 已封存、撤销且无活跃上传或审核；仍须检查引用、归属和环境。
+	LegacyIMReady bool   `json:"legacy_im_cleanup_ready,omitempty"` // 旧 IM 已封存且无活跃上传或审核；仍须检查归属和环境。
 }
 
 // HGInventoryPage 按固定来源顺序逐来源主键倒序游标分页；next_cursor 为空表示已遍历已知来源。
@@ -198,9 +199,48 @@ func (s *HGService) hgInventoryForActor(ctx context.Context, actor string, filte
 		page.Items = page.Items[:limit]
 	}
 	if s.hgInventoryReferenceChecks {
+		if err = s.hgAnnotateInventoryRemoval(ctx, page.Items); err != nil {
+			return HGInventoryPage{}, err
+		}
 		s.hgAnnotateInventoryReferences(ctx, actor, page.Items)
 	}
 	return page, nil
+}
+
+// hgAnnotateInventoryRemoval 批量点查本页的复合键，不影响按原来源分页，也不引入资产逐条查询。
+func (s *HGService) hgAnnotateInventoryRemoval(hgCtx context.Context, hgItems []HGInventoryItem) error {
+	if s.hgLocalRemovalScope == "" || len(hgItems) == 0 {
+		return nil
+	}
+	hgArgs := make([]any, 0, len(hgItems)*2)
+	hgPositions := make(map[string]int, len(hgItems))
+	for hgIndex, hgItem := range hgItems {
+		if hgItem.Source == "legacy_avatar" || hgItem.Source == "legacy_video" {
+			continue
+		}
+		hgPositions[hgItem.Source+":"+hgItem.ID] = hgIndex
+		hgArgs = append(hgArgs, hgItem.Source, hgItem.ID)
+	}
+	if len(hgArgs) == 0 {
+		return nil
+	}
+	hgRows, hgErr := s.db.QueryContext(hgCtx, SQL.HGMediaRemovalPageSQL+strings.Repeat("(?,?),", len(hgArgs)/2-1)+"(?,?)"+SQL.HGMediaRemovalPageEnd, hgArgs...)
+	if hgErr != nil {
+		return hgErr
+	}
+	defer hgRows.Close()
+	for hgRows.Next() {
+		var hgSource, hgID string
+		var hgDeadline sql.NullInt64
+		if hgErr = hgRows.Scan(&hgSource, &hgID, &hgDeadline); hgErr != nil {
+			return hgErr
+		}
+		if hgIndex, hgFound := hgPositions[hgSource+":"+hgID]; hgFound {
+			hgItems[hgIndex].DeletePending = true
+			hgItems[hgIndex].UndoUntil = hgDeadline.Int64
+		}
+	}
+	return hgRows.Err()
 }
 
 func (s *HGService) hgInventorySource(ctx context.Context, source int, actor, kind, purpose, bound string, limit int) ([]HGInventoryItem, error) {

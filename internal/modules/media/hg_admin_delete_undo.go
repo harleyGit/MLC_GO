@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// hgUndoAdminDelete 按会话、资源、任务的顺序加锁，撤销两件尚未领取的对象删除任务，不访问对象存储。
+// hgUndoAdminDelete 按会话、资源、任务顺序撤销预约，不访问对象存储；兼容部署前已入队的管理任务。
 func (s *HGService) hgUndoAdminDelete(ctx context.Context, actor, asset string, deadline int64) (hgAdminDeleteResult, error) {
 	var result hgAdminDeleteResult
 	if !hgCanonicalAssetID(asset) || actor == "" || len(actor) > 64 || deadline <= 0 {
@@ -48,6 +48,15 @@ func (s *HGService) hgUndoAdminDelete(ctx context.Context, actor, asset string, 
 		bucket != s.bucket || key != "quarantine/"+suffix || sealed.Valid && sealed.String != "sealed/"+suffix ||
 		!hgAdminCanDeletePurpose(actor, owner, purpose, mime) {
 		return result, HGErrNotFound
+	}
+	if hgAdminRemovalStateValid(state, sessionStatus) {
+		if err = hgAdminUndoExec(ctx, tx, 1, SQL.HGMediaRemovalCancelNewSQL, hgRemovalNew, asset, deadline); err != nil {
+			return result, err
+		}
+		if err = hgAuditAdminDelete(ctx, tx, actor, asset, "media.asset.delete.undo", `{"status":"`+state+`"}`); err != nil {
+			return result, err
+		}
+		return hgAdminDeleteResult{AssetID: asset, Status: state}, tx.Commit()
 	}
 	if state != "deleting" || sessionStatus != state {
 		return result, HGErrConflict
@@ -109,6 +118,11 @@ func hgLockAdminUndoJobs(ctx context.Context, tx *sql.Tx, asset, bucket, key, se
 
 func hgAdminUndoExec(ctx context.Context, tx *sql.Tx, expected int64, query string, args ...any) error {
 	res, err := tx.ExecContext(ctx, query, args...)
+	return hgRequireRows(res, err, expected)
+}
+
+// hgRequireRows 确认主键/CAS 写入的影响范围；零行不能当作阶段提交成功。
+func hgRequireRows(res sql.Result, err error, expected int64) error {
 	if err != nil {
 		return err
 	}
@@ -141,7 +155,7 @@ func (h *HGHandler) hgAdminUndoDelete(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	result, err := h.service.hgUndoAdminDelete(ctx, actor, req.AssetID, req.UndoUntil)
 	if errors.Is(err, HGErrConflict) || errors.Is(err, HGErrNotFound) {
-		HGResponse.HGFailStatus(w, r, http.StatusConflict, HGResponse.HGErrorResult{Code: HGResponse.InvalidParam.Code, Message: "无法撤销：撤销期限已过、清理已开始或申请不可撤销"})
+		hgAdminUndoConflict(w, r)
 		return
 	}
 	if err != nil {
@@ -149,4 +163,8 @@ func (h *HGHandler) hgAdminUndoDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	HGResponse.SuccessResult(w, r, result)
+}
+
+func hgAdminUndoConflict(w http.ResponseWriter, r *http.Request) {
+	HGResponse.HGFailStatus(w, r, http.StatusConflict, HGResponse.HGErrorResult{Code: HGResponse.InvalidParam.Code, Message: "无法撤销：撤销期限已过、清理已开始或申请不可撤销"})
 }
