@@ -4,6 +4,7 @@ import (
 	OpsDtoPackage "MLC_GO/internal/modules/ops/dto"
 	OpsModelPackage "MLC_GO/internal/modules/ops/model"
 	OpsRepositoryPackage "MLC_GO/internal/modules/ops/repository"
+	"MLC_GO/internal/modules/recharge"
 	UtilsPackage "MLC_GO/internal/pkg/utils"
 	"context"
 	"errors"
@@ -39,8 +40,9 @@ func hgValidateRechargeSKU(req OpsDtoPackage.HGPaymentRechargeSKUCreateRequest, 
 	if !hgRechargeSKUCode.MatchString(req.SKUCode) || !utf8.ValidString(req.Title) || strings.TrimSpace(req.Title) == "" || utf8.RuneCountInString(req.Title) > 128 || req.PayAmount == nil || req.CoinAmount == nil || req.BonusCoin == nil || req.Status == nil || req.SortOrder == nil {
 		return item, ErrHGRechargeSKUInvalid
 	}
-	// 固定汇率：人民币分数等于基础币数；赠币单独计入总币数。
-	if *req.PayAmount == 0 || *req.PayAmount > hgRechargeSKUMaxSafe || *req.CoinAmount != *req.PayAmount || *req.BonusCoin > hgRechargeSKUMaxSafe-*req.CoinAmount || (*req.Status != 0 && *req.Status != 1) || *req.SortOrder > math.MaxInt32 {
+	// 接口仍接收分和基础币两个字段，基础币须等于整数元，不能由客户端独立设定。
+	hgBaseCoin, hgWholeYuan := recharge.HGCNYRechargeBaseCoins(*req.PayAmount)
+	if !hgWholeYuan || *req.CoinAmount != hgBaseCoin || *req.BonusCoin > hgRechargeSKUMaxSafe-hgBaseCoin || (*req.Status != 0 && *req.Status != 1) || *req.SortOrder > math.MaxInt32 {
 		return item, ErrHGRechargeSKUInvalid
 	}
 	start := defaultStart
@@ -64,7 +66,7 @@ func hgValidateRechargeSKU(req OpsDtoPackage.HGPaymentRechargeSKUCreateRequest, 
 		}
 		end = &parsed
 	}
-	return OpsModelPackage.HGPaymentRechargeSKU{SKUCode: req.SKUCode, Title: req.Title, Currency: "CNY", PayAmount: *req.PayAmount, CoinAmount: *req.CoinAmount, BonusCoin: *req.BonusCoin, TotalCoin: *req.CoinAmount + *req.BonusCoin, Status: *req.Status, SortOrder: *req.SortOrder, StartTime: start, EndTime: end, Version: 1}, nil
+	return OpsModelPackage.HGPaymentRechargeSKU{SKUCode: req.SKUCode, Title: req.Title, Currency: "CNY", PayAmount: *req.PayAmount, CoinAmount: hgBaseCoin, BonusCoin: *req.BonusCoin, TotalCoin: hgBaseCoin + *req.BonusCoin, Status: *req.Status, SortOrder: *req.SortOrder, StartTime: start, EndTime: end, Version: 1}, nil
 }
 
 // HGCreateRechargeSKU creates only a catalog definition, never a payment or asset mutation.

@@ -87,7 +87,7 @@ func hgSKUResponse(hgItem model.HGSKU) dto.HGSKU {
 	hgAvailable := []string{}
 	hgMode := "unavailable"
 	// 旧上架档位可能不符合当前汇率，标记为不可下单，历史订单不变。
-	hgSupported := hgItem.HGCurrency == "CNY" && hgItem.HGPayAmount > 0 && hgItem.HGCoinAmount == hgItem.HGPayAmount && hgItem.HGTotalCoin >= hgItem.HGCoinAmount && hgItem.HGBonusCoin == hgItem.HGTotalCoin-hgItem.HGCoinAmount && hgItem.HGTotalCoin <= hgcoin.HGMaxWalletRechargeAmount
+	hgSupported := hgItem.HGHasCurrentRechargeRate() && hgItem.HGTotalCoin <= hgcoin.HGMaxWalletRechargeAmount
 	if hgconfig.IsWalletDebugPaymentEnabled() {
 		hgMode = "platform_debug"
 	}

@@ -176,9 +176,8 @@ func (hgRepo *HGRepository) HGCreate(hgCtx context.Context, hgUser, hgSKU, hgReq
 	if hgSKUItem.HGTotalCoin > hgcoin.HGMaxWalletRechargeAmount {
 		return model.HGOrder{}, model.HGErrUnsupported
 	}
-	// 检测SKU是否合法
-	// 固定汇率：1元=100币，即1分=1基础币；历史订单快照不受目录调整影响。
-	if hgSKUItem.HGSKUID != hgSKU || hgSKUItem.HGCurrency != "CNY" || hgSKUItem.HGPayAmount == 0 || hgSKUItem.HGPayAmount > 9007199254740991 || hgSKUItem.HGCoinAmount != hgSKUItem.HGPayAmount || hgSKUItem.HGCoinAmount > hgSKUItem.HGTotalCoin || hgSKUItem.HGBonusCoin != hgSKUItem.HGTotalCoin-hgSKUItem.HGCoinAmount {
+	// 在锁定的目录行复核正整数元和 1 元/币；此前签发的订单仍重放原快照。
+	if hgSKUItem.HGSKUID != hgSKU || !hgSKUItem.HGHasCurrentRechargeRate() {
 		return model.HGOrder{}, model.HGErrSKUUnavailable
 	}
 	// hex.EncodeToString(hgRandom[:]) 把它变成字符串订单ID

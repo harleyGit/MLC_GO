@@ -1,6 +1,7 @@
 package model
 
 import (
+	"MLC_GO/internal/modules/recharge"
 	"errors"
 	"time"
 )
@@ -25,6 +26,14 @@ type HGSKU struct {
 	HGPayAmount, HGCoinAmount, HGBonusCoin, HGTotalCoin uint64
 	HGStartTime                                         time.Time
 	HGEndTime                                           *time.Time
+}
+
+// HGHasCurrentRechargeRate 校验可用于新建订单的档位金额及赠币等式。
+// 目录展示和锁定后的下单共用此口径；不能用来重算已建订单的快照。
+func (hgSKU HGSKU) HGHasCurrentRechargeRate() bool {
+	hgBaseCoin, hgWholeYuan := recharge.HGCNYRechargeBaseCoins(hgSKU.HGPayAmount)
+	return hgSKU.HGCurrency == "CNY" && hgWholeYuan && hgSKU.HGCoinAmount == hgBaseCoin &&
+		hgSKU.HGTotalCoin >= hgBaseCoin && hgSKU.HGBonusCoin == hgSKU.HGTotalCoin-hgBaseCoin
 }
 
 // HGOrder 保存订单快照及支付状态；资产入账由 coin 权威流水完成。
