@@ -118,7 +118,13 @@ func (s *HGService) hgAuthorizeMerchantOrder(ctx context.Context, user, permissi
 	if err = s.iam.EnsureMerchant(ctx, user, m.MerchantID); err != nil {
 		return HGMerchantApplication{}, err
 	}
-	decision, err := s.iam.Authorize(ctx, user, permission, IAMPackage.HGResource{ScopeType: "global", OwnerID: user, RequireOwner: true, Status: "approved", AllowedStatuses: []string{"approved"}})
+	// 订单列表和详情识别已审核本店的读取授权；IAM 仍兼容现有全局绑定，发货准入保持原规则。
+	hgResource := IAMPackage.HGResource{ScopeType: "global", OwnerID: user, RequireOwner: true, Status: "approved", AllowedStatuses: []string{"approved"}}
+	if permission == string(HGPermissionPackage.HGMallOrderRead) {
+		hgResource.ScopeType = "shop"
+		hgResource.ScopeID = m.MerchantID
+	}
+	decision, err := s.iam.Authorize(ctx, user, permission, hgResource)
 	if err != nil {
 		return HGMerchantApplication{}, err
 	}
