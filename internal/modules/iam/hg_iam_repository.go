@@ -1,6 +1,7 @@
 package iam
 
 import (
+	PermissionCatalog "MLC_GO/internal/modules/iam/hg_permission_catalog"
 	SQLQueriesPackage "MLC_GO/internal/pkg/mysql/queries"
 	HGPermissionPackage "MLC_GO/internal/pkg/permission"
 	PersistenceRedisPackage "MLC_GO/internal/pkg/redis"
@@ -624,7 +625,7 @@ func hgTrustedScope(ctx context.Context, db interface {
 }
 
 func (r *HGRepository) hgPermissions(ctx context.Context) ([]map[string]string, error) {
-	rows, err := r.db.QueryContext(ctx, SQLQueriesPackage.HGSelectIAMPermissions, 201)
+	rows, err := r.db.QueryContext(ctx, SQLQueriesPackage.HGSelectIAMPermissions, PermissionCatalog.HGLegacyPickerLimit+1)
 	if err != nil {
 		return nil, err
 	}
@@ -640,7 +641,7 @@ func (r *HGRepository) hgPermissions(ctx context.Context) ([]map[string]string, 
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(items) > 200 {
+	if len(items) > PermissionCatalog.HGLegacyPickerLimit {
 		return nil, ErrHGConflict
 	}
 	return items, nil

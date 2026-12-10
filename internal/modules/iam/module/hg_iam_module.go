@@ -49,6 +49,7 @@ func RouteCatalog() []HGRouterPackage.RouteCatalogItem {
 func hgRoutes(handler *IAMPackage.HGHandler) []HGRouterPackage.RouteSpec {
 	var meAccess, authorizeAccess, realtimeToken, logoutRealtime http.HandlerFunc
 	var list, create, update, disable, bindings, pendingGrants, grant, directGrant, revoke, permissions, setPermissions, mfaEnroll, mfaConfirm, approvals, approve, reject http.HandlerFunc
+	var catalogList, catalogDetail, catalogCreate, catalogUpdate, catalogDelete http.HandlerFunc // 独立维护目录，不改变角色勾选权限的接口。
 	var scopeList, scopeResources, scopeResourceCreate, businessScopeCreate, businessScopeDisable, scopeGet, scopeCreate, scopeUpdate, scopeDisable, batchGrant http.HandlerFunc
 	var ownMFAEnroll, ownMFAConfirm, recoveryStatus, recoverySendBind, recoverySendReset, recoveryBind, recoveryReset http.HandlerFunc
 	if handler != nil {
@@ -68,6 +69,8 @@ func hgRoutes(handler *IAMPackage.HGHandler) []HGRouterPackage.RouteSpec {
 		bindings, pendingGrants, grant, revoke = handler.HGListBindings, handler.HGListPendingGrants, handler.HGGrant, handler.HGRevoke
 		directGrant = handler.HGGrantDirect
 		permissions, setPermissions = handler.HGListPermissions, handler.HGSetRolePermissions
+		catalogList, catalogDetail = handler.HGListPermissionCatalog, handler.HGGetPermissionCatalogItem
+		catalogCreate, catalogUpdate, catalogDelete = handler.HGCreateCatalogPermission, handler.HGUpdateCatalogPermission, handler.HGDeleteCatalogPermission
 		mfaEnroll, mfaConfirm = handler.HGEnrollMFA, handler.HGConfirmMFA
 		approvals, approve, reject = handler.HGListApprovals, handler.HGApproveApproval, handler.HGRejectApproval
 	}
@@ -109,6 +112,12 @@ func hgRoutes(handler *IAMPackage.HGHandler) []HGRouterPackage.RouteSpec {
 		HGRouterPackage.NewRouteSpec("iam", http.MethodPost, hgBasePath, "/bindings/grant-direct-batch", true, "批量直接授予员工角色", batchGrant, HGPermissionPackage.HGIAMRoleGrant, HGPermissionPackage.HGIAMRoleGrantDirect),
 		HGRouterPackage.NewRouteSpec("iam", http.MethodPost, hgBasePath, "/bindings/revoke", true, "撤销员工角色", revoke, HGPermissionPackage.HGIAMRoleGrant),
 		HGRouterPackage.NewRouteSpec("iam", http.MethodGet, hgBasePath, "/permissions/list", true, "查询权限目录", permissions, HGPermissionPackage.HGIAMRoleRead),
+		HGRouterPackage.NewRouteSpec("iam", http.MethodGet, hgBasePath, "/permissions/catalog/list", true, "搜索 IAM 权限目录", catalogList, HGPermissionPackage.HGIAMRoleRead),
+		HGRouterPackage.NewRouteSpec("iam", http.MethodGet, hgBasePath, "/permissions/catalog/detail", true, "查询权限目录详情", catalogDetail, HGPermissionPackage.HGIAMRoleRead),
+		// 写接口在服务事务中再验证有效全局超管绑定；不因持有普通角色授权权限而开放。
+		HGRouterPackage.NewRouteSpec("iam", http.MethodPost, hgBasePath, "/permissions/catalog", true, "新建自定义权限", catalogCreate, HGPermissionPackage.HGIAMRoleRead, HGPermissionPackage.HGIAMRoleGrant),
+		HGRouterPackage.NewRouteSpec("iam", http.MethodPost, hgBasePath, "/permissions/catalog/update", true, "更新权限说明及示例", catalogUpdate, HGPermissionPackage.HGIAMRoleRead, HGPermissionPackage.HGIAMRoleGrant),
+		HGRouterPackage.NewRouteSpec("iam", http.MethodPost, hgBasePath, "/permissions/catalog/delete", true, "删除未被引用的自定义权限", catalogDelete, HGPermissionPackage.HGIAMRoleRead, HGPermissionPackage.HGIAMRoleGrant),
 		HGRouterPackage.NewRouteSpec("iam", http.MethodPost, hgBasePath, "/roles/permissions", true, "设置角色权限", setPermissions, HGPermissionPackage.HGIAMRoleGrant),
 		// /mfa/enroll 仅为当前管理员绑定自己的 TOTP，不授予 IAM 权限：还要复核本人登录密码、检查 Redis 尝试次数和 MFA 加密密钥。
 		// /mfa/confirm 使用绑定时返回的密钥生成的六位动态码启用因子；两者均要求 HGIAMRoleGrant，不接受代他人绑定。
