@@ -37,12 +37,13 @@ type HGSKUSelectionItem struct {
 
 // HGSKUOptions 将规格、线上版本与实时库存状态一次返回，供列表懒加载及详情恢复。
 type HGSKUOptions struct {
-	ProductID        string                    `json:"productId"`        // 商品业务 ID。
-	ProductVersion   uint64                    `json:"productVersion"`   // 报价及内容变化后的商品写版本。
-	PublishedVersion uint64                    `json:"publishedVersion"` // 正在展示的已审内容版本。
-	DefaultSKUID     string                    `json:"defaultSkuId"`     // 优先选择有货的低价 SKU；全缺货时仍可查看。
-	Dimensions       []HGSKUSelectionDimension `json:"dimensions"`       // 最多五个规格维度。
-	SKUs             []HGSKUSelectionItem      `json:"skus"`             // 最多 500 款；未公开的版本不返回。
+	ProductID        string                         `json:"productId"`            // 商品业务 ID。
+	ProductVersion   uint64                         `json:"productVersion"`       // 报价及内容变化后的商品写版本。
+	PublishedVersion uint64                         `json:"publishedVersion"`     // 正在展示的已审内容版本。
+	DefaultSKUID     string                         `json:"defaultSkuId"`         // 优先选择有货的低价 SKU；全缺货时仍可查看。
+	Dimensions       []HGSKUSelectionDimension      `json:"dimensions"`           // 最多五个规格维度。
+	SKUs             []HGSKUSelectionItem           `json:"skus"`                 // 最多 500 款；未公开的版本不返回。
+	ImageMedia       map[string]HGCommerceImageInfo `json:"imageMedia,omitempty"` // 矩阵中实际使用的规格图片；按 URL 去重，只返回授权衍生图。
 }
 
 func hgPublicMissing(err error) error {
@@ -64,7 +65,7 @@ func (s *HGService) HGSummary(ctx context.Context, user, product string) (HGProd
 	var images, attributes, presentation []byte
 	err := s.repo.db.QueryRowContext(ctx, q.HGCommerceOneSummarySQL, product).Scan(&p.ProductID, &p.MerchantID, &p.CategoryID, &p.PublishedVersion, &p.Version,
 		&p.Title, &p.Subtitle, &p.Description, &images, &p.ProductType, &p.TemplateVersion, &attributes, &p.ShopName,
-		&p.MinPriceCent, &p.MaxPriceCent, &p.MinGroupPrice, &p.SKUCount, &presentation)
+		&p.MinPriceCent, &p.MaxPriceCent, &p.MinGroupPrice, &p.SKUCount, &presentation, &p.CategoryName)
 	if err != nil {
 		return HGProduct{}, hgPublicMissing(err)
 	}
@@ -74,6 +75,21 @@ func (s *HGService) HGSummary(ctx context.Context, user, product string) (HGProd
 	if len(presentation) != 0 {
 		if err = json.Unmarshal(presentation, &p.Presentation); err != nil {
 			return HGProduct{}, err
+		}
+		if p.Presentation != nil {
+			// 首屏只携带轮播和规格值图；其余长图数据随装修内容按需读取。
+			keep := make(map[string]bool, len(p.ImageURLs)+len(p.Presentation.SpecImages))
+			for _, url := range p.ImageURLs {
+				keep[url] = true
+			}
+			for _, image := range p.Presentation.SpecImages {
+				keep[image.ImageURL] = true
+			}
+			for url := range p.Presentation.Media {
+				if !keep[url] {
+					delete(p.Presentation.Media, url)
+				}
+			}
 		}
 	}
 	if len(attributes) != 0 {
@@ -108,6 +124,7 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 	var template HGCategoryTemplate
 	var preferred string
 	specImages := map[HGSpecPair]string{}
+	var imageMeta map[string]HGCommerceImageInfo
 	if version != 0 {
 		template, err = hgReadTemplate(ctx, tx, category, kind, version, false)
 		if err != nil {
@@ -123,8 +140,9 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 				return HGSKUOptions{}, err
 			}
 		}
-		var defaultRaw, imagesRaw []byte
-		if err = tx.QueryRowContext(ctx, q.HGCommercePresentationSelectionSQL, product, p.PublishedVersion).Scan(&defaultRaw, &imagesRaw); err != nil {
+		var defaultRaw, imagesRaw, metaRaw []byte
+		if err = tx.QueryRowContext(ctx, q.HGCommercePresentationSelectionSQL, product, p.PublishedVersion).
+			Scan(&defaultRaw, &imagesRaw, &metaRaw); err != nil {
 			return HGSKUOptions{}, err
 		}
 		if len(defaultRaw) != 0 {
@@ -141,9 +159,17 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 				specImages[image.HGSpecPair] = image.ImageURL
 			}
 		}
+		if len(metaRaw) != 0 {
+			if err = json.Unmarshal(metaRaw, &imageMeta); err != nil {
+				return HGSKUOptions{}, err
+			}
+		}
 	}
 	result := HGSKUOptions{ProductID: product, ProductVersion: p.Version, PublishedVersion: p.PublishedVersion,
 		Dimensions: []HGSKUSelectionDimension{}, SKUs: make([]HGSKUSelectionItem, 0, 12)}
+	if len(imageMeta) != 0 {
+		result.ImageMedia = make(map[string]HGCommerceImageInfo)
+	}
 	byID := make(map[string]int, hgMaxSaleDimensions)
 	selectedValues := make(map[string]map[string]bool, hgMaxSaleDimensions)
 	for _, a := range template.Attributes {
@@ -225,6 +251,9 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 				(item.Disabled == result.SKUs[best].Disabled && item.PriceCent < result.SKUs[best].PriceCent))) {
 			best = len(result.SKUs)
 		}
+		if meta, ok := imageMeta[item.ImageURL]; ok {
+			result.ImageMedia[item.ImageURL] = meta
+		}
 		result.SKUs = append(result.SKUs, item)
 	}
 	if err = rows.Err(); err != nil {
@@ -253,4 +282,30 @@ func (s *HGService) HGPublishedPresentation(ctx context.Context, user, product s
 	}
 	p, err := hgReadProductPresentation(s.repo.db.QueryRowContext(ctx, q.HGCommercePublicPresentationSQL, product, version))
 	return hgPublicPresentation(p), hgPublicMissing(err)
+}
+
+// HGShopRecommendations 返回当前公开商品同店最近上架的最多四件商品，不透出商家草稿。
+func (s *HGService) HGShopRecommendations(ctx context.Context, user, product string) (HGPage, error) {
+	if user == "" || !hgID(product) {
+		return HGPage{}, ErrHGInvalid
+	}
+	anchor, err := hgProductState(s.repo.db.QueryRowContext(ctx, q.HGCommercePublicOneSQL, product))
+	if err != nil {
+		return HGPage{}, hgPublicMissing(err)
+	}
+	rows, err := s.repo.db.QueryContext(ctx, q.HGCommerceShopRecommendationsSQL, product, anchor.MerchantID, product)
+	if err != nil {
+		return HGPage{}, err
+	}
+	defer rows.Close()
+	result := HGPage{List: make([]HGProduct, 0, 4)}
+	for rows.Next() {
+		p, err := hgScanPage(rows, true, false)
+		if err != nil {
+			return HGPage{}, err
+		}
+		p.AuditStatus, p.DraftVersion = "APPROVED", p.PublishedVersion
+		result.List = append(result.List, p)
+	}
+	return result, rows.Err()
 }

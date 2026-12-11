@@ -17,7 +17,8 @@ const (
 	HGCommercePresentationWriteSQL     = `UPDATE commerce_product_version SET presentation_json=? WHERE product_id=? AND content_version=?`
 	HGCommercePresentationReadSQL      = `SELECT presentation_json FROM commerce_product_version WHERE product_id=? AND content_version=?`
 	HGCommercePresentationSelectionSQL = `SELECT JSON_EXTRACT(presentation_json,'$.defaultSkuId'),
-		JSON_EXTRACT(presentation_json,'$.specImages') FROM commerce_product_version WHERE product_id=? AND content_version=?`
+		JSON_EXTRACT(presentation_json,'$.specImages'),JSON_EXTRACT(presentation_json,'$.media')
+		FROM commerce_product_version WHERE product_id=? AND content_version=?`
 	// 详情装修延迟读；只有请求中的内容版本仍对外可见时才返回。
 	HGCommercePublicPresentationSQL = `SELECT v.presentation_json FROM commerce_product p
 		JOIN commerce_product_version v ON v.product_id=p.product_id AND v.content_version=p.published_version

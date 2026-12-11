@@ -555,6 +555,11 @@ func (h *HGHandler) hgList(w http.ResponseWriter, r *http.Request, scope string)
 	var page HGPage
 	var err error
 	if scope == "public" {
+		if params.Get("view") == "shop" {
+			page, err = h.service.HGShopRecommendations(ctx, id, params.Get("productId"))
+			hgCommerceResult(w, r, page, err)
+			return
+		}
 		category := params.Get("categoryId")
 		if specs, exists := params["specs"]; exists {
 			if len(specs) != 1 {

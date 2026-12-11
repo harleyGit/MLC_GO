@@ -15,7 +15,10 @@ import (
 	HGResponsePakcage "MLC_GO/internal/response"
 	"context"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -129,6 +132,19 @@ func newBusinessRootHandler(routeCatalogs []HGMiddlewareGroupPackage.HGRouteCata
 	// `http.FileServer`：读取本地文件；
 	// `http.StripPrefix("/uploads/")`：把 url 中的前缀剥离，文件服务器只找后面的路径。
 	rootMux.Handle("/uploads/", http.StripPrefix("/uploads/", http.FileServer(http.Dir("./uploads"))))
+	// 本地存储使用唯一对象键生成商品衍生图，与对象存储统一缓存语义；错误和目录响应不长期缓存。
+	hgProductVariantsDir := filepath.Join("uploads", "commerce_product_variant")
+	hgProductVariants := http.StripPrefix("/uploads/commerce_product_variant", http.FileServer(http.Dir(hgProductVariantsDir)))
+	rootMux.Handle("GET /uploads/commerce_product_variant/{image}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hgImage := r.PathValue("image")
+		if filepath.Base(hgImage) == hgImage && strings.HasPrefix(hgImage, "hg_commerce_product_variant_") && strings.HasSuffix(hgImage, ".jpg") {
+			hgFile, hgErr := os.Stat(filepath.Join(hgProductVariantsDir, hgImage))
+			if hgErr == nil && hgFile.Mode().IsRegular() {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
+		}
+		hgProductVariants.ServeHTTP(w, r)
+	}))
 
 	// 启动时打印路由清单
 	logRouteCatalog(catalog)

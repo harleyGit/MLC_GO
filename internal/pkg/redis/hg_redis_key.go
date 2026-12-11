@@ -36,7 +36,7 @@ const (
 	IAMPermissionKeyPrefix                  = "iam:permission:v1:"
 	IAMMFAAttemptKeyPrefix                  = "iam:mfa:attempt:"
 	HGUserDeleteFenceKeyPrefix              = "user:delete:fence:"
-	hgCommerceSummaryKeyPrefix              = "commerce:public:summary:v1:"
+	hgCommerceSummaryKeyPrefix              = "commerce:public:summary:v2:" // 新摘要包含类目文案和可响应尺寸的媒体元数据。
 	hgCommerceTemplateKeyPrefix             = "commerce:category:template:v1:"
 )
 

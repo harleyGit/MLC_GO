@@ -112,6 +112,7 @@ type HGProduct struct {
 	ProductID        string                 `json:"productId"`                   // 商品业务 ID。
 	MerchantID       string                 `json:"merchantId"`                  // 店铺商家业务 ID。
 	CategoryID       string                 `json:"categoryId"`                  // 可经营类目业务 ID 字符串。
+	CategoryName     string                 `json:"categoryName,omitempty"`      // 详情面包屑使用的公开类目名称；列表摘要可省略。
 	Currency         string                 `json:"currency"`                    // 始终为 CNY。
 	ProductType      string                 `json:"productType"`                 // PHYSICAL 实物或 MEMBERSHIP_CARD 会员卡。
 	AuditStatus      string                 `json:"auditStatus"`                 // DRAFT、PENDING、APPROVED、REJECTED。
