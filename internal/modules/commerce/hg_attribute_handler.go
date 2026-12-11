@@ -15,7 +15,8 @@ func (h *HGHandler) HGAttributeList(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	ctx, cancel := hgContext(r)
 	defer cancel()
-	page, err := h.service.HGAttributeLibraryPage(ctx, actor, query.Get("cursor"), strings.TrimSpace(query.Get("keyword")), query.Get("enabled") == "true")
+	page, err := h.service.HGFilteredAttributeLibraryPage(ctx, actor, query.Get("cursor"), strings.TrimSpace(query.Get("keyword")), query.Get("enabled") == "true",
+		HGAttributeLibraryFilter{GroupCode: query.Get("groupCode"), DataType: query.Get("dataType"), Disabled: query.Get("status") == "disabled"})
 	hgCommerceResult(w, r, page, err)
 }
 
@@ -27,7 +28,13 @@ func (h *HGHandler) HGAttributeDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := hgContext(r)
 	defer cancel()
-	item, err := h.service.HGAttributeLibraryDetail(ctx, actor, r.URL.Query().Get("attributeId"))
+	query := r.URL.Query()
+	if query.Get("view") == "references" {
+		page, err := h.service.HGAttributeTemplateReferences(ctx, actor, query.Get("attributeId"), query.Get("cursor"))
+		hgCommerceResult(w, r, page, err)
+		return
+	}
+	item, err := h.service.HGAttributeLibraryDetail(ctx, actor, query.Get("attributeId"))
 	hgCommerceResult(w, r, item, err)
 }
 

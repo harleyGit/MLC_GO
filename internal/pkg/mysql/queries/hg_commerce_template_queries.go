@@ -50,12 +50,24 @@ const (
 			ORDER BY version DESC LIMIT 1) v ON TRUE
 		WHERE (? OR t.id<>?) ORDER BY t.depth`
 	// 最多 40 个库主键；每个字典最多 50 个选项，窗口汇总固定标准值顺序。
-	HGCommerceTemplateLibrarySQL = `SELECT a.attribute_id,a.code,a.name,a.data_type,a.unit_dimension,a.default_unit,a.default_values,
+	HGCommerceTemplateLibrarySQL = `SELECT a.attribute_id,a.code,a.name,a.data_type,a.unit_dimension,a.default_unit,a.default_values,a.sku_capable,a.filter_capable,
 		COALESCE((SELECT JSON_ARRAYAGG(JSON_OBJECT('id',o.option_id,'label',o.label,'hex',o.hex_color))
 			OVER(ORDER BY o.sort_order,o.option_id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
 			FROM commerce_attribute_option o WHERE o.attribute_id=a.attribute_id AND o.enabled=1 LIMIT 1),JSON_ARRAY())
 		FROM JSON_TABLE(?, '$[*]' COLUMNS(id VARCHAR(32) PATH '$')) src JOIN commerce_attribute a
-		ON a.attribute_id=CONVERT(src.id USING ascii) COLLATE ascii_bin AND a.enabled=1`
+		ON a.attribute_id=CONVERT(src.id USING ascii) COLLATE ascii_bin AND a.enabled=1 ORDER BY a.attribute_id`
+	HGCommerceTemplateLibraryWriteSQL = HGCommerceTemplateLibrarySQL + ` FOR SHARE OF a`
+	// 同类目行锁内替换一个版本槽，仅操作该类目、类型和状态下最多 40 个绑定。
+	HGCommerceTemplateUsageDeleteSQL = `DELETE FROM commerce_template_attribute_usage WHERE category_id=? AND product_type=? AND published=?`
+	HGCommerceTemplateUsageSaveSQL            = `INSERT INTO commerce_template_attribute_usage(category_id,product_type,published,attribute_id,is_sale)
+		SELECT ?,?,?,a.attribute_id,src.kind='sale'
+		FROM JSON_TABLE(?, '$[*]' COLUMNS(id VARCHAR(32) PATH '$.attributeId',kind VARCHAR(16) PATH '$.kind')) src
+		JOIN commerce_attribute a ON a.attribute_id=CONVERT(src.id USING ascii) COLLATE ascii_bin`
+	// 旧内联协议的独立属性继续可写；若使用已登记 ID，显式收回的能力不能借内联写入绕过。
+	HGCommerceTemplateInlineCapabilitiesSQL = `SELECT a.attribute_id,a.sku_capable,a.filter_capable
+		FROM JSON_TABLE(?, '$[*]' COLUMNS(id VARCHAR(32) PATH '$')) src JOIN commerce_attribute a
+		ON a.attribute_id=CONVERT(src.id USING ascii) COLLATE ascii_bin ORDER BY a.attribute_id`
+	HGCommerceTemplateInlineCapabilitiesWriteSQL = HGCommerceTemplateInlineCapabilitiesSQL + ` FOR SHARE OF a`
 	// 发布视图以类目主键游标翻页，每页最多 201 行。模板存在性按每层做索引点查，不读取属性 JSON。
 	HGCommercePublishCategoryPageSQL = `SELECT c.id,c.name,COALESCE(c.parent_id,''),c.depth,c.image_url,
 		CONCAT_WS(' / ',ggg.name,gg.name,g.name,p.name,c.name),

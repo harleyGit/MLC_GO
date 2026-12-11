@@ -12,6 +12,7 @@ const (
 	HGMallSKUCombinationDuplicate Code = 1401009
 	HGMallSKULimitExceeded        Code = 1401010
 	HGMallMembershipPlanInvalid   Code = 1401011
+	HGMallAttributeSKUInUse       Code = 1401012
 	HGMallStockLockFailed         Code = 1402001
 	HGMallStockReservationExpired Code = 1402002
 	HGMallPurchaseLimitExceeded   Code = 1402003
@@ -40,6 +41,7 @@ var hgMall = []Definition{
 	{HGMallSKUCombinationDuplicate, "MALL_SKU_COMBINATION_DUPLICATE", "SKU 规格组合重复", 409, false},
 	{HGMallSKULimitExceeded, "MALL_SKU_LIMIT_EXCEEDED", "商品最多支持 5 个销售规格维度、500 个 SKU", 400, false},
 	{HGMallMembershipPlanInvalid, "MALL_MEMBERSHIP_PLAN_INVALID", "请选择本店有效的会员权益方案及版本", 400, false},
+	{HGMallAttributeSKUInUse, "MALL_ATTRIBUTE_SKU_IN_USE", "当前类目模板仍将该属性用作销售规格，请先更新引用模板", 409, false},
 	{HGMallStockLockFailed, "MALL_STOCK_LOCK_FAILED", "库存锁定失败", 503, true},
 	{HGMallStockReservationExpired, "MALL_STOCK_RESERVATION_EXPIRED", "库存预占已失效", 409, false},
 	{HGMallPurchaseLimitExceeded, "MALL_PURCHASE_LIMIT_EXCEEDED", "超过限购数量", 409, false},

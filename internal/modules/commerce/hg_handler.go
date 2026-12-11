@@ -94,6 +94,8 @@ func hgError(w http.ResponseWriter, r *http.Request, err error) {
 		business = hgerrors.HGMallAttributeRequired
 	case errors.Is(err, ErrHGAttributeInvalid):
 		business = hgerrors.HGMallAttributeInvalid
+	case errors.Is(err, hgErrAttributeSKUInUse):
+		business = hgerrors.HGMallAttributeSKUInUse
 	case errors.Is(err, ErrHGCategoryNotAllowed):
 		business = hgerrors.HGMallCategoryNotAllowed
 	case errors.Is(err, ErrHGCategoryIDInvalid):

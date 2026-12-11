@@ -57,7 +57,7 @@ func hgReadEffectiveTemplate(ctx context.Context, db hgAttributeQuerier, categor
 		local := layers[len(layers)-1]
 		base.Version = local.version
 		base.Attributes = local.attributes
-		base.AllowCustomDimension = local.rules != nil && local.rules.AllowCustomDimension
+		base.hgApplyTemplateConfig(local.rules)
 		if local.rules != nil {
 			hgSortCompiledAttributes(base.Attributes)
 		}
@@ -106,11 +106,15 @@ func hgReadEffectiveTemplate(ctx context.Context, db hgAttributeQuerier, categor
 		}
 	}
 	// 校验组合后的上限、角色与条件引用；规则冲突时拒绝新稿，不以空模板绕过。
-	if !hgValidTemplateAttributes(attrs) {
+	if !hgValidTemplateAttributes(attrs) || !hgTemplateDimensionLimit(attrs, base.MaxSaleDimensions) {
 		return HGCategoryTemplate{}, ErrHGTemplateInvalid
 	}
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "v1\x00%s\x00%s\x00%t\x00", category, kind, base.AllowCustomDimension)
+	if base.MaxSaleDimensions != 0 || base.MaxSKUCount != 0 {
+		// 不改变无覆写类目的历史指纹。
+		_, _ = fmt.Fprintf(hash, "%d\x00%d\x00", base.MaxSaleDimensions, base.MaxSKUCount)
+	}
 	_, _ = hash.Write(raw)
 	base.TemplateFingerprint = hex.EncodeToString(hash.Sum(nil))
 	base.Attributes = attrs
@@ -163,9 +167,9 @@ func hgFreezeEffectiveTemplate(ctx context.Context, tx *sql.Tx, t HGCategoryTemp
 		return 0, err
 	}
 	var rules any
-	if t.AllowCustomDimension {
+	if t.AllowCustomDimension || t.MaxSaleDimensions != 0 || t.MaxSKUCount != 0 {
 		// 合成快照不参与继承或运维编辑；仅保留历史表单需要的本类目选项。
-		rules, _ = json.Marshal(HGCategoryRules{AllowCustomDimension: true})
+		rules, _ = json.Marshal(HGCategoryRules{AllowCustomDimension: t.AllowCustomDimension, MaxSaleDimensions: t.MaxSaleDimensions, MaxSKUCount: t.MaxSKUCount})
 	}
 	if _, err = tx.ExecContext(ctx, q.HGCommerceEffectiveTemplateSaveSQL, t.CategoryID, t.ProductType, version, attributes, rules, hash); err != nil {
 		return 0, err

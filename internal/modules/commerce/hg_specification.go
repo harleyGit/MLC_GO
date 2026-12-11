@@ -109,9 +109,15 @@ type hgSKURevision struct {
 
 // hgBuildStructuredVersion 校验必填、可选值与规格矩阵；允许只保存实际销售的组合。
 func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttributeDisplay, []hgSKURevision, error) {
+	if t.MaxSKUCount != 0 && len(d.SKUs) > t.MaxSKUCount {
+		return nil, nil, ErrHGAttributeInvalid
+	}
 	ordered, privateValues, err := hgProductCustomSpecs(t, d.CustomSpecs)
 	if err != nil {
 		return nil, nil, err
+	}
+	if !hgTemplateDimensionLimit(ordered, t.MaxSaleDimensions) {
+		return nil, nil, ErrHGAttributeInvalid
 	}
 	definitions := make(map[string]HGAttributeDefinition, len(ordered))
 	for _, a := range ordered {

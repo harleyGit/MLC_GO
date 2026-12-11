@@ -16,7 +16,12 @@ import (
 	"strings"
 )
 
-const hgLibraryPageSize = 20 // 库列表最多返回 20 条；多取一条判断有无后续页。
+const (
+	hgLibraryPageSize = 20  // 库列表最多返回 20 条；多取一条判断有无后续页。
+	hgLibraryRefsSize = 100 // 当前直接引用列表每页最多 100 类目；列表计数超过 100 返回 101。
+)
+
+var hgErrAttributeSKUInUse = errors.New("当前类目模板仍将该属性用作销售规格")
 
 // HGStandardAttributeOption 是公共属性标准值；同一属性内 ID 永久保留。
 type HGStandardAttributeOption struct {
@@ -28,19 +33,42 @@ type HGStandardAttributeOption struct {
 
 // HGAttributeLibraryItem 是运维字典维护及模板选材协议；不包含类目角色、必填或商家实际填写值。
 type HGAttributeLibraryItem struct {
-	ID            string                      `json:"attributeId,omitempty"` // 服务端分配；编辑时必须传。
-	Code          string                      `json:"code"`                  // 全局唯一的小写业务码；创建后不可修改。
-	Name          string                      `json:"name"`                  // 公共显示名称，1–32 字符。
-	GroupCode     string                      `json:"groupCode"`             // 运维分组编码，由平台字典提供。
-	DataType      string                      `json:"dataType"`              // 固定语义类型，创建后不可更换。
-	UnitDimension string                      `json:"unitDimension"`         // 计量量纲，创建后不可更换；非计量为空。
-	DefaultUnit   string                      `json:"defaultUnit"`           // 计量默认单位；非计量为空。
-	Description   string                      `json:"description"`           // 纯文本说明，最多 512 字符。
-	DefaultValues []string                    `json:"defaultValues"`         // 初始建议值，最多20；枚举为启用的标准 ID。
-	Enabled       bool                        `json:"enabled"`               // false 表示停用；保留历史用途。
-	Version       uint32                      `json:"version"`               // 编辑或删除时匹配当前值；创建传 0 或省略。
-	OptionCount   int                         `json:"optionCount,omitempty"` // 列表的启用标准值数，只读摘要。
-	Options       []HGStandardAttributeOption `json:"options,omitempty"`     // 详情和写入提供全量；遗漏的旧值会软停用。
+	ID             string                      `json:"attributeId,omitempty"`    // 服务端分配；编辑时必须传。
+	Code           string                      `json:"code"`                     // 全局唯一的小写业务码；创建后不可修改。
+	Name           string                      `json:"name"`                     // 公共显示名称，1–32 字符。
+	GroupCode      string                      `json:"groupCode"`                // 运维分组编码，由平台字典提供。
+	DataType       string                      `json:"dataType"`                 // 固定语义类型，创建后不可更换。
+	UnitDimension  string                      `json:"unitDimension"`            // 计量量纲，创建后不可更换；非计量为空。
+	DefaultUnit    string                      `json:"defaultUnit"`              // 计量默认单位；非计量为空。
+	Description    string                      `json:"description"`              // 纯文本说明，最多 512 字符。
+	DefaultValues  []string                    `json:"defaultValues"`            // 初始建议值，最多20；枚举为启用的标准 ID。
+	Enabled        bool                        `json:"enabled"`                  // false 表示停用；保留历史用途。
+	SKUCapable     *bool                       `json:"skuCapable,omitempty"`     // 销售规格能力；旧请求未传时沿用现值或类型默认。
+	FilterCapable  *bool                       `json:"filterCapable,omitempty"`  // 公开搜索筛选能力；旧请求未传时沿用现值或类型默认。
+	Version        uint32                      `json:"version"`                  // 编辑或删除时匹配当前值；创建传 0 或省略。
+	OptionCount    int                         `json:"optionCount,omitempty"`    // 列表的启用标准值数，只读摘要。
+	ReferenceCount int                         `json:"referenceCount,omitempty"` // 列表直接引用类目数，只读；101 代表超过 100。
+	Options        []HGStandardAttributeOption `json:"options,omitempty"`        // 详情和写入提供全量；遗漏的旧值会软停用。
+}
+
+// HGAttributeLibraryFilter 是公共属性页的额外精确查询条件。
+type HGAttributeLibraryFilter struct {
+	GroupCode string // 分组编码，空为全部。
+	DataType  string // 字典语义类型，空为全部。
+	Disabled  bool   // true 只查已停用项，不能与仅启用同时使用。
+}
+
+// HGAttributeTemplateReference 是公共属性当前直接引用的类目摘要。
+type HGAttributeTemplateReference struct {
+	CategoryID string `json:"categoryId"` // 类目业务 ID，同时作为游标。
+	Name       string `json:"name"`       // 类目显示名称。
+	Sale       bool   `json:"sale"`       // 任一有效版本以销售规格引用时为 true。
+}
+
+// HGAttributeTemplateReferencePage 按类目 ID 读取当前引用，避免全量展开。
+type HGAttributeTemplateReferencePage struct {
+	List       []HGAttributeTemplateReference `json:"list"`       // 当前页，空列表序列化为数组。
+	NextCursor string                         `json:"nextCursor"` // 后续页起点；无下页为空。
 }
 
 // HGAttributeLibraryPage 使用属性编码游标，避免 COUNT 和深分页。
@@ -73,15 +101,27 @@ func hgScanAttribute(row interface{ Scan(...any) error }, summary bool) (HGAttri
 	var item HGAttributeLibraryItem
 	var defaults []byte
 	fields := []any{&item.ID, &item.Code, &item.Name, &item.GroupCode, &item.DataType, &item.UnitDimension,
-		&item.DefaultUnit, &item.Description, &defaults, &item.Enabled, &item.Version}
+		&item.DefaultUnit, &item.Description, &defaults, &item.Enabled, &item.Version, &item.SKUCapable, &item.FilterCapable}
 	if summary {
-		fields = append(fields, &item.OptionCount)
+		fields = append(fields, &item.OptionCount, &item.ReferenceCount)
 	}
 	if err := row.Scan(fields...); err != nil {
 		return item, err
 	}
-	err := json.Unmarshal(defaults, &item.DefaultValues)
-	return item, err
+	item.hgResolveCapabilities()
+	return item, json.Unmarshal(defaults, &item.DefaultValues)
+}
+
+// hgResolveCapabilities 保留旧客户端及历史字典的类型默认，显式 false 不会被覆盖。
+func (item *HGAttributeLibraryItem) hgResolveCapabilities() {
+	if item.SKUCapable == nil {
+		value := hgEnumAttribute(item.DataType)
+		item.SKUCapable = &value
+	}
+	if item.FilterCapable == nil {
+		value := item.DataType != "media"
+		item.FilterCapable = &value
+	}
 }
 
 type hgAttributeQuerier interface {
@@ -114,10 +154,18 @@ func hgReadAttribute(ctx context.Context, db hgAttributeQuerier, query, key stri
 
 // HGAttributeLibraryPage 查询已授权活动管理员可见的有界字典页；关键词为名称或编码前缀。
 func (s *HGService) HGAttributeLibraryPage(ctx context.Context, actor, after, keyword string, enabledOnly bool) (HGAttributeLibraryPage, error) {
+	return s.HGFilteredAttributeLibraryPage(ctx, actor, after, keyword, enabledOnly, HGAttributeLibraryFilter{})
+}
+
+// HGFilteredAttributeLibraryPage 在原有稳定编码游标上查询分组、语义类型和启停状态。
+func (s *HGService) HGFilteredAttributeLibraryPage(ctx context.Context, actor, after, keyword string, enabledOnly bool, filter HGAttributeLibraryFilter) (HGAttributeLibraryPage, error) {
 	if err := s.hgAttributeAccess(ctx, actor, p.HGMallAttributeRead); err != nil {
 		return HGAttributeLibraryPage{}, err
 	}
-	if (after != "" && !hgAttributeCode.MatchString(after)) || !hgText(keyword, 32, false) {
+	if (after != "" && !hgAttributeCode.MatchString(after)) || !hgText(keyword, 32, false) ||
+		(filter.GroupCode != "" && !hgAttributeCode.MatchString(filter.GroupCode)) ||
+		(filter.DataType != "" && (!hgAttributeCode.MatchString(filter.DataType) || len(filter.DataType) > 16)) ||
+		(enabledOnly && filter.Disabled) {
 		return HGAttributeLibraryPage{}, ErrHGInvalid
 	}
 	escaped := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(keyword) + "%"
@@ -126,7 +174,8 @@ func (s *HGService) HGAttributeLibraryPage(ctx context.Context, actor, after, ke
 	if !isASCII {
 		codePattern = "" // 不能把中文参数绑定到 ASCII 编码列；中文只走名称条件。
 	}
-	rows, err := s.repo.db.QueryContext(ctx, q.HGCommerceLibraryPageSQL, after, enabledOnly, keyword, isASCII, codePattern, escaped)
+	rows, err := s.repo.db.QueryContext(ctx, q.HGCommerceLibraryPageSQL, after, enabledOnly, keyword, isASCII, codePattern, escaped,
+		filter.GroupCode, filter.GroupCode, filter.DataType, filter.DataType, filter.Disabled)
 	if err != nil {
 		return HGAttributeLibraryPage{}, err
 	}
@@ -144,6 +193,34 @@ func (s *HGService) HGAttributeLibraryPage(ctx context.Context, actor, after, ke
 		out.List = append(out.List, item)
 	}
 	return out, rows.Err()
+}
+
+// HGAttributeTemplateReferences 仅向拥有字典读取权限的用户返回有界的类目引用。
+func (s *HGService) HGAttributeTemplateReferences(ctx context.Context, actor, id, after string) (HGAttributeTemplateReferencePage, error) {
+	if err := s.hgAttributeAccess(ctx, actor, p.HGMallAttributeRead); err != nil {
+		return HGAttributeTemplateReferencePage{}, err
+	}
+	if !hgID(id) || len(id) > 32 || (after != "" && !hgID(after)) {
+		return HGAttributeTemplateReferencePage{}, ErrHGInvalid
+	}
+	rows, err := s.repo.db.QueryContext(ctx, q.HGCommerceLibraryReferencesSQL, id, after)
+	if err != nil {
+		return HGAttributeTemplateReferencePage{}, err
+	}
+	defer rows.Close()
+	page := HGAttributeTemplateReferencePage{List: make([]HGAttributeTemplateReference, 0, hgLibraryRefsSize)}
+	for rows.Next() {
+		if len(page.List) == hgLibraryRefsSize {
+			page.NextCursor = page.List[hgLibraryRefsSize-1].CategoryID
+			break
+		}
+		var row HGAttributeTemplateReference
+		if err := rows.Scan(&row.CategoryID, &row.Name, &row.Sale); err != nil {
+			return HGAttributeTemplateReferencePage{}, err
+		}
+		page.List = append(page.List, row)
+	}
+	return page, rows.Err()
 }
 
 // HGAttributeLibraryDetail 现行定义和选项由同一个只读快照加载，确保编辑页回填同一版本。
@@ -206,7 +283,9 @@ func hgValidLibraryItem(a HGAttributeLibraryItem) bool {
 	   DefaultValues	默认值数量不能超过上限
 	*/
 	if !hgAttributeCode.MatchString(a.Code) || !hgAttributeCode.MatchString(a.GroupCode) ||
-		!hgText(a.Name, 32, true) || !hgLongText(a.Description, 512) || a.OptionCount != 0 ||
+		!hgText(a.Name, 32, true) || !hgLongText(a.Description, 512) || a.OptionCount != 0 || a.ReferenceCount != 0 ||
+		(a.SKUCapable != nil && *a.SKUCapable && !hgEnumAttribute(a.DataType)) ||
+		(a.FilterCapable != nil && *a.FilterCapable && a.DataType == "media") ||
 		len(a.Options) > hgMaxTemplateOptions || len(a.DefaultValues) > hgMaxTemplateValues {
 		return false
 	}
@@ -230,7 +309,7 @@ func hgValidLibraryItem(a HGAttributeLibraryItem) bool {
 	}
 	// 校验可选项是否合法、重复
 	options := make(map[string]bool, len(a.Options)) //可选项 ID,是否启用
-	labels := make(map[string]bool, len(a.Options))// 可选项名称（小写）,是否已经存在
+	labels := make(map[string]bool, len(a.Options))  // 可选项名称（小写）,是否已经存在
 	for _, item := range a.Options {
 		label := strings.ToLower(item.Label)
 		if !hgID(item.ID) || len(item.ID) > 32 || !hgText(item.Label, 64, true) ||
@@ -288,6 +367,7 @@ func (s *HGService) HGWriteAttributeLibrary(ctx context.Context, actor string, i
 	var before HGAttributeLibraryItem
 	action := commerceevents.HGAttributeCreatedEvent
 	if create {
+		input.hgResolveCapabilities()
 		before, err = hgReadAttribute(ctx, tx, q.HGCommerceLibraryCodeLockSQL, input.Code)
 		if err == nil {
 			if before.Version == 1 && hgSameLibraryItem(before, input) {
@@ -311,6 +391,12 @@ func (s *HGService) HGWriteAttributeLibrary(ctx context.Context, actor string, i
 		if input.Code != before.Code || input.DataType != before.DataType || input.UnitDimension != before.UnitDimension {
 			return HGAttributeLibraryItem{}, ErrHGConflict // 语义变化必须另建稳定 ID，不能重用旧 SKU 属性。
 		}
+		if input.SKUCapable == nil {
+			input.SKUCapable = before.SKUCapable
+		}
+		if input.FilterCapable == nil {
+			input.FilterCapable = before.FilterCapable
+		}
 		seen := make(map[string]bool, len(input.Options))
 		for _, option := range input.Options {
 			seen[option.ID] = true
@@ -330,6 +416,15 @@ func (s *HGService) HGWriteAttributeLibrary(ctx context.Context, actor string, i
 		if input.Version != before.Version || before.Version == math.MaxUint32 {
 			return HGAttributeLibraryItem{}, ErrHGConflict
 		}
+		if *before.SKUCapable && !*input.SKUCapable {
+			var inUse bool
+			if err = tx.QueryRowContext(ctx, q.HGCommerceLibrarySKUInUseSQL, input.ID).Scan(&inUse); err != nil {
+				return HGAttributeLibraryItem{}, err
+			}
+			if inUse {
+				return HGAttributeLibraryItem{}, hgErrAttributeSKUInUse
+			}
+		}
 		input.Version++
 	}
 	var groupExists bool
@@ -342,10 +437,10 @@ func (s *HGService) HGWriteAttributeLibrary(ctx context.Context, actor string, i
 	defaults, _ := json.Marshal(input.DefaultValues)
 	if create {
 		_, err = tx.ExecContext(ctx, q.HGCommerceLibraryInsertSQL, input.ID, input.Code, input.Name, input.GroupCode, input.DataType,
-			input.UnitDimension, input.DefaultUnit, input.Description, defaults, input.Enabled)
+			input.UnitDimension, input.DefaultUnit, input.Description, defaults, input.Enabled, input.SKUCapable, input.FilterCapable)
 	} else {
 		err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceLibraryUpdateSQL, input.Name, input.GroupCode, input.DefaultUnit,
-			input.Description, defaults, input.Enabled, input.ID, before.Version))
+			input.Description, defaults, input.Enabled, input.SKUCapable, input.FilterCapable, input.ID, before.Version))
 	}
 	if err != nil {
 		return HGAttributeLibraryItem{}, hgDBError(err)

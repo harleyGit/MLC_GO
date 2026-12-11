@@ -21,6 +21,8 @@ type HGCategoryRules struct {
 	Bindings             []HGTemplateBinding `json:"bindings"`                       // 本层新增及覆盖，最多40个。
 	ExcludeIDs           []string            `json:"excludeIds,omitempty"`           // 从祖先显式排除普通属性，不能排除锁定合规项。
 	AllowCustomDimension bool                `json:"allowCustomDimension,omitempty"` // 本层开放商品私有规格名称；会员卡不开放。
+	MaxSaleDimensions    int                 `json:"maxSaleDimensions,omitempty"`    // 该类目表单最多销售维度；0 沿用平台上限。
+	MaxSKUCount          int                 `json:"maxSkuCount,omitempty"`          // 单商品最多 SKU 数；0 沿用平台上限。
 }
 
 type hgTemplateLayer struct {
@@ -96,13 +98,18 @@ func hgMergeCategoryLayer(terms map[string]hgTemplateTerm, layer hgTemplateLayer
 	return nil
 }
 
-func hgReadBindingLibrary(ctx context.Context, db hgAttributeQuerier, ids []string) (map[string]HGAttributeLibraryItem, error) {
+func hgReadBindingLibrary(ctx context.Context, db hgAttributeQuerier, ids []string, writing bool) (map[string]HGAttributeLibraryItem, error) {
 	found := make(map[string]HGAttributeLibraryItem, len(ids))
 	if len(ids) == 0 {
 		return found, nil
 	}
+	slices.Sort(ids)
 	raw, _ := json.Marshal(ids)
-	rows, err := db.QueryContext(ctx, q.HGCommerceTemplateLibrarySQL, raw)
+	query := q.HGCommerceTemplateLibrarySQL
+	if writing {
+		query = q.HGCommerceTemplateLibraryWriteSQL
+	}
+	rows, err := db.QueryContext(ctx, query, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +117,8 @@ func hgReadBindingLibrary(ctx context.Context, db hgAttributeQuerier, ids []stri
 	for rows.Next() {
 		var item HGAttributeLibraryItem
 		var defaults, options []byte
-		if err = rows.Scan(&item.ID, &item.Code, &item.Name, &item.DataType, &item.UnitDimension, &item.DefaultUnit, &defaults, &options); err != nil {
+		if err = rows.Scan(&item.ID, &item.Code, &item.Name, &item.DataType, &item.UnitDimension, &item.DefaultUnit, &defaults,
+			&item.SKUCapable, &item.FilterCapable, &options); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal(defaults, &item.DefaultValues); err != nil {
@@ -119,6 +127,7 @@ func hgReadBindingLibrary(ctx context.Context, db hgAttributeQuerier, ids []stri
 		if err = json.Unmarshal(options, &item.Options); err != nil {
 			return nil, err
 		}
+		item.hgResolveCapabilities()
 		found[item.ID] = item
 	}
 	return found, rows.Err()
@@ -126,7 +135,15 @@ func hgReadBindingLibrary(ctx context.Context, db hgAttributeQuerier, ids []stri
 
 func hgCompileBinding(b HGTemplateBinding, lib HGAttributeLibraryItem) (HGAttributeDefinition, error) {
 	a := b.Rule
-	a.Name, a.Code, a.DataType, a.UnitDimension = lib.Name, lib.Code, lib.DataType, lib.UnitDimension
+	lib.hgResolveCapabilities()
+	if (a.Kind == "sale" && !*lib.SKUCapable) || ((a.Filterable || a.Searchable) && !*lib.FilterCapable) {
+		return a, ErrHGTemplateInvalid
+	}
+	// 类目可覆盖显示名称；字典身份和商品 SKU 仍取稳定 ID。
+	if a.Name == "" {
+		a.Name = lib.Name
+	}
+	a.Code, a.DataType, a.UnitDimension = lib.Code, lib.DataType, lib.UnitDimension
 	a.Options, a.DefaultValues = nil, nil
 	if a.Unit == "" {
 		a.Unit = lib.DefaultUnit
@@ -176,8 +193,9 @@ func hgCompileBinding(b HGTemplateBinding, lib HGAttributeLibraryItem) (HGAttrib
 }
 
 // hgCompileCategoryRules 复用已发布的祖先定义；只用当前字典编译运维正在编辑的本层绑定。
-func hgCompileCategoryRules(ctx context.Context, db hgAttributeQuerier, category, kind string, rules *HGCategoryRules) ([]HGAttributeDefinition, error) {
-	if rules.AllowCustomDimension && kind != HGPhysical {
+func hgCompileCategoryRules(ctx context.Context, db hgAttributeQuerier, category, kind string, rules *HGCategoryRules, writing bool) ([]HGAttributeDefinition, error) {
+	if (rules.AllowCustomDimension && kind != HGPhysical) || rules.MaxSaleDimensions < 0 || rules.MaxSaleDimensions > hgMaxSaleDimensions ||
+		rules.MaxSKUCount < 0 || rules.MaxSKUCount > hgMaxSKUs {
 		return nil, ErrHGTemplateInvalid
 	}
 	layers, err := hgReadTemplateLayers(ctx, db, category, kind, false)
@@ -199,7 +217,7 @@ func hgCompileCategoryRules(ctx context.Context, db hgAttributeQuerier, category
 			ids = append(ids, id)
 		}
 	}
-	library, err := hgReadBindingLibrary(ctx, db, ids)
+	library, err := hgReadBindingLibrary(ctx, db, ids, writing)
 	if err != nil {
 		return nil, err
 	}
@@ -219,10 +237,22 @@ func hgCompileCategoryRules(ctx context.Context, db hgAttributeQuerier, category
 		result = append(result, a)
 	}
 	hgSortCompiledAttributes(result)
-	if !hgValidTemplateAttributes(result) {
+	if !hgValidTemplateAttributes(result) || !hgTemplateDimensionLimit(result, rules.MaxSaleDimensions) {
 		return nil, ErrHGTemplateInvalid
 	}
 	return result, nil
+}
+
+func hgTemplateDimensionLimit(attributes []HGAttributeDefinition, limit int) bool {
+	if limit == 0 {
+		return true
+	}
+	for _, attr := range attributes {
+		if attr.Kind == "sale" {
+			limit--
+		}
+	}
+	return limit >= 0
 }
 
 func hgSortCompiledAttributes(result []HGAttributeDefinition) {

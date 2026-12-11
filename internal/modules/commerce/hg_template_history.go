@@ -79,8 +79,8 @@ func (s *HGService) HGValidateTemplatePreview(ctx context.Context, actor string,
 	if req.ExpectedVersion != latest.Version {
 		return latest, ErrHGTemplateChanged
 	}
-	attrs, err := hgCompileTemplateWrite(ctx, tx, req, latest)
+	attrs, err := hgCompileTemplateWrite(ctx, tx, req, latest, false)
 	latest.Attributes, latest.Rules = attrs, req.Rules
-	latest.AllowCustomDimension = req.Rules != nil && req.Rules.AllowCustomDimension
+	latest.hgApplyTemplateConfig(req.Rules)
 	return latest, err
 }

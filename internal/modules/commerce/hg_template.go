@@ -46,7 +46,7 @@ type HGAttributeOption struct {
 type HGAttributeDefinition struct {
 	ID            string                 `json:"attributeId"`              // 稳定属性 ID，最长 32 位安全 ASCII。
 	Name          string                 `json:"name"`                     // 展示名称，1-32 字符，同模板不能重复。
-	Kind          string                 `json:"kind"`                     // basic、sale、fulfillment、compliance、entitlement、customization。
+	Kind          string                 `json:"kind"`                     // basic、sale、detail、fulfillment、compliance、entitlement、customization。
 	InputType     string                 `json:"inputType"`                // 表单控件，须与库类型和类目角色兼容。
 	Required      bool                   `json:"required,omitempty"`       // 提交商品时是否必须有值。
 	Filterable    bool                   `json:"filterable,omitempty"`     // 是否可用于后续目录筛选。
@@ -80,6 +80,8 @@ type HGCategoryTemplate struct {
 	Attributes           []HGAttributeDefinition `json:"attributes"`                     // 展示顺序与校验规则；空数组为无额外属性的类目。
 	Rules                *HGCategoryRules        `json:"rules,omitempty"`                // 只向运维返回的本层可编辑配置；发布端使用已编译属性。
 	AllowCustomDimension bool                    `json:"allowCustomDimension,omitempty"` // 商家是否能添加仅本商品可用的规格名称。
+	MaxSaleDimensions    int                     `json:"maxSaleDimensions,omitempty"`    // 类目最大销售维度，0 使用平台上限。
+	MaxSKUCount          int                     `json:"maxSkuCount,omitempty"`          // 类目最大 SKU 数，0 使用平台上限。
 }
 
 // HGTemplateWrite 是平台保存或发布模板请求；发布只读此前保存的版本，不接收覆盖内容。
@@ -223,7 +225,7 @@ func hgValidTemplateAttributes(attributes []HGAttributeDefinition) bool {
 		multi := a.InputType == "multi_select" || a.InputType == "color_select"
 		enum := multi || a.InputType == "select"
 		switch a.Kind {
-		case "basic", "fulfillment", "compliance", "entitlement", "customization":
+		case "basic", "detail", "fulfillment", "compliance", "entitlement", "customization":
 		case "sale":
 			saleCount++
 			if saleCount > hgMaxSaleDimensions || !multi {
@@ -350,13 +352,23 @@ func hgDecodeTemplate(result *HGCategoryTemplate, raw, rules, hash []byte, admin
 		if err := json.Unmarshal(rules, &config); err != nil {
 			return err
 		}
-		result.AllowCustomDimension = config.AllowCustomDimension
+		result.hgApplyTemplateConfig(&config)
 		hgSortCompiledAttributes(result.Attributes)
 		if admin {
 			result.Rules = &config
 		}
 	}
 	return nil
+}
+
+// hgApplyTemplateConfig 将本类目的编辑策略复制到版本协议，清空规则时还原平台默认。
+func (t *HGCategoryTemplate) hgApplyTemplateConfig(rules *HGCategoryRules) {
+	if rules == nil {
+		rules = &HGCategoryRules{}
+	}
+	t.AllowCustomDimension = rules.AllowCustomDimension
+	t.MaxSaleDimensions = rules.MaxSaleDimensions
+	t.MaxSKUCount = rules.MaxSKUCount
 }
 
 // HGPublishCategories 返回已批准店铺可经营的普通叶子类目，使用真实公开类目 API 的发布视图。
@@ -467,7 +479,7 @@ func (s *HGService) HGWriteTemplate(ctx context.Context, user string, request HG
 			return HGCategoryTemplate{}, ErrHGTemplateChanged
 		}
 		check := HGTemplateWrite{CategoryID: latest.CategoryID, ProductType: latest.ProductType, Attributes: latest.Attributes, Rules: latest.Rules}
-		compiled, compileErr := hgCompileTemplateWrite(ctx, tx, check, latest)
+		compiled, compileErr := hgCompileTemplateWrite(ctx, tx, check, latest, true)
 		if compileErr != nil {
 			return HGCategoryTemplate{}, compileErr
 		}
@@ -484,13 +496,16 @@ func (s *HGService) HGWriteTemplate(ctx context.Context, user string, request HG
 			return HGCategoryTemplate{}, err
 		}
 		latest.Published = true
+		if err = hgWriteTemplateUsage(ctx, tx, latest); err != nil {
+			return HGCategoryTemplate{}, err
+		}
 		if err = s.repo.hgCommerceAdminAudit(ctx, tx, user, commerceevents.HGTemplatePublishedEvent, latest.CategoryID,
 			map[string]any{"productType": latest.ProductType, "version": latest.Version, "previousVersion": previous.Version,
 				"changedAttributeIds": hgTemplateChangedIDs(previous.Attributes, latest.Attributes), "customDimension": latest.AllowCustomDimension}); err != nil {
 			return HGCategoryTemplate{}, err
 		}
 	} else {
-		compiled, compileErr := hgCompileTemplateWrite(ctx, tx, request, latest)
+		compiled, compileErr := hgCompileTemplateWrite(ctx, tx, request, latest, true)
 		if compileErr != nil {
 			return HGCategoryTemplate{}, compileErr
 		}
@@ -500,7 +515,7 @@ func (s *HGService) HGWriteTemplate(ctx context.Context, user string, request HG
 		}
 		latest.Published = false
 		latest.Rules, latest.Attributes = request.Rules, compiled
-		latest.AllowCustomDimension = request.Rules != nil && request.Rules.AllowCustomDimension
+		latest.hgApplyTemplateConfig(request.Rules)
 		raw, marshalErr := json.Marshal(latest.Attributes)
 		if marshalErr != nil {
 			return HGCategoryTemplate{}, ErrHGTemplateInvalid
@@ -512,6 +527,9 @@ func (s *HGService) HGWriteTemplate(ctx context.Context, user string, request HG
 			_, err = tx.ExecContext(ctx, q.HGCommerceTemplateCompiledSaveSQL, latest.CategoryID, latest.ProductType, latest.Version, raw, user, rules)
 		}
 		if err != nil {
+			return HGCategoryTemplate{}, err
+		}
+		if err = hgWriteTemplateUsage(ctx, tx, latest); err != nil {
 			return HGCategoryTemplate{}, err
 		}
 	}
@@ -537,9 +555,9 @@ func hgTemplateChangedIDs(before, after []HGAttributeDefinition) []string {
 	return changed
 }
 
-func hgCompileTemplateWrite(ctx context.Context, db hgAttributeQuerier, input HGTemplateWrite, latest HGCategoryTemplate) ([]HGAttributeDefinition, error) {
+func hgCompileTemplateWrite(ctx context.Context, db hgAttributeQuerier, input HGTemplateWrite, latest HGCategoryTemplate, writing bool) ([]HGAttributeDefinition, error) {
 	if input.Rules != nil {
-		return hgCompileCategoryRules(ctx, db, input.CategoryID, input.ProductType, input.Rules)
+		return hgCompileCategoryRules(ctx, db, input.CategoryID, input.ProductType, input.Rules, writing)
 	}
 	// 旧运维客户端可继续提交原内联模板；已采用公共绑定的类目和受继承约束的分支不可降级绕过规则。
 	if latest.Rules != nil || !hgValidTemplateAttributes(input.Attributes) {
@@ -556,6 +574,9 @@ func hgCompileTemplateWrite(ctx context.Context, db hgAttributeQuerier, input HG
 		if a.DataType != "" || a.Code != "" || a.Forced {
 			return nil, ErrHGTemplateInvalid
 		}
+	}
+	if err := hgValidateInlineCapabilities(ctx, db, input.Attributes, writing); err != nil {
+		return nil, err
 	}
 	return append([]HGAttributeDefinition{}, input.Attributes...), nil
 }
