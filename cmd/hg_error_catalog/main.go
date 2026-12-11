@@ -61,18 +61,23 @@ func hgExport(w io.Writer, format string) error {
 		enc.SetIndent("", "  ")
 		return enc.Encode(defs)
 	case "seed":
-		var b strings.Builder
-		b.WriteString(q.HGErrorCodeCatalogInsertSQL)
-		for i, d := range defs {
-			if i > 0 {
-				b.WriteString(",\n")
-			}
-			fmt.Fprintf(&b, q.HGErrorCodeCatalogRowSQL, d.Code, d.Key, d.Code.HGModule(), int(d.Code)/1000%100, d.HTTPStatus, strings.ReplaceAll(d.Message, "'", "''"), d.Retryable)
-		}
-		b.WriteString(";\n")
-		_, err := io.WriteString(w, b.String())
-		return err
+		return hgExportSeed(w, defs)
 	default:
 		return fmt.Errorf("不支持导出格式 %q", format)
 	}
+}
+
+// hgExportSeed 使用相同的列顺序导出完整字典或某次发布的增量。
+func hgExportSeed(w io.Writer, defs []hgerrors.Definition) error {
+	var b strings.Builder
+	b.WriteString(q.HGErrorCodeCatalogInsertSQL)
+	for i, d := range defs {
+		if i > 0 {
+			b.WriteString(",\n")
+		}
+		fmt.Fprintf(&b, q.HGErrorCodeCatalogRowSQL, d.Code, d.Key, d.Code.HGModule(), int(d.Code)/1000%100, d.HTTPStatus, strings.ReplaceAll(d.Message, "'", "''"), d.Retryable)
+	}
+	b.WriteString(";\n")
+	_, err := io.WriteString(w, b.String())
+	return err
 }

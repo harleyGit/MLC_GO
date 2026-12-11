@@ -4,9 +4,9 @@ const (
 	// 工作稿按店铺和商品点查，未创建商品时每店只有一个槽；编辑时同时持有商品行锁。
 	HGCommerceWorkspaceReadSQL   = `SELECT revision,base_version,sections FROM commerce_publish_workspace WHERE merchant_id=? AND draft_key=?`
 	HGCommerceWorkspaceCreateSQL = `INSERT INTO commerce_publish_workspace(merchant_id,draft_key,revision,base_version,sections)
-		VALUES(?,?,1,?,JSON_OBJECT(?,CAST(? AS JSON)))`
+		VALUES(?,?,1,?,CAST(? AS JSON))`
 	HGCommerceWorkspaceWriteSQL = `UPDATE commerce_publish_workspace
-		SET sections=JSON_SET(IF(base_version=?,sections,JSON_OBJECT()),?,CAST(? AS JSON)),base_version=?,revision=revision+1
+		SET sections=CAST(? AS JSON),base_version=?,revision=revision+1
 		WHERE merchant_id=? AND draft_key=? AND revision=?`
 	HGCommerceWorkspaceClearSQL = `UPDATE commerce_publish_workspace SET revision=revision+1,sections=JSON_OBJECT()
 		WHERE merchant_id=? AND draft_key=? AND revision=?`
@@ -48,6 +48,11 @@ const (
 		FROM JSON_TABLE(?, '$[*]' COLUMNS(url VARCHAR(1024) PATH '$')) ref JOIN commerce_media
 		ON commerce_media.image_hash=UNHEX(SHA2(ref.url,256)) AND BINARY commerce_media.image_url=BINARY ref.url
 		WHERE commerce_media.user_id=? AND commerce_media.product_id=? AND commerce_media.status=2` + hgCommerceMediaNotReservedSQL
+	// 预检只读同一批授权资源，最多 100 个唯一 URL；最终保存仍在事务内重新绑定和验证。
+	HGCommerceValidatePresentationMediaSQL = `SELECT COUNT(*) FROM JSON_TABLE(?, '$[*]' COLUMNS(url VARCHAR(1024) PATH '$')) ref JOIN commerce_media
+		ON commerce_media.image_hash=UNHEX(SHA2(ref.url,256)) AND BINARY commerce_media.image_url=BINARY ref.url
+		WHERE commerce_media.user_id=? AND ((commerce_media.status=1 AND commerce_media.product_id IS NULL)
+		OR (commerce_media.status=2 AND commerce_media.product_id=?))` + hgCommerceMediaNotReservedSQL
 	// 在已批准店铺额度锁内登记原图及派生对象，所有对象落库后才标记 ready。
 	HGCommerceReserveProductImageSQL = `INSERT INTO commerce_media(user_id,image_url,storage_key,status,image_meta) VALUES(?,?,?,0,?)`
 	HGCommerceAbandonProductImageSQL = `UPDATE commerce_media SET status=3

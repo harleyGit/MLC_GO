@@ -32,7 +32,7 @@ func hgCommerceRoutes(h *commerce.HGHandler) []RouteSpec {
 	var validateTemplate, templateHistory http.HandlerFunc
 	var offers, batchOffers, skuOptions, specFilters, banProduct http.HandlerFunc
 	var cart, setCart, plans, savePlan, myMemberships http.HandlerFunc
-	var composeWorkspace, editWorkspace http.HandlerFunc
+	var composeWorkspace, editWorkspace, validateCreate, validateEdit http.HandlerFunc
 	if h != nil {
 		categories, createCategory = h.HGCategories, h.HGCreateCategory
 		adminCategories = h.HGAdminCategories
@@ -46,6 +46,7 @@ func hgCommerceRoutes(h *commerce.HGHandler) []RouteSpec {
 		banProduct = h.HGBanProduct
 		cart, setCart, plans, savePlan, myMemberships = h.HGCart, h.HGSetCart, h.HGMerchantPlans, h.HGSaveMerchantPlan, h.HGMyMemberships
 		composeWorkspace, editWorkspace = h.HGComposeWorkspace, h.HGEditWorkspace
+		validateCreate, validateEdit = h.HGValidateNewPublish, h.HGValidateEditPublish
 		editCategory = h.HGEditCategory
 		deleteCategory = h.HGDeleteCategory
 		categoryImage = h.HGUploadCategoryImage
@@ -84,6 +85,8 @@ func hgCommerceRoutes(h *commerce.HGHandler) []RouteSpec {
 		NewRouteSpec("commerce", http.MethodPut, HGCommerceBasePath, "/merchant/products/compose", true, "保存本人新商品工作稿", composeWorkspace, permission.HGMallProductCreate),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/merchant/products/workspace", true, "读取本人商品编辑工作稿", editWorkspace, permission.HGMallProductUpdate),
 		NewRouteSpec("commerce", http.MethodPut, HGCommerceBasePath, "/merchant/products/workspace", true, "按修订号保存商品编辑工作稿", editWorkspace, permission.HGMallProductUpdate),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/merchant/products/compose/validate", true, "只读预检新商品工作稿", validateCreate, permission.HGMallProductCreate),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/merchant/products/workspace/validate", true, "只读预检本人商品编辑工作稿", validateEdit, permission.HGMallProductUpdate),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/merchant/products/submit", true, "商品提交审核", submit, permission.HGMallProductPublish),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/products/decision", true, "商品审批", review, permission.HGMallMerchantReview),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/admin/products/ban", true, "封禁商品并保留历史订单", banProduct, permission.HGMallMerchantReview),

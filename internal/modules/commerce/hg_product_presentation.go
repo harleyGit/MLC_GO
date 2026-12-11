@@ -87,23 +87,45 @@ func hgValidatePresentation(d HGDraftInput) ([]string, error) {
 	if p == nil {
 		return d.ImageURLs, nil
 	}
-	if p.SchemaVersion != 1 || p.Media != nil || p.DefaultSKUID != "" || len(p.DefaultSpec) > hgMaxSaleDimensions ||
-		(p.VideoSubmissionID != "" && !hgID(p.VideoSubmissionID)) ||
-		!hgPresentationStrings(p.SellingPoints, 5, 40) || !hgPresentationStrings(p.Keywords, 10, 32) ||
-		!hgText(p.MerchantCode, 64, false) || !hgLongText(p.AfterSales, 512) ||
-		!hgText(d.Title, 60, true) || utf8.RuneCountInString(d.Title) < 2 || !hgText(d.Subtitle, 120, false) {
-		return nil, ErrHGInvalid
+	if p.SchemaVersion != 1 || p.Media != nil || p.DefaultSKUID != "" || len(p.DefaultSpec) > hgMaxSaleDimensions {
+		return nil, hgPublishIssue("description", "presentation", "商品展示协议不受支持，请刷新发布页。", ErrHGInvalid)
+	}
+	if p.VideoSubmissionID != "" && !hgID(p.VideoSubmissionID) {
+		return nil, hgPublishIssue("media", "presentation.videoSubmissionId", "请选择有效的站内视频稿件。", ErrHGInvalid)
+	}
+	if !hgPresentationStrings(p.SellingPoints, 5, 40) {
+		return nil, hgPublishIssue("basic", "presentation.sellingPoints", "卖点最多 5 条，每条最多 40 个字符，须为纯文本。", ErrHGInvalid)
+	}
+	if !hgPresentationStrings(p.Keywords, 10, 32) {
+		return nil, hgPublishIssue("basic", "presentation.keywords", "关键词最多 10 条，每条最多 32 个字符，须为纯文本。", ErrHGInvalid)
+	}
+	if !hgText(p.MerchantCode, 64, false) {
+		return nil, hgPublishIssue("basic", "presentation.merchantCode", "商家编码须为 64 个字符以内的纯文本。", ErrHGInvalid)
+	}
+	if !hgLongText(p.AfterSales, 512) {
+		return nil, hgPublishIssue("delivery", "presentation.afterSales", "售后说明须为 512 个字符以内的纯文本。", ErrHGInvalid)
+	}
+	if !hgText(d.Title, 60, true) || utf8.RuneCountInString(d.Title) < 2 {
+		return nil, hgPublishIssue("basic", "title", "商品名称需要 2–60 个字符。", ErrHGInvalid)
+	}
+	if !hgText(d.Subtitle, 120, false) {
+		return nil, hgPublishIssue("basic", "subtitle", "副标题最多 120 个字符。", ErrHGInvalid)
 	}
 	if d.ProductType == HGPhysical {
-		if p.Delivery == nil || !hgText(p.Delivery.DispatchRegion, 64, true) ||
-			p.Delivery.DispatchDays < 1 || p.Delivery.DispatchDays > 30 || p.Delivery.WeightGram < 0 || p.Delivery.WeightGram > 1000000 {
-			return nil, ErrHGInvalid
+		if p.Delivery == nil || !hgText(p.Delivery.DispatchRegion, 64, true) {
+			return nil, hgPublishIssue("delivery", "presentation.delivery.dispatchRegion", "请填写有效的发货地区。", ErrHGInvalid)
+		}
+		if p.Delivery.DispatchDays < 1 || p.Delivery.DispatchDays > 30 {
+			return nil, hgPublishIssue("delivery", "presentation.delivery.dispatchDays", "发货时效须为 1–30 天。", ErrHGInvalid)
+		}
+		if p.Delivery.WeightGram < 0 || p.Delivery.WeightGram > 1000000 {
+			return nil, hgPublishIssue("delivery", "presentation.delivery.weightGram", "商品重量超出允许范围。", ErrHGInvalid)
 		}
 	} else if p.Delivery != nil {
 		return nil, ErrHGInvalid
 	}
 	if p.Document == nil && strings.TrimSpace(d.Description) == "" {
-		return nil, ErrHGInvalid
+		return nil, hgPublishIssue("description", "presentation.document", "请填写商品详情或添加装修区块。", ErrHGInvalid)
 	}
 	raw, err := json.Marshal(p)
 	if err != nil || len(raw) > hgPublishDocBytes {
@@ -131,10 +153,10 @@ func hgValidatePresentation(d HGDraftInput) ([]string, error) {
 	}
 	if p.Document != nil {
 		if err := hgCollectBlockImages(*p.Document, images); err != nil {
-			return nil, err
+			return nil, hgPublishIssue("description", "presentation.document.blocks", "详情区块或关联图片不符合使用限制。", err)
 		}
 		if p.VideoSubmissionID == "" && slices.ContainsFunc(p.Document.Blocks, func(block HGProductDetailBlock) bool { return block.Type == "video" }) {
-			return nil, ErrHGInvalid
+			return nil, hgPublishIssue("media", "presentation.videoSubmissionId", "视频区块须关联已审核公开的商品视频。", ErrHGInvalid)
 		}
 	}
 	if len(images) > hgPublishAssetMax {
@@ -213,21 +235,23 @@ func hgValidBlockProps(block HGProductDetailBlock, steps []int) bool {
 	}
 }
 
-func hgValidatePresentationSpecs(p *HGProductPresentation, t HGCategoryTemplate, rows []hgSKURevision) error {
+// hgValidatePresentationSpecs 核对规格图片和默认组合；只在已有持久 SKU 身份时解析默认 SKU ID。
+func hgValidatePresentationSpecs(p *HGProductPresentation, t HGCategoryTemplate, rows []hgSKURevision) (string, error) {
 	if p == nil {
-		return nil
+		return "", nil
 	}
+	var defaultSKU string
 	if len(p.DefaultSpec) != 0 {
 		hash, err := HGGenerateSpecHash(p.DefaultSpec)
 		if err != nil {
-			return err
+			return "", err
 		}
 		key := hex.EncodeToString(hash[:])
 		i := slices.IndexFunc(rows, func(row hgSKURevision) bool { return row.Hash == key })
 		if i < 0 {
-			return ErrHGAttributeInvalid
+			return "", hgPublishIssue("skus", "presentation.defaultSpec", "默认规格不在本次发布的组合中。", ErrHGAttributeInvalid)
 		}
-		p.DefaultSKUID = rows[i].ID
+		defaultSKU = rows[i].ID
 	}
 	allowed := make(map[string]bool, len(t.Attributes))
 	for _, attribute := range t.Attributes {
@@ -243,11 +267,11 @@ func hgValidatePresentationSpecs(p *HGProductPresentation, t HGCategoryTemplate,
 	}
 	for _, image := range p.SpecImages {
 		if !pairs[image.HGSpecPair] {
-			return ErrHGAttributeInvalid
+			return "", ErrHGAttributeInvalid
 		}
 		delete(pairs, image.HGSpecPair)
 	}
-	return nil
+	return defaultSKU, nil
 }
 
 func hgReadProductPresentation(row interface{ Scan(...any) error }) (*HGProductPresentation, error) {

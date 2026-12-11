@@ -25,10 +25,13 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
-          if [[ -n "$BASE_SHA" ]] && git cat-file -e "$BASE_SHA:docs/error-codes.v1.json" 2>/dev/null; then
-            git show "$BASE_SHA:docs/error-codes.v1.json" > "$RUNNER_TEMP/error-codes.baseline.json"
-            go run ./cmd/hg_error_catalog -baseline "$RUNNER_TEMP/error-codes.baseline.json" > /dev/null
-          fi
+          # 分别核对已发布的基线和增量，后续不能通过修改当前快照重用旧编号。
+          for catalog in docs/error-codes.v1.json docs/error-codes.v2.delta.json; do
+            if [[ -n "$BASE_SHA" ]] && git cat-file -e "$BASE_SHA:$catalog" 2>/dev/null; then
+              git show "$BASE_SHA:$catalog" > "$RUNNER_TEMP/error-codes.baseline.json"
+              go run ./cmd/hg_error_catalog -baseline "$RUNNER_TEMP/error-codes.baseline.json" > /dev/null
+            fi
+          done
       - name: Validate published dictionary, HTTP and Kafka contracts
         run: >-
           go test -tags production ./cmd/hg_error_catalog ./internal/response/...

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -50,15 +51,29 @@ func HGGenerateSpecHash(specs []HGSpecPair) ([32]byte, error) {
 
 func hgValidateStructuredDraft(d HGDraftInput, editing bool) error {
 	if !hgID(d.CategoryID) || d.CategoryID == hgMallCoinCategoryID || !hgProductType(d.ProductType) {
-		return ErrHGTemplateInvalid
+		return hgPublishIssue("category", "categoryId", "请选择有效的经营类目和商品类型。", ErrHGTemplateInvalid)
 	}
 	galleryMax := 5
 	if d.Presentation != nil {
 		galleryMax = hgPublishGalleryMax
 	}
-	if !hgText(d.Title, 120, true) || !hgText(d.Subtitle, 200, false) || !hgLongText(d.Description, 4096) ||
-		len(d.ImageURLs) < 1 || len(d.ImageURLs) > galleryMax || len(d.SKUs) == 0 || editing != (d.ExpectedVersion != 0) {
+	if editing != (d.ExpectedVersion != 0) {
 		return ErrHGInvalid
+	}
+	if !hgText(d.Title, 120, true) {
+		return hgPublishIssue("basic", "title", "请填写有效的商品名称。", ErrHGInvalid)
+	}
+	if !hgText(d.Subtitle, 200, false) {
+		return hgPublishIssue("basic", "subtitle", "商品副标题不符合文本限制。", ErrHGInvalid)
+	}
+	if !hgLongText(d.Description, 4096) {
+		return hgPublishIssue("description", "description", "商品介绍不符合文本限制。", ErrHGInvalid)
+	}
+	if len(d.ImageURLs) < 1 || len(d.ImageURLs) > galleryMax {
+		return hgPublishIssue("media", "imageURLs", "请在使用范围内添加有效轮播图片。", ErrHGInvalid)
+	}
+	if len(d.SKUs) == 0 {
+		return hgPublishIssue("skus", "skus", "请保留至少一款销售规格。", ErrHGInvalid)
 	}
 	if len(d.SKUs) > hgMaxSKUs {
 		return hgerrors.New(hgerrors.HGMallSKULimitExceeded)
@@ -70,23 +85,33 @@ func hgValidateStructuredDraft(d HGDraftInput, editing bool) error {
 	images := make(map[string]bool, len(d.ImageURLs))
 	for _, url := range d.ImageURLs {
 		if url == "" || len(url) > 1024 || images[url] {
-			return ErrHGInvalid
+			return hgPublishIssue("media", "imageURLs", "轮播图片不可为空或重复。", ErrHGInvalid)
 		}
 		images[url] = true
 	}
-	for _, sku := range d.SKUs {
+	for index, sku := range d.SKUs {
 		if len(sku.SpecPairs) > hgMaxSaleDimensions {
 			return hgerrors.New(hgerrors.HGMallSKULimitExceeded)
 		}
-		if (sku.SKUCode != "" && !hgID(sku.SKUCode)) || len(sku.Specs) != 0 ||
-			sku.PriceCent < 1 || sku.PriceCent > 1000000000 ||
-			(sku.GroupPriceCent != nil && (*sku.GroupPriceCent < 1 || *sku.GroupPriceCent > sku.PriceCent)) ||
-			sku.InitialStock < 0 || sku.InitialStock > 100000 || (d.Presentation == nil && sku.ImageURL != "" && !images[sku.ImageURL]) {
-			return ErrHGInvalid
+		var field, message string
+		switch {
+		case (sku.SKUCode != "" && !hgID(sku.SKUCode)) || len(sku.Specs) != 0:
+			field, message = "skuCode", "商家编码或销售规格格式不正确。"
+		case sku.PriceCent < 1 || sku.PriceCent > 1000000000:
+			field, message = "priceCent", "SKU 单买价超出允许范围。"
+		case sku.GroupPriceCent != nil && (*sku.GroupPriceCent < 1 || *sku.GroupPriceCent > sku.PriceCent):
+			field, message = "groupPriceCent", "拼单价须大于零，且不高于单买价。"
+		case sku.InitialStock < 0 || sku.InitialStock > 100000:
+			field, message = "initialStock", "初始库存须为 0–100000 件。"
+		case d.Presentation == nil && sku.ImageURL != "" && !images[sku.ImageURL]:
+			field, message = "imageURL", "规格图片须使用已授权的商品图。"
+		}
+		if field != "" {
+			return hgPublishIssue("skus", fmt.Sprintf("skus[%d].%s", index, field), message, ErrHGInvalid)
 		}
 		if d.ProductType == HGMembershipCard {
 			if !hgID(sku.MembershipPlanID) || sku.GroupPriceCent != nil || sku.MembershipPlanVersion == 0 {
-				return hgMembershipError()
+				return hgPublishIssue("skus", fmt.Sprintf("skus[%d].membershipPlanId", index), "请核对会员权益版本；会员卡不支持拼单。", hgMembershipError())
 			}
 		} else if sku.MembershipPlanID != "" || sku.MembershipPlanVersion != 0 {
 			return ErrHGTemplateInvalid
@@ -133,6 +158,9 @@ func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttribu
 	for _, attr := range d.Attributes {
 		a, ok := definitions[attr.AttributeID]
 		if !ok || a.Kind == "sale" || attributes[attr.AttributeID] != nil || len(attr.Values) < max(1, a.MinValues) || len(attr.Values) > a.hgValueLimit() {
+			if ok && a.Kind != "sale" {
+				return nil, nil, hgPublishIssue("attributes", "attributes."+a.ID, "请核对属性选择数量："+a.Name, ErrHGAttributeInvalid)
+			}
 			return nil, nil, ErrHGAttributeInvalid
 		}
 		labels := make([]string, 0, len(attr.Values))
@@ -140,7 +168,7 @@ func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttribu
 			label, valid := a.hgLabel(value)
 			if !valid || (a.DataType == "media" && !slices.Contains(d.ImageURLs, value)) ||
 				slices.ContainsFunc(labels, func(existing string) bool { return strings.EqualFold(existing, label) }) {
-				return nil, nil, ErrHGAttributeInvalid
+				return nil, nil, hgPublishIssue("attributes", "attributes."+a.ID, "请核对属性取值或格式："+a.Name, ErrHGAttributeInvalid)
 			}
 			labels = append(labels, label)
 		}
@@ -183,7 +211,7 @@ func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttribu
 			}
 			display = append(display, HGAttributeDisplay{Name: a.Name, Values: labels, Unit: unit, Hidden: a.Hidden, Media: a.DataType == "media"})
 		} else if state.required {
-			return nil, nil, ErrHGAttributeRequired
+			return nil, nil, hgPublishIssue("attributes", "attributes."+a.ID, "请填写必填属性："+a.Name, ErrHGAttributeRequired)
 		}
 	}
 	rows := make([]hgSKURevision, 0, len(d.SKUs))
@@ -206,7 +234,7 @@ func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttribu
 		for _, a := range dimensions {
 			value := ids[a.ID]
 			if a.Required && value == "" {
-				return nil, nil, ErrHGAttributeRequired
+				return nil, nil, hgPublishIssue("skus", fmt.Sprintf("skus[%d].specPairs", i), "请选择必填销售规格："+a.Name, ErrHGAttributeRequired)
 			}
 			if value == "" {
 				if i > 0 && dimensionValues[a.ID] != nil {
@@ -336,7 +364,7 @@ func hgWriteSKURevisions(ctx context.Context, tx *sql.Tx, id string, version uin
 }
 
 // hgDraftTemplate 区分继续编辑旧稿与接受当前规则；同一个基准版本也可能有不同的继承指纹。
-func hgDraftTemplate(ctx context.Context, tx *sql.Tx, d HGDraftInput, pinnedFrom uint64) (HGCategoryTemplate, bool, error) {
+func hgDraftTemplate(ctx context.Context, tx *sql.Tx, d HGDraftInput, pinnedFrom uint64, writing bool) (HGCategoryTemplate, bool, error) {
 	if pinnedFrom != 0 {
 		pinned, err := hgReadTemplate(ctx, tx, d.CategoryID, d.ProductType, d.TemplateVersion, false)
 		if err != nil {
@@ -357,7 +385,7 @@ func hgDraftTemplate(ctx context.Context, tx *sql.Tx, d HGDraftInput, pinnedFrom
 	if current.Version != d.TemplateVersion || current.TemplateFingerprint != d.TemplateFingerprint {
 		return HGCategoryTemplate{}, false, ErrHGTemplateChanged
 	}
-	if current.TemplateFingerprint != "" {
+	if writing && current.TemplateFingerprint != "" {
 		current.Version, err = hgFreezeEffectiveTemplate(ctx, tx, current)
 	}
 	return current, false, err
@@ -365,7 +393,7 @@ func hgDraftTemplate(ctx context.Context, tx *sql.Tx, d HGDraftInput, pinnedFrom
 
 // hgWriteStructuredVersion 固定模板与参数后，再在同一事务中绑定授权图片和稳定 SKU。
 func hgWriteStructuredVersion(ctx context.Context, tx *sql.Tx, user, merchant, id string, version uint64, d HGDraftInput, pinnedFrom uint64) error {
-	template, keepOldSKUs, err := hgDraftTemplate(ctx, tx, d, pinnedFrom)
+	template, keepOldSKUs, err := hgDraftTemplate(ctx, tx, d, pinnedFrom, true)
 	if err != nil {
 		return err
 	}
@@ -424,7 +452,7 @@ func hgWriteStructuredVersion(ctx context.Context, tx *sql.Tx, user, merchant, i
 		if err = hgWriteSKURevisions(ctx, tx, id, version, rows); err != nil {
 			return err
 		}
-		if err = hgValidatePresentationSpecs(&presentation, template, rows); err != nil {
+		if presentation.DefaultSKUID, err = hgValidatePresentationSpecs(&presentation, template, rows); err != nil {
 			return err
 		}
 		return hgWriteProductPresentation(ctx, tx, user, id, version, urls, &presentation)

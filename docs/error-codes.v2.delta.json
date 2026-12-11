@@ -1,0 +1,65 @@
+[
+  {
+    "code": 1401004,
+    "error_key": "MALL_CATEGORY_TEMPLATE_CHANGED",
+    "message": "类目模板已更新，请重新加载后核对商品属性",
+    "http_status": 409,
+    "retryable": false
+  },
+  {
+    "code": 1401005,
+    "error_key": "MALL_CATEGORY_TEMPLATE_INVALID",
+    "message": "类目模板或商品类型无效",
+    "http_status": 400,
+    "retryable": false
+  },
+  {
+    "code": 1401006,
+    "error_key": "MALL_ATTRIBUTE_REQUIRED",
+    "message": "请填写必填属性并选择必填销售规格",
+    "http_status": 400,
+    "retryable": false
+  },
+  {
+    "code": 1401007,
+    "error_key": "MALL_ATTRIBUTE_VALUE_INVALID",
+    "message": "属性或销售规格不符合类目模板",
+    "http_status": 400,
+    "retryable": false
+  },
+  {
+    "code": 1401008,
+    "error_key": "MALL_CATEGORY_NOT_ALLOWED",
+    "message": "请选择当前店铺可经营的叶子类目",
+    "http_status": 403,
+    "retryable": false
+  },
+  {
+    "code": 1401009,
+    "error_key": "MALL_SKU_COMBINATION_DUPLICATE",
+    "message": "SKU 规格组合重复",
+    "http_status": 409,
+    "retryable": false
+  },
+  {
+    "code": 1401010,
+    "error_key": "MALL_SKU_LIMIT_EXCEEDED",
+    "message": "商品最多支持 5 个销售规格维度、500 个 SKU",
+    "http_status": 400,
+    "retryable": false
+  },
+  {
+    "code": 1401011,
+    "error_key": "MALL_MEMBERSHIP_PLAN_INVALID",
+    "message": "请选择本店有效的会员权益方案及版本",
+    "http_status": 400,
+    "retryable": false
+  },
+  {
+    "code": 1401012,
+    "error_key": "MALL_ATTRIBUTE_SKU_IN_USE",
+    "message": "当前类目模板仍将该属性用作销售规格，请先更新引用模板",
+    "http_status": 409,
+    "retryable": false
+  }
+]
