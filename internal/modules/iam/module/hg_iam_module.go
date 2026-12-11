@@ -51,6 +51,7 @@ func hgRoutes(handler *IAMPackage.HGHandler) []HGRouterPackage.RouteSpec {
 	var list, create, update, disable, bindings, pendingGrants, grant, directGrant, revoke, permissions, setPermissions, mfaEnroll, mfaConfirm, approvals, approve, reject http.HandlerFunc
 	var catalogList, catalogDetail, catalogCreate, catalogUpdate, catalogDelete http.HandlerFunc // 独立维护目录，不改变角色勾选权限的接口。
 	var scopeList, scopeResources, scopeResourceCreate, businessScopeCreate, businessScopeDisable, scopeGet, scopeCreate, scopeUpdate, scopeDisable, batchGrant http.HandlerFunc
+	var businessScopeDetail, businessScopeUpdate http.HandlerFunc // 业务资源表单回填与名称更新，复用既有即时授权管理权限。
 	var ownMFAEnroll, ownMFAConfirm, recoveryStatus, recoverySendBind, recoverySendReset, recoveryBind, recoveryReset http.HandlerFunc
 	if handler != nil {
 		ownMFAEnroll, ownMFAConfirm = handler.HGOwnMFAEnroll, handler.HGOwnMFAConfirm
@@ -65,6 +66,7 @@ func hgRoutes(handler *IAMPackage.HGHandler) []HGRouterPackage.RouteSpec {
 		scopeResourceCreate = handler.HGCreateScopeResource
 		businessScopeCreate = handler.HGCreateBusinessScope
 		businessScopeDisable = handler.HGDisableBusinessScope
+		businessScopeDetail, businessScopeUpdate = handler.HGGetBusinessScope, handler.HGUpdateBusinessScope
 		list, create, update, disable = handler.HGListRoles, handler.HGCreateRole, handler.HGUpdateRole, handler.HGDisableRole
 		bindings, pendingGrants, grant, revoke = handler.HGListBindings, handler.HGListPendingGrants, handler.HGGrant, handler.HGRevoke
 		directGrant = handler.HGGrantDirect
@@ -93,9 +95,11 @@ func hgRoutes(handler *IAMPackage.HGHandler) []HGRouterPackage.RouteSpec {
 		HGRouterPackage.NewRouteSpec("iam", http.MethodPost, hgBasePath, "/me/logout", true, "撤销当前登录会话并断开本人实时频道", logoutRealtime),
 		HGRouterPackage.NewRouteSpec("iam", http.MethodPost, hgBasePath, "/authorize", true, "全局权限预判", authorizeAccess),
 		HGRouterPackage.NewRouteSpec("iam", http.MethodGet, hgBasePath, "/scope-types/list", true, "查询作用域类型", scopeList, HGPermissionPackage.HGIAMRoleRead),
-		HGRouterPackage.NewRouteSpec("iam", http.MethodGet, hgBasePath, "/scope-resources/list", true, "查询授权作用域候选资源", scopeResources, HGPermissionPackage.HGIAMRoleGrant, HGPermissionPackage.HGIAMRoleGrantDirect),
+		HGRouterPackage.NewRouteSpec("iam", http.MethodGet, hgBasePath, "/scope-resources/list", true, "查询授权候选或作用域资源管理目录", scopeResources, HGPermissionPackage.HGIAMRoleGrant, HGPermissionPackage.HGIAMRoleGrantDirect),
 		HGRouterPackage.NewRouteSpec("iam", http.MethodPost, hgBasePath, "/scope-resources", true, "登记 IAM 作用域候选资源", scopeResourceCreate, HGPermissionPackage.HGIAMRoleGrant, HGPermissionPackage.HGIAMRoleGrantDirect),
 		HGRouterPackage.NewRouteSpec("iam", http.MethodPost, hgBasePath, "/business-scopes", true, "建立权威业务实体及同 ID 的 IAM 资源", businessScopeCreate, HGPermissionPackage.HGIAMRoleGrant, HGPermissionPackage.HGIAMRoleGrantDirect),
+		HGRouterPackage.NewRouteSpec("iam", http.MethodGet, hgBasePath, "/business-scopes/detail", true, "查询作用域业务实体的编辑详情", businessScopeDetail, HGPermissionPackage.HGIAMRoleGrant, HGPermissionPackage.HGIAMRoleGrantDirect),
+		HGRouterPackage.NewRouteSpec("iam", http.MethodPost, hgBasePath, "/business-scopes/update", true, "更新业务实体及 IAM 资源显示名称", businessScopeUpdate, HGPermissionPackage.HGIAMRoleGrant, HGPermissionPackage.HGIAMRoleGrantDirect),
 		HGRouterPackage.NewRouteSpec("iam", http.MethodPost, hgBasePath, "/business-scopes/disable", true, "停用权威业务实体及授权候选", businessScopeDisable, HGPermissionPackage.HGIAMRoleGrant, HGPermissionPackage.HGIAMRoleGrantDirect),
 		HGRouterPackage.NewRouteSpec("iam", http.MethodGet, hgBasePath, "/scope-types/detail", true, "查询作用域类型详情", scopeGet, HGPermissionPackage.HGIAMRoleRead),
 		HGRouterPackage.NewRouteSpec("iam", http.MethodPost, hgBasePath, "/scope-types", true, "创建作用域类型", scopeCreate, HGPermissionPackage.HGIAMRoleGrant),

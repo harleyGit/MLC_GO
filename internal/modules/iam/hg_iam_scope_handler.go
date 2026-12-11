@@ -30,6 +30,39 @@ func (h *HGHandler) HGCreateBusinessScope(w http.ResponseWriter, r *http.Request
 	HGResponsePackage.SuccessResult(w, r, item)
 }
 
+// HGGetBusinessScope 以类型和业务 ID 查询编辑详情，不使用授权候选作为表单快照。
+func (h *HGHandler) HGGetBusinessScope(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store") // 编辑详情可能包含调用者本人的业务用户 ID，不允许中间代理缓存。
+	actor, ok := hgActor(w, r)
+	if !ok {
+		return
+	}
+	query := r.URL.Query()
+	item, err := h.service.HGGetBusinessScope(r.Context(), actor, query.Get("scopeType"), query.Get("scopeId"))
+	if err != nil {
+		hgHTTPError(w, r, err)
+		return
+	}
+	HGResponsePackage.SuccessResult(w, r, item)
+}
+
+// HGUpdateBusinessScope 同步更新业务实体与 IAM 显示名，不接受归属或状态变更。
+func (h *HGHandler) HGUpdateBusinessScope(w http.ResponseWriter, r *http.Request) {
+	actor, ok := hgActor(w, r)
+	if !ok {
+		return
+	}
+	var req HGBusinessScopeUpdate
+	if !hgDecode(w, r, &req) {
+		return
+	}
+	if err := h.service.HGUpdateBusinessScope(r.Context(), actor, hgRequestID(r), req); err != nil {
+		hgHTTPError(w, r, err)
+		return
+	}
+	HGResponsePackage.SuccessResult(w, r, map[string]bool{"updated": true})
+}
+
 // HGDisableBusinessScopeRequest 是按类型和不可变业务 ID 停用单项资源的协议；不接受客户端自报所有者或状态。
 type HGDisableBusinessScopeRequest struct {
 	ScopeType string `json:"scopeType"` // 六类可管理的权威业务类型。
@@ -71,18 +104,29 @@ func (h *HGHandler) HGCreateScopeResource(w http.ResponseWriter, r *http.Request
 	HGResponsePackage.SuccessResult(w, r, item)
 }
 
-// HGListScopeResources 返回已启用 org 或已审核 shop 的游标页，供即时授权选择具体 scopeId。
+// HGListScopeResources 默认返回单类型的授权候选；view=management 切换为不参与实际授权的管理目录。
 func (h *HGHandler) HGListScopeResources(w http.ResponseWriter, r *http.Request) {
 	actor, ok := hgActor(w, r)
 	if !ok {
 		return
 	}
-	limit, err := strconv.Atoi(r.URL.Query().Get("pageSize"))
-	if r.URL.Query().Get("pageSize") != "" && err != nil {
+	query := r.URL.Query()
+	limit, err := strconv.Atoi(query.Get("pageSize"))
+	if query.Get("pageSize") != "" && err != nil {
 		hgHTTPError(w, r, ErrHGInvalid)
 		return
 	}
-	items, next, more, err := h.service.HGListScopeResources(r.Context(), actor, r.URL.Query().Get("scopeType"), r.URL.Query().Get("cursor"), limit)
+	if query.Get("view") == "management" {
+		w.Header().Set("Cache-Control", "no-store")
+		items, next, more, err := h.service.HGListScopeManagement(r.Context(), actor, query.Get("scopeType"), query.Get("status"), query.Get("cursor"), limit)
+		if err != nil {
+			hgHTTPError(w, r, err)
+			return
+		}
+		HGResponsePackage.SuccessResult(w, r, map[string]any{"list": items, "nextCursor": next, "hasMore": more})
+		return
+	}
+	items, next, more, err := h.service.HGListScopeResources(r.Context(), actor, query.Get("scopeType"), query.Get("cursor"), limit)
 	if err != nil {
 		hgHTTPError(w, r, err)
 		return

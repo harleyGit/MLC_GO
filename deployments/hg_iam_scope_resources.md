@@ -99,11 +99,35 @@
 其他创作者的本人开通与同意流程尚未接入。
 创建权限目前为活动管理员全局 `iam:role:grant` + `iam:role:grant_direct`。
 `POST /api/v1/iam/business-scopes/disable` 在同事务停用权威实体与 IAM 候选并推进策略版本；
-有活动项目或频道的组织不能停用，历史绑定保留审计；管理页只支持停用本页刚创建的资源，
-其他资源需通过受控管理接口指定准确 ID。
+有活动项目或频道的组织不能停用，历史绑定保留审计。管理页的「删除」调用此接口，
+必须用类型与业务 ID 确认目标，不做物理删除。
 原 `POST /api/v1/iam/scope-resources` 保留旧客户端协议，仅登记占位 IAM 资源；
 **占位记录不能通过新候选查询、授权点查和 `Authorize` 的业务实体复核**，
 原有绑定若指向占位 ID 须审计后人工处理，不能自动转换。
+
+### 作用域资源管理页
+
+Web 入口为「运维管理 → 角色管理 → 作用域资源」。类型字典页不再包含业务实体表单。
+列表、详情、改名和停用均沿用活动管理员的全局 `iam:role:grant` 与 `iam:role:grant_direct`；
+Web 新建页面另需 `iam:role:read` 读取启用的类型字典。
+
+- `GET /api/v1/iam/scope-resources/list?view=management`：不传 `scopeType` 展示所有类型，
+  `scopeType` 和 `status=0|1` 可选。六类真实业务实体含启用和已停用记录；
+  `shop`、`org` 仍取启用的旧 IAM 登记或审核通过的商城商家，只读，不包含未审核商家和旧占位。
+  条目返回 `{id,name,scopeType,status,source}`，`source` 为 `business`、`legacy` 或 `merchant`；
+  店铺 ID 若同时存在于两个来源，会按来源分别列示，不代表两个不同的授权 ID。
+  每页默认 20、最多 50，使用 `nextCursor` 与 `hasMore` 翻页，不计算总量。
+  按类型、来源与状态分段，段内稳定按主键倒序；筛选改变后从首页开始，跨页不是数据库快照。
+  **不带 `view=management`** 仍是原来的授权候选协议，不返回已停用记录；两类游标不可混用。
+- `GET /api/v1/iam/business-scopes/detail?scopeType=content_channel&scopeId=<业务ID>`：
+  按真实业务实体回填资源名称、状态及对应类型的编码或归属。创作者的用户 ID 只对本人返回。
+- `POST /api/v1/iam/business-scopes/update`：只接受 `{scopeType,scopeId,name,expectedName}`。
+  原名与详情不一致或资源已停用时拒绝更新；成功时事务内同步实体和 IAM 显示名并记录审计，
+  不改变业务 ID、类型、编码、归属、绑定或策略版本。写入成功后列表重新读取，不自动重试写入。
+
+管理列表复用 `000082` 的业务候选索引和旧来源索引，不增加迁移或深 offset。
+管理视图最坏探查 15 个索引段，每段最多只取一页加一条探测，查询整体有超时；
+实际运行库的索引与查询计划、管理员浏览器写入流程尚需在授权环境验证。
 
 本机 debug 已只读确认 `127.0.0.1:3306/HG_MLC_DB` 迁移为 80、`dirty=false`，
 本轮按项目迁移入口依次执行 `000081`、`000082`，每次都只读复核版本，
