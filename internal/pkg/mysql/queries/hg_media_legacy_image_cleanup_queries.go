@@ -8,10 +8,11 @@ const (
 	  WHERE id=? AND user_id=? AND status IN (1,2,4) FOR UPDATE`
 	HGMediaLegacyMallImageRemoveSQL = `DELETE FROM mall_product_image
 	  WHERE id=? AND user_id=? AND status IN (1,2,3,4) AND storage_key=? AND image_url=?`
+	// 发布工作台图片含衍生对象或装修引用，必须走理解整组资产的清理路径。
 	HGMediaLegacyCommerceImageLockSQL = `SELECT image_url,storage_key FROM commerce_media
-	  WHERE id=? AND user_id=? AND status IN (1,2) FOR UPDATE`
+	  WHERE id=? AND user_id=? AND status IN (1,2) AND image_meta IS NULL FOR UPDATE`
 	HGMediaLegacyCommerceImageRemoveSQL = `DELETE FROM commerce_media
-	  WHERE id=? AND user_id=? AND status IN (1,2,3) AND storage_key=? AND image_url=?`
+	  WHERE id=? AND user_id=? AND status IN (1,2,3) AND storage_key=? AND image_url=? AND image_meta IS NULL`
 	HGMediaLegacyCategoryImageLockSQL = `SELECT image_url,storage_key FROM commerce_category_media
 	  WHERE id=? AND user_id=? AND status IN (1,2) FOR UPDATE`
 	HGMediaLegacyCategoryImageRemoveSQL = `DELETE FROM commerce_category_media

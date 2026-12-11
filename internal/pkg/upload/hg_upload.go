@@ -167,6 +167,10 @@ func (d *S3StorageDriver) do(ctx context.Context, method, key, contentType strin
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
+	if method == http.MethodPut && strings.HasPrefix(key, "commerce_product_variant/") {
+		// 衍生图每次使用全新对象键，可在对象存储/CDN和浏览器缓存中安全复用。
+		req.Header.Set("Cache-Control", "public,max-age=31536000,immutable")
+	}
 	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
 	canonicalHeaders := "host:" + req.URL.Host + "\n" + "x-amz-content-sha256:" + payloadHash + "\n" + "x-amz-date:" + req.Header.Get("X-Amz-Date") + "\n"
 	canonicalRequest := method + "\n" + req.URL.EscapedPath() + "\n\n" + canonicalHeaders + "\n" + signedHeaders + "\n" + payloadHash

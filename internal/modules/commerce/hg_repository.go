@@ -554,7 +554,7 @@ func (r *HGRepository) HGEditDraft(ctx context.Context, user, id string, d HGDra
 }
 
 // HGSubmit 在商品行锁下重查可发布叶子类目并提交审核；已售商品的公开版本不改变。
-func (r *HGRepository) HGSubmit(ctx context.Context, user, id string, version uint64) error {
+func (r *HGRepository) HGSubmit(ctx context.Context, user, id string, version uint64, keys ...string) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -562,6 +562,16 @@ func (r *HGRepository) HGSubmit(ctx context.Context, user, id string, version ui
 	defer tx.Rollback()
 	p, err := hgOwnerState(tx.QueryRowContext(ctx, q.HGCommerceOwnerLockSQL, id, user), id)
 	if err != nil {
+		return err
+	}
+	var key string
+	if len(keys) != 0 {
+		key = keys[0]
+		if key != "" && !hgID(key) {
+			return ErrHGInvalid
+		}
+	}
+	if replay, err := hgReadPublicationReceipt(ctx, tx, id, "submit", key, version); replay || err != nil {
 		return err
 	}
 	// 本人同一商品及期望版本的提交重放，在首次成功后返回成功；不同版本仍是冲突。
@@ -580,6 +590,9 @@ func (r *HGRepository) HGSubmit(ctx context.Context, user, id string, version ui
 		return hgDraftCategoryError(err, template != 0)
 	}
 	if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceDraftStatusSQL, id, version)); err != nil {
+		return err
+	}
+	if err = hgSavePublicationReceipt(ctx, tx, id, "submit", key, version); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -662,7 +675,7 @@ func (r *HGRepository) HGReview(ctx context.Context, user, id string, approve bo
 }
 
 // HGSetSale 只切换销售状态，不改历史审核与订单快照；未接库存交易时上架仅供浏览。
-func (r *HGRepository) HGSetSale(ctx context.Context, user, id string, version uint64, publish bool) error {
+func (r *HGRepository) HGSetSale(ctx context.Context, user, id string, version uint64, publish bool, keys ...string) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -670,6 +683,20 @@ func (r *HGRepository) HGSetSale(ctx context.Context, user, id string, version u
 	defer tx.Rollback()
 	p, err := hgOwnerState(tx.QueryRowContext(ctx, q.HGCommerceOwnerLockSQL, id, user), id)
 	if err != nil {
+		return err
+	}
+	operation := "unpublish"
+	if publish {
+		operation = "publish"
+	}
+	var key string
+	if len(keys) != 0 {
+		key = keys[0]
+		if key != "" && !hgID(key) {
+			return ErrHGInvalid
+		}
+	}
+	if replay, err := hgReadPublicationReceipt(ctx, tx, id, operation, key, version); replay || err != nil {
 		return err
 	}
 	if p.Version != version || hgFrozenSale(p.SaleStatus) {
@@ -696,6 +723,9 @@ func (r *HGRepository) HGSetSale(ctx context.Context, user, id string, version u
 		}
 	}
 	if err = r.hgPublishCatalogEvent(ctx, tx, id, p.Version+1); err != nil {
+		return err
+	}
+	if err = hgSavePublicationReceipt(ctx, tx, id, operation, key, version); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -838,6 +868,15 @@ func (r *HGRepository) HGDetail(ctx context.Context, user, id, scope string) (HG
 	}
 	if err = json.Unmarshal([]byte(images), &p.ImageURLs); err != nil {
 		return HGProduct{}, err
+	}
+	if p.TemplateVersion != 0 {
+		p.Presentation, err = hgReadProductPresentation(r.db.QueryRowContext(ctx, q.HGCommercePresentationReadSQL, id, version))
+		if err != nil {
+			return HGProduct{}, err
+		}
+		if scope == "public" {
+			p.Presentation = hgPublicPresentation(p.Presentation)
+		}
 	}
 	rows, err := r.db.QueryContext(ctx, q.HGCommerceSKUsSQL, id, version)
 	if err != nil {

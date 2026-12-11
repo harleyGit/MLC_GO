@@ -92,7 +92,7 @@ const (
 	hgCommerceMediaNotReservedSQL = ` AND NOT EXISTS(SELECT 1 FROM media_removal_jobs j
 	  WHERE j.source='legacy_commerce' AND j.resource_id=CAST(commerce_media.id AS CHAR CHARACTER SET ascii) AND j.phase='record')`
 	HGCommerceMediaClaimDeleteSQL  = `UPDATE commerce_media SET status=3 WHERE image_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=1` + hgCommerceMediaNotReservedSQL
-	HGCommerceMediaKeySQL          = `SELECT storage_key FROM commerce_media WHERE image_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=3` + hgCommerceMediaNotReservedSQL
+	HGCommerceMediaKeySQL          = `SELECT storage_key,image_meta FROM commerce_media WHERE image_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=3` + hgCommerceMediaNotReservedSQL
 	HGCommerceMediaFinishDeleteSQL = `DELETE FROM commerce_media WHERE image_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=3`
 	HGCommerceMediaUndoDeleteSQL   = `UPDATE commerce_media SET status=1 WHERE image_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=3`
 	HGCommerceMediaUnusedSQL       = `SELECT image_url FROM commerce_media WHERE user_id=? AND status IN (1,3) ORDER BY id DESC LIMIT 20`

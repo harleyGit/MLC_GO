@@ -31,7 +31,8 @@ const (
 	HGCommerceOneSummarySQL = `SELECT p.product_id,p.merchant_id,p.category_id,p.published_version,p.version,
 		v.title,v.subtitle,v.description,v.images_json,v.product_type,v.template_version,v.attribute_display_json,m.shop_name,
 		COALESCE(pr.min_price_cent,(SELECT MIN(s.price_cent) FROM commerce_sku s WHERE s.product_id=p.product_id AND s.content_version=p.published_version),0),
-		COALESCE(pr.max_price_cent,0),pr.min_group_price_cent,COALESCE(pr.sku_count,0)
+		COALESCE(pr.max_price_cent,0),pr.min_group_price_cent,COALESCE(pr.sku_count,0),
+		JSON_REMOVE(v.presentation_json,'$.document','$.keywords','$.merchantCode','$.defaultSpec')
 		FROM commerce_product p
 		JOIN commerce_product_version v ON v.product_id=p.product_id AND v.content_version=p.published_version
 		JOIN commerce_category c ON c.id=p.category_id AND c.regulated=0 AND c.status=1

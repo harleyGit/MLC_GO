@@ -470,7 +470,7 @@ func (h *HGHandler) HGSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := hgContext(r)
 	defer cancel()
-	if err := h.service.HGSubmit(ctx, id, productID, version); err != nil {
+	if err := h.service.HGSubmit(ctx, id, productID, version, r.Header.Get("Idempotency-Key")); err != nil {
 		hgError(w, r, err)
 		return
 	}
@@ -537,7 +537,7 @@ func (h *HGHandler) hgSale(w http.ResponseWriter, r *http.Request, publish bool)
 	}
 	ctx, cancel := hgContext(r)
 	defer cancel()
-	if err := h.service.HGSetSale(ctx, id, productID, version, publish); err != nil {
+	if err := h.service.HGSetSale(ctx, id, productID, version, publish, r.Header.Get("Idempotency-Key")); err != nil {
 		hgError(w, r, err)
 		return
 	}
@@ -594,7 +594,25 @@ func (h *HGHandler) hgDetail(w http.ResponseWriter, r *http.Request, scope strin
 	var item HGProduct
 	var err error
 	productID := r.URL.Query().Get("productId")
-	if scope == "public" && r.URL.Query().Get("view") == "summary" {
+	view := r.URL.Query().Get("view")
+	if scope == "public" && (view == "content" || view == "video") {
+		version, parseErr := strconv.ParseUint(r.URL.Query().Get("publishedVersion"), 10, 64)
+		if parseErr != nil {
+			hgError(w, r, ErrHGInvalid)
+			return
+		}
+		if view == "video" {
+			path, err := h.service.HGPublishedProductVideo(ctx, id, productID, version)
+			hgCommerceResult(w, r, struct {
+				URL string `json:"videoURL"` // 仅当同一商品版本及稿件仍可公开时返回媒体地址。
+			}{URL: path}, err)
+			return
+		}
+		content, err := h.service.HGPublishedPresentation(ctx, id, productID, version)
+		hgCommerceResult(w, r, content, err)
+		return
+	}
+	if scope == "public" && view == "summary" {
 		item, err = h.service.HGSummary(ctx, id, productID)
 	} else {
 		item, err = h.service.HGDetail(ctx, id, productID, scope)
@@ -617,21 +635,32 @@ func (h *HGHandler) HGPendingDetail(w http.ResponseWriter, r *http.Request) {
 	h.hgDetail(w, r, "review")
 }
 
-// HGImage 上传最多5 MiB 图片；商家上传并不自动通过商品审核。
+// HGImage 按媒体场景校验并上传；旧调用方继续使用 5 MiB 上限。
 func (h *HGHandler) HGImage(w http.ResponseWriter, r *http.Request) {
 	id, ok := hgAuth(w, r)
 	if !ok {
 		return
 	}
 	ext := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("ext")))
-	if r.ContentLength <= 0 || r.ContentLength > 5<<20 {
+	purpose := r.URL.Query().Get("purpose")
+	limit := int64(5 << 20)
+	if purpose != "" {
+		limit = hgProductImageBytes
+	}
+	if r.ContentLength <= 0 || r.ContentLength > limit {
 		hgError(w, r, ErrHGInvalid)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 5<<20)
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	ctx, cancel := context.WithTimeout(r.Context(), 55*time.Second)
 	defer cancel()
-	url, err := h.media.HGUpload(ctx, id, ext, r.Body, r.ContentLength)
+	var url string
+	var err error
+	if purpose == "" {
+		url, err = h.media.HGUpload(ctx, id, ext, r.Body, r.ContentLength)
+	} else {
+		url, err = h.media.HGUploadProductImage(ctx, id, purpose, ext, r.Body, r.ContentLength)
+	}
 	if err != nil {
 		hgError(w, r, err)
 		return
@@ -649,7 +678,7 @@ func (h *HGHandler) HGUnusedImages(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := hgContext(r)
 	defer cancel()
-	urls, err := h.media.HGUnused(ctx, id)
+	urls, err := h.media.HGUnused(ctx, id, r.URL.Query().Get("view") == "workspace")
 	if err != nil {
 		hgError(w, r, err)
 		return

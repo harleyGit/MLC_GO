@@ -84,18 +84,19 @@ type HGSKUInput struct {
 
 // HGDraftInput 是生产 CNY 商品内容请求；服务端从登录态获取商家身份，不接收商家 ID 或应付金额。
 type HGDraftInput struct {
-	CategoryID          string              `json:"categoryId"`                    // 可经营的叶子类目业务 ID。
-	ProductType         string              `json:"productType"`                   // PHYSICAL 实物、MEMBERSHIP_CARD 会员卡。
-	Title               string              `json:"title"`                         // 1-120 字符纯文本。
-	Subtitle            string              `json:"subtitle"`                      // 最多 200 字符纯文本，空表示无副标题。
-	Description         string              `json:"description"`                   // 最多 4096 字符纯文本，空表示无介绍。
-	ImageURLs           []string            `json:"imageURLs"`                     // 1-5 张本人上传的资产 URL；首张为主图。
-	SKUs                []HGSKUInput        `json:"skus"`                          // 1-500 个选择保留的规格组合；旧协议最多 200。
-	TemplateVersion     uint32              `json:"templateVersion,omitempty"`     // 固定已发布模板；0 为旧协议。
-	TemplateFingerprint string              `json:"templateFingerprint,omitempty"` // 合成模板读回的 SHA-256；不能用于旧协议。
-	Attributes          []HGAttributeValue  `json:"attributes,omitempty"`          // 基础及履约属性，以模板 ID 校验。
-	CustomSpecs         *HGCustomSpecConfig `json:"customSpecs,omitempty"`         // 本商品版本的私有销售维度和私有值；没有时省略。
-	ExpectedVersion     uint64              `json:"expectedVersion,omitempty"`     // 编辑必传商品锁版本；创建为 0。
+	CategoryID          string                 `json:"categoryId"`                    // 可经营的叶子类目业务 ID。
+	ProductType         string                 `json:"productType"`                   // PHYSICAL 实物、MEMBERSHIP_CARD 会员卡。
+	Title               string                 `json:"title"`                         // 1-120 字符纯文本。
+	Subtitle            string                 `json:"subtitle"`                      // 最多 200 字符纯文本，空表示无副标题。
+	Description         string                 `json:"description"`                   // 最多 4096 字符纯文本，空表示无介绍。
+	ImageURLs           []string               `json:"imageURLs"`                     // 1-5 张本人上传的资产 URL；首张为主图。
+	SKUs                []HGSKUInput           `json:"skus"`                          // 1-500 个选择保留的规格组合；旧协议最多 200。
+	TemplateVersion     uint32                 `json:"templateVersion,omitempty"`     // 固定已发布模板；0 为旧协议。
+	TemplateFingerprint string                 `json:"templateFingerprint,omitempty"` // 合成模板读回的 SHA-256；不能用于旧协议。
+	Attributes          []HGAttributeValue     `json:"attributes,omitempty"`          // 基础及履约属性，以模板 ID 校验。
+	CustomSpecs         *HGCustomSpecConfig    `json:"customSpecs,omitempty"`         // 本商品版本的私有销售维度和私有值；没有时省略。
+	ExpectedVersion     uint64                 `json:"expectedVersion,omitempty"`     // 编辑必传商品锁版本；创建为 0。
+	Presentation        *HGProductPresentation `json:"presentation,omitempty"`        // 新版工作台的展示配置；历史协议省略。
 }
 
 // HGSKU 是生产人民币商品详情的销售规格快照；不返回库存可购买保证。
@@ -107,33 +108,34 @@ type HGSKU struct {
 
 // HGProduct 是生产 CNY 商品视图；公开详情只读取 publishedVersion，商家详情读取 draftVersion。
 type HGProduct struct {
-	ID               uint64               `json:"-"`                           // 内部列表游标。
-	ProductID        string               `json:"productId"`                   // 商品业务 ID。
-	MerchantID       string               `json:"merchantId"`                  // 店铺商家业务 ID。
-	CategoryID       string               `json:"categoryId"`                  // 可经营类目业务 ID 字符串。
-	Currency         string               `json:"currency"`                    // 始终为 CNY。
-	ProductType      string               `json:"productType"`                 // PHYSICAL 实物或 MEMBERSHIP_CARD 会员卡。
-	AuditStatus      string               `json:"auditStatus"`                 // DRAFT、PENDING、APPROVED、REJECTED。
-	SaleStatus       string               `json:"saleStatus"`                  // OFF_SHELF、ON_SHELF、DELETED、BANNED。
-	Version          uint64               `json:"version"`                     // 写操作乐观锁版本。
-	DraftVersion     uint64               `json:"draftVersion"`                // 本次待审核内容版本。
-	PublishedVersion uint64               `json:"publishedVersion"`            // 对外已发布内容版本；0表示不可公开。
-	Title            string               `json:"title"`                       // 当前可见版本的标题。
-	Subtitle         string               `json:"subtitle"`                    // 当前可见版本的副标题。
-	Description      string               `json:"description"`                 // 当前可见版本的纯文本介绍。
-	ImageURLs        []string             `json:"imageURLs"`                   // 当前可见版本1-5张展示图。
-	MinPriceCent     int64                `json:"minPriceCent"`                // 当前可见版本最低 SKU 单价，人民币分。
-	RejectReason     string               `json:"rejectReason,omitempty"`      // 本人草稿的审核驳回原因，公开列表不返回。
-	SKUs             []HGSKU              `json:"skus,omitempty"`              // 详情最多500个 SKU；列表不加载。
-	TemplateVersion  uint32               `json:"templateVersion,omitempty"`   // 本版本固定模板；0 为旧稿。
-	Attributes       []HGAttributeValue   `json:"attributes,omitempty"`        // 商家编辑所需原始参数，公开接口不返回。
-	CustomSpecs      *HGCustomSpecConfig  `json:"customSpecs,omitempty"`       // 商家回填本商品的私有规格；公开详情不返回管理配置。
-	AttributeDisplay []HGAttributeDisplay `json:"attributeDisplay,omitempty"`  // 已确认版本可展示参数。
-	ShopName         string               `json:"shopName,omitempty"`          // 消费者可见店铺名称；内部审核视图可缺省。
-	MaxPriceCent     int64                `json:"maxPriceCent,omitempty"`      // 已启用 SKU 最高卖价，人民币分；未投影时为 0。
-	MinGroupPrice    *int64               `json:"minGroupPriceCent,omitempty"` // 最低拼单展示价，人民币分；未设置为空。
-	SKUCount         int                  `json:"skuCount,omitempty"`          // 公共摘要中的规格数量；旧读法未投影时省略。
-	MatchedSKUID     string               `json:"matchedSkuId,omitempty"`      // 仅组合检索返回：同一条匹配全部条件的已发布 SKU。
+	ID               uint64                 `json:"-"`                           // 内部列表游标。
+	ProductID        string                 `json:"productId"`                   // 商品业务 ID。
+	MerchantID       string                 `json:"merchantId"`                  // 店铺商家业务 ID。
+	CategoryID       string                 `json:"categoryId"`                  // 可经营类目业务 ID 字符串。
+	Currency         string                 `json:"currency"`                    // 始终为 CNY。
+	ProductType      string                 `json:"productType"`                 // PHYSICAL 实物或 MEMBERSHIP_CARD 会员卡。
+	AuditStatus      string                 `json:"auditStatus"`                 // DRAFT、PENDING、APPROVED、REJECTED。
+	SaleStatus       string                 `json:"saleStatus"`                  // OFF_SHELF、ON_SHELF、DELETED、BANNED。
+	Version          uint64                 `json:"version"`                     // 写操作乐观锁版本。
+	DraftVersion     uint64                 `json:"draftVersion"`                // 本次待审核内容版本。
+	PublishedVersion uint64                 `json:"publishedVersion"`            // 对外已发布内容版本；0表示不可公开。
+	Title            string                 `json:"title"`                       // 当前可见版本的标题。
+	Subtitle         string                 `json:"subtitle"`                    // 当前可见版本的副标题。
+	Description      string                 `json:"description"`                 // 当前可见版本的纯文本介绍。
+	ImageURLs        []string               `json:"imageURLs"`                   // 当前可见版本1-5张展示图。
+	MinPriceCent     int64                  `json:"minPriceCent"`                // 当前可见版本最低 SKU 单价，人民币分。
+	RejectReason     string                 `json:"rejectReason,omitempty"`      // 本人草稿的审核驳回原因，公开列表不返回。
+	SKUs             []HGSKU                `json:"skus,omitempty"`              // 详情最多500个 SKU；列表不加载。
+	TemplateVersion  uint32                 `json:"templateVersion,omitempty"`   // 本版本固定模板；0 为旧稿。
+	Attributes       []HGAttributeValue     `json:"attributes,omitempty"`        // 商家编辑所需原始参数，公开接口不返回。
+	CustomSpecs      *HGCustomSpecConfig    `json:"customSpecs,omitempty"`       // 商家回填本商品的私有规格；公开详情不返回管理配置。
+	AttributeDisplay []HGAttributeDisplay   `json:"attributeDisplay,omitempty"`  // 已确认版本可展示参数。
+	ShopName         string                 `json:"shopName,omitempty"`          // 消费者可见店铺名称；内部审核视图可缺省。
+	MaxPriceCent     int64                  `json:"maxPriceCent,omitempty"`      // 已启用 SKU 最高卖价，人民币分；未投影时为 0。
+	MinGroupPrice    *int64                 `json:"minGroupPriceCent,omitempty"` // 最低拼单展示价，人民币分；未设置为空。
+	SKUCount         int                    `json:"skuCount,omitempty"`          // 公共摘要中的规格数量；旧读法未投影时省略。
+	MatchedSKUID     string                 `json:"matchedSkuId,omitempty"`      // 仅组合检索返回：同一条匹配全部条件的已发布 SKU。
+	Presentation     *HGProductPresentation `json:"presentation,omitempty"`      // 审核版本的展示配置；公开摘要不携带装修正文。
 }
 
 // HGPage 是生产 CNY 商品有界游标页；不返回大表 count。
@@ -214,7 +216,7 @@ func hgValidateDraft(d HGDraftInput, editing bool) error {
 	if d.TemplateVersion != 0 {
 		return hgValidateStructuredDraft(d, editing)
 	}
-	if d.CustomSpecs != nil {
+	if d.CustomSpecs != nil || d.Presentation != nil {
 		return ErrHGAttributeInvalid // 旧协议不能借用新字段绕过模板约束。
 	}
 	if _, err := hgCategoryID(d.CategoryID); err != nil {
@@ -406,11 +408,11 @@ func (s *HGService) HGEditDraft(ctx context.Context, user, id string, d HGDraftI
 }
 
 // HGSubmit 将草稿版本提交给平台；消费者仍只读取上次已审核版本。
-func (s *HGService) HGSubmit(ctx context.Context, user, id string, version uint64) error {
+func (s *HGService) HGSubmit(ctx context.Context, user, id string, version uint64, key ...string) error {
 	if user == "" || !hgID(id) || version == 0 {
 		return ErrHGInvalid
 	}
-	return s.repo.HGSubmit(ctx, user, id, version)
+	return s.repo.HGSubmit(ctx, user, id, version, key...)
 }
 
 // HGReview 审核人不得审核自己商品；驳回原因只在拒绝时必填。
@@ -425,11 +427,11 @@ func (s *HGService) HGReview(ctx context.Context, user, id string, approve bool,
 }
 
 // HGSetSale 商家只可上架已通过审核的商品；归档后不能重新上架。
-func (s *HGService) HGSetSale(ctx context.Context, user, id string, version uint64, publish bool) error {
+func (s *HGService) HGSetSale(ctx context.Context, user, id string, version uint64, publish bool, key ...string) error {
 	if user == "" || !hgID(id) || version == 0 {
 		return ErrHGInvalid
 	}
-	return s.repo.HGSetSale(ctx, user, id, version, publish)
+	return s.repo.HGSetSale(ctx, user, id, version, publish, key...)
 }
 
 // HGArchive 永久撤下本人商品，保留审核版本、SKU 与媒体以供历史审计；不删除任何订单事实。

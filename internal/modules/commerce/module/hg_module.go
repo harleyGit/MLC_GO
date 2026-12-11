@@ -39,7 +39,7 @@ func HGRegisterModules(manager *mysql.HGSQLManager, redis *hgredis.RedisService,
 		panic(err)
 	}
 	storage := upload.DefaultConfig()
-	storage.MaxFileSize = 5 << 20
+	storage.MaxFileSize = 10 << 20 // 旧商品和类目上传仍在各自入口限制 5 MiB。
 	storage.AllowedTypes = []string{upload.ImageTypeJPG, upload.ImageTypeJPEG, upload.ImageTypePNG, upload.ImageTypeWebP}
 	if cfg.Storage.Type == "s3" {
 		storage.StorageType = "s3"

@@ -61,15 +61,20 @@ func (s *HGService) HGSummary(ctx context.Context, user, product string) (HGProd
 		return cached, err
 	}
 	p := HGProduct{Currency: "CNY", SaleStatus: "ON_SHELF", AuditStatus: "APPROVED"}
-	var images, attributes []byte
+	var images, attributes, presentation []byte
 	err := s.repo.db.QueryRowContext(ctx, q.HGCommerceOneSummarySQL, product).Scan(&p.ProductID, &p.MerchantID, &p.CategoryID, &p.PublishedVersion, &p.Version,
 		&p.Title, &p.Subtitle, &p.Description, &images, &p.ProductType, &p.TemplateVersion, &attributes, &p.ShopName,
-		&p.MinPriceCent, &p.MaxPriceCent, &p.MinGroupPrice, &p.SKUCount)
+		&p.MinPriceCent, &p.MaxPriceCent, &p.MinGroupPrice, &p.SKUCount, &presentation)
 	if err != nil {
 		return HGProduct{}, hgPublicMissing(err)
 	}
 	if err = json.Unmarshal(images, &p.ImageURLs); err != nil {
 		return HGProduct{}, err
+	}
+	if len(presentation) != 0 {
+		if err = json.Unmarshal(presentation, &p.Presentation); err != nil {
+			return HGProduct{}, err
+		}
 	}
 	if len(attributes) != 0 {
 		if err = json.Unmarshal(attributes, &p.AttributeDisplay); err != nil {
@@ -101,6 +106,8 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 		return HGSKUOptions{}, err
 	}
 	var template HGCategoryTemplate
+	var preferred string
+	specImages := map[HGSpecPair]string{}
 	if version != 0 {
 		template, err = hgReadTemplate(ctx, tx, category, kind, version, false)
 		if err != nil {
@@ -114,6 +121,24 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 			template.Attributes, _, err = hgProductCustomSpecs(template, custom)
 			if err != nil {
 				return HGSKUOptions{}, err
+			}
+		}
+		var defaultRaw, imagesRaw []byte
+		if err = tx.QueryRowContext(ctx, q.HGCommercePresentationSelectionSQL, product, p.PublishedVersion).Scan(&defaultRaw, &imagesRaw); err != nil {
+			return HGSKUOptions{}, err
+		}
+		if len(defaultRaw) != 0 {
+			if err = json.Unmarshal(defaultRaw, &preferred); err != nil {
+				return HGSKUOptions{}, err
+			}
+		}
+		if len(imagesRaw) != 0 {
+			var images []HGProductSpecImage
+			if err = json.Unmarshal(imagesRaw, &images); err != nil {
+				return HGSKUOptions{}, err
+			}
+			for _, image := range images {
+				specImages[image.HGSpecPair] = image.ImageURL
 			}
 		}
 	}
@@ -181,6 +206,9 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 					value = strings.ToLower(value)
 				}
 				hgAdd(&item, pair.AttributeID, value, name, labels[name])
+				if item.ImageURL == "" {
+					item.ImageURL = specImages[pair]
+				}
 			}
 		} else {
 			names := make([]string, 0, len(labels))
@@ -205,9 +233,24 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 	if best >= 0 {
 		result.DefaultSKUID = result.SKUs[best].ID
 	}
+	if preferred != "" {
+		i := slices.IndexFunc(result.SKUs, func(item HGSKUSelectionItem) bool { return item.ID == preferred && item.Available && !item.Disabled })
+		if i >= 0 {
+			result.DefaultSKUID = result.SKUs[i].ID
+		}
+	}
 	result.Dimensions = slices.DeleteFunc(result.Dimensions, func(d HGSKUSelectionDimension) bool { return len(d.Values) == 0 })
 	if err = tx.Commit(); err != nil {
 		return HGSKUOptions{}, err
 	}
 	return result, nil
+}
+
+// HGPublishedPresentation 只读取仍为线上有效版本的装修内容，不暴露审核草稿。
+func (s *HGService) HGPublishedPresentation(ctx context.Context, user, product string, version uint64) (*HGProductPresentation, error) {
+	if user == "" || !hgID(product) || version == 0 {
+		return nil, ErrHGInvalid
+	}
+	p, err := hgReadProductPresentation(s.repo.db.QueryRowContext(ctx, q.HGCommercePublicPresentationSQL, product, version))
+	return hgPublicPresentation(p), hgPublicMissing(err)
 }

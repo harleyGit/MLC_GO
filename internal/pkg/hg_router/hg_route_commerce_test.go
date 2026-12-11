@@ -16,7 +16,7 @@ func TestHGCommerceCatalogGuardAndRootPrefix(t *testing.T) {
 	items := HGCommerceRouteCatalog()
 	rules := hgRouteGuardRules(hgCommerceRoutes(nil))
 	// 同一路径的读写共用一条 Guard 方法规则，模板读写同样进入目录。
-	if len(items) != 64 || len(rules) != 55 {
+	if len(items) != 68 || len(rules) != 57 {
 		t.Fatalf("生产商品路由或 Guard 数量不一致：%d %d", len(items), len(rules))
 	}
 	for _, item := range items {
@@ -33,7 +33,7 @@ func TestHGCommerceCatalogGuardAndRootPrefix(t *testing.T) {
 		// 交易写路由虽可发现，环境与渠道均必须在处理器内 fail-closed。
 	}
 	group := HGNewCommerceRouteGroup(nil, nil)
-	for _, route := range []struct{ method, path string }{{http.MethodGet, "/products"}, {http.MethodGet, "/categories"}, {http.MethodGet, "/categories/template"}, {http.MethodGet, "/admin/categories"}, {http.MethodPost, "/admin/categories/edit"}, {http.MethodPost, "/admin/categories/delete"}, {http.MethodGet, "/admin/categories/template"}, {http.MethodPost, "/admin/categories/template"}, {http.MethodPost, "/admin/categories/template/publish"}, {http.MethodPost, "/admin/categories/images"}, {http.MethodGet, "/admin/categories/images/unused"}, {http.MethodPost, "/admin/categories/images/delete"}, {http.MethodGet, "/admin/products/detail"}, {http.MethodPost, "/merchant/products/submit"}, {http.MethodPost, "/merchant/images/delete"}, {http.MethodPost, "/orders/payment"}, {http.MethodPost, "/admin/simulated-payment/settle"}} {
+	for _, route := range []struct{ method, path string }{{http.MethodGet, "/products"}, {http.MethodGet, "/categories"}, {http.MethodGet, "/categories/template"}, {http.MethodGet, "/admin/categories"}, {http.MethodPost, "/admin/categories/edit"}, {http.MethodPost, "/admin/categories/delete"}, {http.MethodGet, "/admin/categories/template"}, {http.MethodPost, "/admin/categories/template"}, {http.MethodPost, "/admin/categories/template/publish"}, {http.MethodPost, "/admin/categories/images"}, {http.MethodGet, "/admin/categories/images/unused"}, {http.MethodPost, "/admin/categories/images/delete"}, {http.MethodGet, "/admin/products/detail"}, {http.MethodGet, "/merchant/products/compose"}, {http.MethodPut, "/merchant/products/compose"}, {http.MethodGet, "/merchant/products/workspace"}, {http.MethodPut, "/merchant/products/workspace"}, {http.MethodPost, "/merchant/products/submit"}, {http.MethodPost, "/merchant/images/delete"}, {http.MethodPost, "/orders/payment"}, {http.MethodPost, "/admin/simulated-payment/settle"}} {
 		request := httptest.NewRequest(route.method, HGCommerceBasePath+route.path, nil)
 		request.URL.Path = strings.TrimPrefix(request.URL.Path, HGCommerceBasePath)
 		writer := httptest.NewRecorder()

@@ -5,6 +5,7 @@ import (
 	upload "MLC_GO/internal/pkg/upload"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
 	"time"
@@ -172,12 +173,16 @@ func (s *HGMediaStore) HGDeleteUnusedCategoryImage(ctx context.Context, user, ur
 	return hgExactlyOne(s.db.ExecContext(cleanup, q.HGCommerceCategoryMediaFinishDeleteSQL, url, url, user))
 }
 
-// HGUnused 返回当前用户最多20张尚未绑定商品的图片，防止浏览器离开后丢失清理入口。
-func (s *HGMediaStore) HGUnused(ctx context.Context, user string) ([]string, error) {
+// HGUnused 返回本人尚未绑定图片；工作台使用独立有界视图兼容更多媒体。
+func (s *HGMediaStore) HGUnused(ctx context.Context, user string, workspace ...bool) ([]string, error) {
 	if user == "" {
 		return nil, ErrHGForbidden
 	}
-	rows, err := s.db.QueryContext(ctx, q.HGCommerceMediaUnusedSQL, user)
+	query := q.HGCommerceMediaUnusedSQL
+	if len(workspace) != 0 && workspace[0] {
+		query = q.HGCommerceWorkspaceUnusedImagesSQL
+	}
+	rows, err := s.db.QueryContext(ctx, query, user)
 	if err != nil {
 		return nil, err
 	}
@@ -203,11 +208,23 @@ func (s *HGMediaStore) HGDeleteUnused(ctx context.Context, user, url string) err
 		return err
 	}
 	var key string
-	if err := s.db.QueryRowContext(ctx, q.HGCommerceMediaKeySQL, url, url, user).Scan(&key); err != nil {
+	var meta []byte
+	if err := s.db.QueryRowContext(ctx, q.HGCommerceMediaKeySQL, url, url, user).Scan(&key, &meta); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrHGConflict
 		}
 		return err
+	}
+	if len(meta) != 0 {
+		var image hgStoredCommerceImage
+		if err := json.Unmarshal(meta, &image); err != nil {
+			return err
+		}
+		for _, derivative := range image.Keys {
+			if err := s.uploader.DeleteFileContext(ctx, derivative); err != nil {
+				return err
+			}
+		}
 	}
 	if err := s.uploader.DeleteFileContext(ctx, key); err != nil {
 		// 保留删除中以识别“文件已删除但响应丢失”的幂等重试。

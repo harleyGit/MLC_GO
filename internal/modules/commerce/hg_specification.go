@@ -52,8 +52,12 @@ func hgValidateStructuredDraft(d HGDraftInput, editing bool) error {
 	if !hgID(d.CategoryID) || d.CategoryID == hgMallCoinCategoryID || !hgProductType(d.ProductType) {
 		return ErrHGTemplateInvalid
 	}
+	galleryMax := 5
+	if d.Presentation != nil {
+		galleryMax = hgPublishGalleryMax
+	}
 	if !hgText(d.Title, 120, true) || !hgText(d.Subtitle, 200, false) || !hgLongText(d.Description, 4096) ||
-		len(d.ImageURLs) < 1 || len(d.ImageURLs) > 5 || len(d.SKUs) == 0 || editing != (d.ExpectedVersion != 0) {
+		len(d.ImageURLs) < 1 || len(d.ImageURLs) > galleryMax || len(d.SKUs) == 0 || editing != (d.ExpectedVersion != 0) {
 		return ErrHGInvalid
 	}
 	if len(d.SKUs) > hgMaxSKUs {
@@ -77,7 +81,7 @@ func hgValidateStructuredDraft(d HGDraftInput, editing bool) error {
 		if (sku.SKUCode != "" && !hgID(sku.SKUCode)) || len(sku.Specs) != 0 ||
 			sku.PriceCent < 1 || sku.PriceCent > 1000000000 ||
 			(sku.GroupPriceCent != nil && (*sku.GroupPriceCent < 1 || *sku.GroupPriceCent > sku.PriceCent)) ||
-			sku.InitialStock < 0 || sku.InitialStock > 100000 || (sku.ImageURL != "" && !images[sku.ImageURL]) {
+			sku.InitialStock < 0 || sku.InitialStock > 100000 || (d.Presentation == nil && sku.ImageURL != "" && !images[sku.ImageURL]) {
 			return ErrHGInvalid
 		}
 		if d.ProductType == HGMembershipCard {
@@ -88,7 +92,8 @@ func hgValidateStructuredDraft(d HGDraftInput, editing bool) error {
 			return ErrHGTemplateInvalid
 		}
 	}
-	return nil
+	_, err := hgValidatePresentation(d)
+	return err
 }
 
 // hgSKURevision 是批量 JSON_TABLE 写入的内部协议；哈希和显示规格只能由服务端生成。
@@ -408,6 +413,21 @@ func hgWriteStructuredVersion(ctx context.Context, tx *sql.Tx, user, merchant, i
 	}
 	if _, err = tx.ExecContext(ctx, q.HGCommerceCreateStructuredVersionSQL, id, version, d.Title, d.Subtitle, d.Description, images, d.CategoryID, d.ProductType, template.Version, attrs, public, extra, filters); err != nil {
 		return hgDBError(err)
+	}
+	if d.Presentation != nil {
+		// 复制请求元数据，附加的服务端字段不回写调用方或改变同一请求的幂等摘要。
+		presentation := *d.Presentation
+		urls, err := hgValidatePresentation(d)
+		if err != nil {
+			return err
+		}
+		if err = hgWriteSKURevisions(ctx, tx, id, version, rows); err != nil {
+			return err
+		}
+		if err = hgValidatePresentationSpecs(&presentation, template, rows); err != nil {
+			return err
+		}
+		return hgWriteProductPresentation(ctx, tx, user, id, version, urls, &presentation)
 	}
 	if err = hgBindVersionMedia(ctx, tx, user, id, d.ImageURLs); err != nil {
 		return err
