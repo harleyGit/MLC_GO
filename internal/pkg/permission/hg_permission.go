@@ -30,6 +30,11 @@ const (
 	HGMallAttributeRead           HGPermission = "mall:attribute:read"           // 活动管理员读取公共商品属性和标准值。
 	HGMallAttributeCreate         HGPermission = "mall:attribute:create"         // 创建公共属性及同事务标准值，不授予商家权限。
 	HGMallAttributeUpdate         HGPermission = "mall:attribute:update"         // 更新、停用定义或标准值；不修改已发布模板。
+	HGMallTemplateRead            HGPermission = "mall:template:read"            // 查看当前类目模板与版本历史。
+	HGMallTemplateUpdate          HGPermission = "mall:template:update"          // 新建或编辑草稿，不授予发布能力。
+	HGMallTemplateValidate        HGPermission = "mall:template:validate"        // 只读编译商家表单。
+	HGMallTemplatePublish         HGPermission = "mall:template:publish"         // 发布已保存并重新校验的指定修订。
+	HGMallTemplateRestore         HGPermission = "mall:template:restore"         // 与草稿编辑权限一起复制历史规则为新草稿。
 	HGMallOrderRead               HGPermission = "mall:order:read"               // 读取本人店铺订单；不能跨店读取订单或买家隐私。
 	HGMallOrderShip               HGPermission = "mall:order:ship"               // 为本人店铺订单填写物流并发货；要求订单状态允许发货。
 	HGCrawlerTaskRead             HGPermission = "crawler:task:read"             // 读取持久化采集任务及关联内容。
@@ -93,6 +98,11 @@ var hgPermissions = [...]HGPermission{
 	HGMallAttributeRead,
 	HGMallAttributeCreate,
 	HGMallAttributeUpdate,
+	HGMallTemplateRead,
+	HGMallTemplateUpdate,
+	HGMallTemplateValidate,
+	HGMallTemplatePublish,
+	HGMallTemplateRestore,
 	HGMallOrderRead,
 	HGMallOrderShip,
 	HGCrawlerTaskRead,

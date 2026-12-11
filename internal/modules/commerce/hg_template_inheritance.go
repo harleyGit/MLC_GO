@@ -52,11 +52,18 @@ func hgReadEffectiveTemplate(ctx context.Context, db hgAttributeQuerier, categor
 	if err != nil {
 		return HGCategoryTemplate{}, err
 	}
+	return hgResolveEffectiveTemplate(ctx, db, category, kind, layers)
+}
+
+// hgResolveEffectiveTemplate 在当前读取快照计算商家表单；运维也用它比较同一份已发布结果。
+func hgResolveEffectiveTemplate(ctx context.Context, db hgAttributeQuerier, category, kind string, layers []hgTemplateLayer) (HGCategoryTemplate, error) {
 	base := HGCategoryTemplate{CategoryID: category, ProductType: kind, Published: true, Attributes: []HGAttributeDefinition{}}
+	var rules *HGCategoryRules
 	if len(layers) != 0 && layers[len(layers)-1].category == category {
 		local := layers[len(layers)-1]
 		base.Version = local.version
 		base.Attributes = local.attributes
+		rules = local.rules
 		base.hgApplyTemplateConfig(local.rules)
 		if local.rules != nil {
 			hgSortCompiledAttributes(base.Attributes)
@@ -67,7 +74,7 @@ func hgReadEffectiveTemplate(ctx context.Context, db hgAttributeQuerier, categor
 			return HGCategoryTemplate{}, ErrHGTemplateInvalid
 		}
 		var membershipOnly bool
-		if err = db.QueryRowContext(ctx, q.HGCommerceTemplateOtherTypeSQL, category).Scan(&membershipOnly); err != nil {
+		if err := db.QueryRowContext(ctx, q.HGCommerceTemplateOtherTypeSQL, category).Scan(&membershipOnly); err != nil {
 			return HGCategoryTemplate{}, err
 		}
 		if membershipOnly {
@@ -79,17 +86,10 @@ func hgReadEffectiveTemplate(ctx context.Context, db hgAttributeQuerier, categor
 		return base, nil
 	}
 
-	terms := make(map[string]hgTemplateTerm, hgMaxTemplateAttrs)
-	for _, layer := range layers {
-		if err = hgMergePublishedTemplateLayer(terms, layer); err != nil {
-			return HGCategoryTemplate{}, err
-		}
+	attrs, err := hgEffectiveTemplateAttributes(layers)
+	if err != nil {
+		return HGCategoryTemplate{}, err
 	}
-	attrs := make([]HGAttributeDefinition, 0, len(terms))
-	for _, term := range terms {
-		attrs = append(attrs, term.attr)
-	}
-	hgSortCompiledAttributes(attrs)
 	raw, err := json.Marshal(attrs)
 	if err != nil {
 		return HGCategoryTemplate{}, err
@@ -106,7 +106,7 @@ func hgReadEffectiveTemplate(ctx context.Context, db hgAttributeQuerier, categor
 		}
 	}
 	// 校验组合后的上限、角色与条件引用；规则冲突时拒绝新稿，不以空模板绕过。
-	if !hgValidTemplateAttributes(attrs) || !hgTemplateDimensionLimit(attrs, base.MaxSaleDimensions) {
+	if !hgValidTemplateAttributes(attrs) || !hgTemplatePolicyFits(attrs, rules) {
 		return HGCategoryTemplate{}, ErrHGTemplateInvalid
 	}
 	hash := sha256.New()
@@ -115,10 +115,29 @@ func hgReadEffectiveTemplate(ctx context.Context, db hgAttributeQuerier, categor
 		// 不改变无覆写类目的历史指纹。
 		_, _ = fmt.Fprintf(hash, "%d\x00%d\x00", base.MaxSaleDimensions, base.MaxSKUCount)
 	}
+	if base.MinSaleDimensions != 0 || base.DisableSaleDimensions || base.RequireCompleteMatrix {
+		_, _ = fmt.Fprintf(hash, "sku-policy\x00%d\x00%t\x00%t\x00", base.MinSaleDimensions, base.DisableSaleDimensions, base.RequireCompleteMatrix)
+	}
 	_, _ = hash.Write(raw)
 	base.TemplateFingerprint = hex.EncodeToString(hash.Sum(nil))
 	base.Attributes = attrs
 	return base, nil
+}
+
+// hgEffectiveTemplateAttributes 保留上级冻结选项，不读取当前可变字典。
+func hgEffectiveTemplateAttributes(layers []hgTemplateLayer) ([]HGAttributeDefinition, error) {
+	terms := make(map[string]hgTemplateTerm, hgMaxTemplateAttrs)
+	for _, layer := range layers {
+		if err := hgMergePublishedTemplateLayer(terms, layer); err != nil {
+			return nil, err
+		}
+	}
+	attrs := make([]HGAttributeDefinition, 0, len(terms))
+	for _, term := range terms {
+		attrs = append(attrs, term.attr)
+	}
+	hgSortCompiledAttributes(attrs)
+	return attrs, nil
 }
 
 func hgValidTemplateFingerprint(value string) bool {
@@ -167,9 +186,11 @@ func hgFreezeEffectiveTemplate(ctx context.Context, tx *sql.Tx, t HGCategoryTemp
 		return 0, err
 	}
 	var rules any
-	if t.AllowCustomDimension || t.MaxSaleDimensions != 0 || t.MaxSKUCount != 0 {
+	if t.AllowCustomDimension || t.MaxSaleDimensions != 0 || t.MaxSKUCount != 0 ||
+		t.MinSaleDimensions != 0 || t.DisableSaleDimensions || t.RequireCompleteMatrix {
 		// 合成快照不参与继承或运维编辑；仅保留历史表单需要的本类目选项。
-		rules, _ = json.Marshal(HGCategoryRules{AllowCustomDimension: t.AllowCustomDimension, MaxSaleDimensions: t.MaxSaleDimensions, MaxSKUCount: t.MaxSKUCount})
+		rules, _ = json.Marshal(HGCategoryRules{AllowCustomDimension: t.AllowCustomDimension, MaxSaleDimensions: t.MaxSaleDimensions, MaxSKUCount: t.MaxSKUCount,
+			MinSaleDimensions: t.MinSaleDimensions, DisableSaleDimensions: t.DisableSaleDimensions, RequireCompleteMatrix: t.RequireCompleteMatrix})
 	}
 	if _, err = tx.ExecContext(ctx, q.HGCommerceEffectiveTemplateSaveSQL, t.CategoryID, t.ProductType, version, attributes, rules, hash); err != nil {
 		return 0, err

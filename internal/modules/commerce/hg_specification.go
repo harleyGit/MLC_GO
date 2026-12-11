@@ -142,6 +142,9 @@ func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttribu
 	if t.MaxSKUCount != 0 && len(d.SKUs) > t.MaxSKUCount {
 		return nil, nil, ErrHGAttributeInvalid
 	}
+	if t.DisableSaleDimensions && (len(d.SKUs) != 1 || len(d.SKUs[0].SpecPairs) != 0 || d.CustomSpecs != nil) {
+		return nil, nil, hgPublishIssue("skus", "skus", "类目已关闭销售规格，只允许一个默认 SKU。", ErrHGAttributeInvalid)
+	}
 	ordered, privateValues, err := hgProductCustomSpecs(t, d.CustomSpecs)
 	if err != nil {
 		return nil, nil, err
@@ -209,7 +212,7 @@ func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttribu
 			if a.DataType == "measurement" {
 				unit = "" // 单位已包含在规范化输入中，不重复追加。
 			}
-			display = append(display, HGAttributeDisplay{Name: a.Name, Values: labels, Unit: unit, Hidden: a.Hidden, Media: a.DataType == "media"})
+			display = append(display, HGAttributeDisplay{Group: a.DisplayGroup, Name: a.Name, Values: labels, Unit: unit, Hidden: a.Hidden, Media: a.DataType == "media"})
 		} else if state.required {
 			return nil, nil, hgPublishIssue("attributes", "attributes."+a.ID, "请填写必填属性："+a.Name, ErrHGAttributeRequired)
 		}
@@ -286,6 +289,19 @@ func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttribu
 	for _, a := range dimensions {
 		if count := len(dimensionValues[a.ID]); count > 0 && count < a.MinValues {
 			return nil, nil, ErrHGAttributeRequired
+		}
+	}
+	if len(dimensionValues) < t.MinSaleDimensions {
+		return nil, nil, hgPublishIssue("skus", "skus", "启用的销售规格维度少于类目要求。", ErrHGAttributeRequired)
+	}
+	if t.RequireCompleteMatrix {
+		// 矩阵前面已去重，同一维度每款只允许一个值；比较笛卡尔积大小即可校验完整性。
+		count := 1
+		for _, values := range dimensionValues {
+			count *= len(values)
+		}
+		if count != len(rows) {
+			return nil, nil, hgPublishIssue("skus", "skus", "本类目要求提交现有规格值的全部组合。", ErrHGAttributeInvalid)
 		}
 	}
 	return display, rows, nil

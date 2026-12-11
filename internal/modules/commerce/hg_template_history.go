@@ -2,6 +2,7 @@ package commerce
 
 import (
 	q "MLC_GO/internal/pkg/mysql/queries"
+	hgpermission "MLC_GO/internal/pkg/permission"
 	"context"
 	"database/sql"
 	"math"
@@ -24,11 +25,14 @@ type HGTemplateHistoryPage struct {
 
 // HGTemplateHistory 仅供平台读取，范围固定类目与商品类型。
 func (s *HGService) HGTemplateHistory(ctx context.Context, actor, category, kind string, before uint32) (HGTemplateHistoryPage, error) {
-	if err := s.hgReviewAllowed(ctx, actor); err != nil {
+	if err := s.hgAttributeAccess(ctx, actor, hgpermission.HGMallTemplateRead); err != nil {
 		return HGTemplateHistoryPage{}, err
 	}
 	if !hgID(category) || category == hgMallCoinCategoryID || !hgProductType(kind) {
 		return HGTemplateHistoryPage{}, ErrHGTemplateInvalid
+	}
+	if err := s.repo.db.QueryRowContext(ctx, q.HGCommerceTemplateCategorySQL, category).Scan(&category); err != nil {
+		return HGTemplateHistoryPage{}, err
 	}
 	limit := uint64(before)
 	if before == 0 {
@@ -56,14 +60,14 @@ func (s *HGService) HGTemplateHistory(ctx context.Context, actor, category, kind
 
 // HGValidateTemplatePreview 编译只读预览；保存及发布仍各自校验版本和字典。
 func (s *HGService) HGValidateTemplatePreview(ctx context.Context, actor string, req HGTemplateWrite) (HGCategoryTemplate, error) {
-	if err := s.hgReviewAllowed(ctx, actor); err != nil {
+	if err := s.hgAttributeAccess(ctx, actor, hgpermission.HGMallTemplateValidate); err != nil {
 		return HGCategoryTemplate{}, err
 	}
 	if !hgID(req.CategoryID) || req.CategoryID == hgMallCoinCategoryID || !hgProductType(req.ProductType) ||
-		(req.Rules != nil && len(req.Attributes) != 0) {
+		(req.Rules != nil && len(req.Attributes) != 0) || req.ExpectedPublishedFingerprint != "" {
 		return HGCategoryTemplate{}, ErrHGTemplateInvalid
 	}
-	tx, err := s.repo.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.repo.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return HGCategoryTemplate{}, err
 	}
@@ -76,7 +80,7 @@ func (s *HGService) HGValidateTemplatePreview(ctx context.Context, actor string,
 	if err != nil {
 		return latest, err
 	}
-	if req.ExpectedVersion != latest.Version {
+	if !hgTemplateRevisionMatches(latest, req) {
 		return latest, ErrHGTemplateChanged
 	}
 	attrs, err := hgCompileTemplateWrite(ctx, tx, req, latest, false)

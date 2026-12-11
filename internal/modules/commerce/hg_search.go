@@ -14,10 +14,11 @@ import (
 
 // HGSpecFilter 是买家按类目筛选的公开字段，不返回模板草稿、默认值或内部校验配置。
 type HGSpecFilter struct {
-	AttributeID string              `json:"attributeId"` // 已发布模板的稳定属性 ID。
-	Name        string              `json:"name"`        // 面向买家的显示名称。
-	Kind        string              `json:"kind"`        // sale 匹配 SKU；其他型别匹配同一商品版本参数。
-	Options     []HGAttributeOption `json:"options"`     // 平台标准值；商家自定义值只在单商品选择器展示。
+	AttributeID string              `json:"attributeId"`     // 已发布模板的稳定属性 ID。
+	Name        string              `json:"name"`            // 面向买家的显示名称。
+	Kind        string              `json:"kind"`            // sale 匹配 SKU；其他型别匹配同一商品版本参数。
+	Options     []HGAttributeOption `json:"options"`         // 平台标准值；商家自定义值只在单商品选择器展示。
+	Style       string              `json:"style,omitempty"` // color_swatch 为色块筛选；缺省为标准文字选项。
 }
 
 // HGSpecFilterSet 按商品类型区分同一类目下的筛选维度。
@@ -60,7 +61,11 @@ func (s *HGService) HGSpecFilters(ctx context.Context, category string) ([]HGSpe
 		set := HGSpecFilterSet{ProductType: kind}
 		for _, attr := range template.Attributes {
 			if attr.Filterable && !attr.Hidden && len(attr.Options) > 0 {
-				set.Fields = append(set.Fields, HGSpecFilter{AttributeID: attr.ID, Name: attr.Name, Kind: attr.Kind, Options: attr.Options})
+				field := HGSpecFilter{AttributeID: attr.ID, Name: attr.Name, Kind: attr.Kind, Options: attr.Options}
+				if attr.SKUStyle == "color_swatch" || attr.InputType == "color_select" {
+					field.Style = "color_swatch"
+				}
+				set.Fields = append(set.Fields, field)
 			}
 		}
 		if len(set.Fields) > 0 {

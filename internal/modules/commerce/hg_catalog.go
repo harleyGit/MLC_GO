@@ -13,15 +13,18 @@ import (
 
 // HGSKUSelectionValue 是消费者选择器中的稳定选项；标签不会用于成交匹配。
 type HGSKUSelectionValue struct {
-	ID    string `json:"id"`    // 在其所属维度内唯一的规格值 ID。
-	Label string `json:"label"` // 已审模板的显示值。
+	ID       string `json:"id"`                 // 在其所属维度内唯一的规格值 ID。
+	Label    string `json:"label"`              // 已审模板的显示值。
+	Hex      string `json:"hex,omitempty"`      // 已发布标准颜色；空使用文字样式。
+	ImageURL string `json:"imageURL,omitempty"` // 版本中该规格值实际绑定的展示图，可缺省。
 }
 
 // HGSKUSelectionDimension 表示可选择的一组销售规格。
 type HGSKUSelectionDimension struct {
-	ID     string                `json:"attributeId"` // 模板稳定属性 ID；旧商品使用其历史属性名称。
-	Name   string                `json:"name"`        // 已审快照名称。
-	Values []HGSKUSelectionValue `json:"values"`      // 矩阵实际存在的候选值。
+	ID     string                `json:"attributeId"`               // 模板稳定属性 ID；旧商品使用其历史属性名称。
+	Name   string                `json:"name"`                      // 已审快照名称。
+	Style  string                `json:"skuDisplayStyle,omitempty"` // 配置为色块或图片时增强选择器，历史商品仍为文字。
+	Values []HGSKUSelectionValue `json:"values"`                    // 矩阵实际存在的候选值。
 }
 
 // HGSKUSelectionItem 是公开 SKU 快照，仅表达展示可售，不是库存承诺。
@@ -171,14 +174,20 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 		result.ImageMedia = make(map[string]HGCommerceImageInfo)
 	}
 	byID := make(map[string]int, hgMaxSaleDimensions)
+	optionColors := make(map[HGSpecPair]string)
 	selectedValues := make(map[string]map[string]bool, hgMaxSaleDimensions)
 	for _, a := range template.Attributes {
 		if a.Kind == "sale" {
 			byID[a.ID] = len(result.Dimensions)
-			result.Dimensions = append(result.Dimensions, HGSKUSelectionDimension{ID: a.ID, Name: a.Name})
+			result.Dimensions = append(result.Dimensions, HGSKUSelectionDimension{ID: a.ID, Name: a.Name, Style: a.SKUStyle})
+			if a.SKUStyle == "color_swatch" {
+				for _, option := range a.Options {
+					optionColors[HGSpecPair{AttributeID: a.ID, ValueID: option.ID}] = option.Hex
+				}
+			}
 		}
 	}
-	hgAdd := func(item *HGSKUSelectionItem, attr, value, name, label string) {
+	hgAdd := func(item *HGSKUSelectionItem, attr, value, name, label string, pair HGSpecPair) {
 		index, found := byID[attr]
 		if !found {
 			index = len(result.Dimensions)
@@ -191,7 +200,15 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 		if !selectedValues[attr][value] {
 			selectedValues[attr][value] = true
 			dimension := &result.Dimensions[index]
-			dimension.Values = append(dimension.Values, HGSKUSelectionValue{ID: value, Label: label})
+			option := HGSKUSelectionValue{ID: value, Label: label}
+			option.Hex = optionColors[pair]
+			if dimension.Style == "image" {
+				option.ImageURL = specImages[pair]
+				if meta, ok := imageMeta[option.ImageURL]; ok {
+					result.ImageMedia[option.ImageURL] = meta
+				}
+			}
+			dimension.Values = append(dimension.Values, option)
 		}
 		item.Values[attr] = value
 	}
@@ -231,7 +248,7 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 				if strings.HasPrefix(value, hgCustomSpecPrefix) {
 					value = strings.ToLower(value)
 				}
-				hgAdd(&item, pair.AttributeID, value, name, labels[name])
+				hgAdd(&item, pair.AttributeID, value, name, labels[name], pair)
 				if item.ImageURL == "" {
 					item.ImageURL = specImages[pair]
 				}
@@ -243,7 +260,7 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 			}
 			slices.Sort(names)
 			for _, name := range names {
-				hgAdd(&item, name, labels[name], name, labels[name])
+				hgAdd(&item, name, labels[name], name, labels[name], HGSpecPair{})
 			}
 		}
 		if best < 0 || (item.Available && !result.SKUs[best].Available) ||

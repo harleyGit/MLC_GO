@@ -2,6 +2,7 @@ package commerce
 
 import (
 	resp "MLC_GO/internal/response"
+	"errors"
 	"net/http"
 	"strconv"
 )
@@ -13,6 +14,17 @@ func (h *HGHandler) HGCategoryTemplate(w http.ResponseWriter, r *http.Request) {
 
 // HGAdminTemplateGET 为平台读最新模板，包括尚未生效的草稿。
 func (h *HGHandler) HGAdminTemplateGET(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("view") == "editor" {
+		actor, ok := hgAuth(w, r)
+		if !ok {
+			return
+		}
+		ctx, cancel := hgContext(r)
+		defer cancel()
+		result, err := h.service.HGReadTemplateEditor(ctx, actor, r.URL.Query().Get("categoryId"), r.URL.Query().Get("productType"))
+		hgCommerceResult(w, r, result, err)
+		return
+	}
 	h.hgTemplateRead(w, r, true)
 }
 
@@ -76,10 +88,17 @@ func (h *HGHandler) HGAdminTemplateValidate(w http.ResponseWriter, r *http.Reque
 	ctx, cancel := hgContext(r)
 	defer cancel()
 	result, err := h.service.HGValidateTemplatePreview(ctx, actor, req)
+	var issue *hgTemplateConfigError
+	if req.ExpectedRevision != nil && errors.As(err, &issue) {
+		resp.SuccessResult(w, r, struct {
+			Issue HGTemplateConfigIssue `json:"issue"` // 本次只读校验可定位的首个规则问题。
+		}{issue.issue})
+		return
+	}
 	hgCommerceResult(w, r, result, err)
 }
 
-// HGAdminTemplateSave 保存不可变的新模板草稿，不改变线上表单。
+// HGAdminTemplateSave 保存当前草稿修订或创建下一版，不改变线上表单。
 func (h *HGHandler) HGAdminTemplateSave(w http.ResponseWriter, r *http.Request) {
 	h.hgTemplateWrite(w, r, false)
 }

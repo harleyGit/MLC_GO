@@ -3,6 +3,7 @@ package commerce
 import (
 	commerceevents "MLC_GO/internal/events/commerce"
 	q "MLC_GO/internal/pkg/mysql/queries"
+	hgpermission "MLC_GO/internal/pkg/permission"
 	"MLC_GO/internal/response/hgerrors"
 	"context"
 	"database/sql"
@@ -20,7 +21,7 @@ type HGAdminCategoryPage struct {
 
 // HGAdminCategoryPage 读取管理视图；普通浏览仍不返回资质治理状态。
 func (s *HGService) HGAdminCategoryPage(ctx context.Context, actor, after string) (HGAdminCategoryPage, error) {
-	if err := s.hgReviewAllowed(ctx, actor); err != nil {
+	if err := s.hgAdminCategoryReadAllowed(ctx, actor); err != nil {
 		return HGAdminCategoryPage{}, err
 	}
 	if after != "" && !hgID(after) {
@@ -47,6 +48,15 @@ func (s *HGService) HGAdminCategoryPage(ctx context.Context, actor, after string
 		out.List = append(out.List, item)
 	}
 	return out, rows.Err()
+}
+
+// hgAdminCategoryReadAllowed 为模板运营开放类目导航；新能力不用于类目和经营名单写入。
+func (s *HGService) hgAdminCategoryReadAllowed(ctx context.Context, actor string) error {
+	err := s.hgReviewAllowed(ctx, actor)
+	if errors.Is(err, ErrHGForbidden) {
+		return s.hgAttributeAccess(ctx, actor, hgpermission.HGMallTemplateRead)
+	}
+	return err
 }
 
 // HGShopCategoryPolicy 是平台维护的已批准店铺的 CNY 类目准入协议。

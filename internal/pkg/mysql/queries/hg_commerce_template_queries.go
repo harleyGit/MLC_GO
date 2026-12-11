@@ -17,16 +17,24 @@ const (
 		WHERE category_id=? AND product_type=? AND version=? AND published=1`
 	HGCommerceTemplateCachePayloadSQL = `SELECT attributes,rules,effective_hash FROM commerce_category_template
 		WHERE category_id=? AND product_type=? AND version=? AND published=1 AND published_at=?`
-	HGCommerceTemplateLatestSQL = `SELECT version,published,attributes,rules,effective_hash FROM commerce_category_template
+	HGCommerceTemplateLatestSQL = `SELECT version,published,attributes,rules,effective_hash,draft_revision FROM commerce_category_template
 		WHERE category_id=? AND product_type=? AND effective_hash IS NULL ORDER BY version DESC LIMIT 1`
-	HGCommerceTemplateAdminVersionSQL = `SELECT version,published,attributes,rules,effective_hash FROM commerce_category_template
+	HGCommerceTemplateAdminVersionSQL = `SELECT version,published,attributes,rules,effective_hash,draft_revision FROM commerce_category_template
 		WHERE category_id=? AND product_type=? AND version=?`
+	// 恢复仅从同类目、商品类型下的运营版本复制，不接受商品继承合成快照。
+	HGCommerceTemplateRestoreSourceSQL = `SELECT version FROM commerce_category_template
+		WHERE category_id=? AND product_type=? AND version=? AND effective_hash IS NULL`
 	HGCommerceTemplateCategorySQL     = `SELECT id FROM commerce_category WHERE id=? AND status=1`
 	HGCommerceTemplateCategoryLockSQL = HGCommerceTemplateCategorySQL + ` FOR UPDATE`
 	HGCommerceTemplateOtherTypeSQL    = `SELECT EXISTS(SELECT 1 FROM commerce_category_template
 		WHERE category_id=? AND product_type='MEMBERSHIP_CARD' AND effective_hash IS NULL AND published=1 LIMIT 1)`
 	HGCommerceTemplateSaveSQL         = `INSERT INTO commerce_category_template(category_id,product_type,version,attributes,created_by) VALUES(?,?,?,?,?)`
 	HGCommerceTemplateCompiledSaveSQL = `INSERT INTO commerce_category_template(category_id,product_type,version,attributes,created_by,rules) VALUES(?,?,?,?,?,?)`
+	// 工作台在同一类目锁中写一个待发布版本；更新同时匹配主键、未发布状态与读取的修订号。
+	HGCommerceTemplateDraftInsertSQL = `INSERT INTO commerce_category_template(category_id,product_type,version,attributes,created_by,rules,draft_revision)
+		VALUES(?,?,?,?,?,?,1)`
+	HGCommerceTemplateDraftUpdateSQL = `UPDATE commerce_category_template SET attributes=?,rules=?,draft_revision=draft_revision+1
+		WHERE category_id=? AND product_type=? AND version=? AND published=0 AND effective_hash IS NULL AND draft_revision=?`
 	// 同类目行锁内按唯一指纹复用，不生成每个商品一份模板。
 	HGCommerceEffectiveTemplateVersionSQL = `SELECT version FROM commerce_category_template WHERE category_id=? AND product_type=? AND effective_hash=? AND published=1`
 	HGCommerceEffectiveTemplateSaveSQL    = `INSERT INTO commerce_category_template
@@ -43,6 +51,9 @@ const (
 		SELECT id,parent_id,depth FROM commerce_category WHERE id=? AND status=1
 		UNION ALL SELECT p.id,p.parent_id,p.depth FROM path t JOIN commerce_category p
 		ON p.id=t.parent_id AND p.depth=t.depth-1 AND p.status=1 WHERE t.depth>1)`
+	// 工作台只读当前类目及至多五级祖先，避免加载整棵类目树。
+	HGCommerceTemplateEditorPathSQL = hgCommerceTemplatePath + `
+		SELECT c.id,c.name FROM path p JOIN commerce_category c ON c.id=p.id ORDER BY p.depth`
 	HGCommerceTemplateLayersSQL = hgCommerceTemplatePath + `
 		SELECT t.id,v.version,v.attributes,v.rules FROM path t
 		JOIN LATERAL (SELECT version,attributes,rules FROM commerce_category_template
@@ -59,7 +70,7 @@ const (
 	HGCommerceTemplateLibraryWriteSQL = HGCommerceTemplateLibrarySQL + ` FOR SHARE OF a`
 	// 同类目行锁内替换一个版本槽，仅操作该类目、类型和状态下最多 40 个绑定。
 	HGCommerceTemplateUsageDeleteSQL = `DELETE FROM commerce_template_attribute_usage WHERE category_id=? AND product_type=? AND published=?`
-	HGCommerceTemplateUsageSaveSQL            = `INSERT INTO commerce_template_attribute_usage(category_id,product_type,published,attribute_id,is_sale)
+	HGCommerceTemplateUsageSaveSQL   = `INSERT INTO commerce_template_attribute_usage(category_id,product_type,published,attribute_id,is_sale)
 		SELECT ?,?,?,a.attribute_id,src.kind='sale'
 		FROM JSON_TABLE(?, '$[*]' COLUMNS(id VARCHAR(32) PATH '$.attributeId',kind VARCHAR(16) PATH '$.kind')) src
 		JOIN commerce_attribute a ON a.attribute_id=CONVERT(src.id USING ascii) COLLATE ascii_bin`

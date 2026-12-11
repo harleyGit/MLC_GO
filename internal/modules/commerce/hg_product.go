@@ -286,9 +286,9 @@ func (s *HGService) HGCategories(ctx context.Context, user string) ([]HGCategory
 	return s.repo.HGCategories(ctx, user)
 }
 
-// HGAdminCategories 通过平台审核权限读取类目，不赋予商家身份或商品归属权限。
+// HGAdminCategories 通过平台审核或模板读取权限查看类目，不赋予类目修改或商家身份。
 func (s *HGService) HGAdminCategories(ctx context.Context, user string, parentID ...string) ([]HGCategory, error) {
-	if err := s.hgReviewAllowed(ctx, user); err != nil {
+	if err := s.hgAdminCategoryReadAllowed(ctx, user); err != nil {
 		return nil, err
 	}
 	id := ""

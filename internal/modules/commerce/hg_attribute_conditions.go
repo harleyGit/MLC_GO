@@ -28,8 +28,8 @@ func hgConditionNumber(a HGAttributeDefinition, value string) (*big.Rat, bool) {
 	return hgAttributeNumber(a.DataType, a.UnitDimension, value)
 }
 
-// hgValidAttributeConditions 同时验证类型引用、预算及依赖 DAG，避免有环规则在商家请求反复求值。
-func hgValidAttributeConditions(attributes []HGAttributeDefinition) bool {
+// hgCheckAttributeConditions 同时验证类型引用、预算及依赖 DAG，定位无法编译的条件字段。
+func hgCheckAttributeConditions(attributes []HGAttributeDefinition) error {
 	defs := make(map[string]HGAttributeDefinition, len(attributes))
 	deps := make(map[string][]string)
 	for _, a := range attributes {
@@ -88,7 +88,7 @@ func hgValidAttributeConditions(attributes []HGAttributeDefinition) bool {
 	}
 	for _, a := range attributes {
 		if a.Conditions != nil && (a.Forced || !validate(a.ID, a.Conditions.VisibleWhen, 1) || !validate(a.ID, a.Conditions.RequiredWhen, 1)) {
-			return false
+			return hgTemplateIssue(a.ID, "hgConditionsText", "条件规则引用了不可用的属性或值，或超过条件预算；强制合规项不能配置条件。")
 		}
 	}
 	colors := make(map[string]uint8, len(attributes))
@@ -108,10 +108,10 @@ func hgValidAttributeConditions(attributes []HGAttributeDefinition) bool {
 	}
 	for _, a := range attributes {
 		if !visit(a.ID) {
-			return false
+			return hgTemplateIssue(a.ID, "hgConditionsText", "属性条件不能循环依赖，请检查显隐及必填规则。")
 		}
 	}
-	return true
+	return nil
 }
 
 type hgAttributeActivation struct {
