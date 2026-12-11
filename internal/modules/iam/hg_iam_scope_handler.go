@@ -2,6 +2,7 @@ package iam
 
 import (
 	HGResponsePackage "MLC_GO/internal/response"
+	"errors"
 	"net/http"
 	"strconv"
 )
@@ -84,6 +85,41 @@ func (h *HGHandler) HGDisableBusinessScope(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	HGResponsePackage.SuccessResult(w, r, map[string]bool{"disabled": true})
+}
+
+// HGDeleteBusinessScopeRequest 是单条已停用业务资源的永久删除协议；不接受客户端提交资源状态或所有者。
+type HGDeleteBusinessScopeRequest struct {
+	ScopeType string `json:"scopeType"` // 六类可管理的权威业务类型。
+	ScopeID   string `json:"scopeId"`   // 服务端签发的不可变业务 ID。
+	Confirm   bool   `json:"confirm"`   // 必须显式为 true；缺省或 false 不执行永久删除。
+}
+
+// HGDeleteBusinessScope 先要求显式确认，再由服务层复核双权限、状态和引用。
+func (h *HGHandler) HGDeleteBusinessScope(w http.ResponseWriter, r *http.Request) {
+	actor, ok := hgActor(w, r)
+	if !ok {
+		return
+	}
+	var req HGDeleteBusinessScopeRequest
+	if !hgDecode(w, r, &req) {
+		return
+	}
+	if !req.Confirm {
+		hgHTTPError(w, r, ErrHGInvalid)
+		return
+	}
+	err := h.service.HGDeleteBusinessScope(r.Context(), actor, hgRequestID(r), req.ScopeType, req.ScopeID)
+	if errors.Is(err, ErrHGConflict) {
+		HGResponsePackage.HGFailStatus(w, r, http.StatusConflict, HGResponsePackage.HGErrorResult{
+			Code: HGResponsePackage.Conflict.Code, Message: "资源未停用、仍被引用或状态已变化，不能永久删除",
+		})
+		return
+	}
+	if err != nil {
+		hgHTTPError(w, r, err)
+		return
+	}
+	HGResponsePackage.SuccessResult(w, r, map[string]bool{"deleted": true})
 }
 
 // HGCreateScopeResource 以服务器生成的 ID 登记可授权候选；业务操作仍需另行接入实际资源鉴权。

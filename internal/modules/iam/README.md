@@ -19,6 +19,7 @@
 | GET | `/scope-types/list?cursor=0&pageSize=50` | 游标读取作用域字典，包含未启用的设计类型；实际授权资格由服务端校验 |
 | GET | `/scope-types/detail?code=...` | 按稳定编码查询编辑页回填数据 |
 | POST | `/scope-types`、`/scope-types/update`、`/scope-types/disable` | 创建/编辑提交 `code/name/description/status`，`status` 仅接受整数 `0`（停用）或 `1`（启用）；省略或 `null` 时创建默认停用、编辑保留原值；停用有任意历史绑定的类型或 `global/shop/org` 时拒绝 |
+| POST | `/business-scopes/delete` | 以 `scopeType/scopeId/confirm=true` 永久删除单条已停用、无历史绑定和业务引用的权威资源；成功返回 `deleted=true` |
 
 `000076` 迁移新增字典和授权表的 `scope_type` 索引，涉及大表 DDL，须在授权环境评估建索引时长与发布窗口。字典预置文档中的八种类型及旧 `org` 兼容编码，初始仅 `global/shop/org` 启用。管理页可修改字典启停状态，但授权接口仍仅支持已接入资源校验的 `global/shop/org`；启用其他类型不会自动接通权威业务资源表与权限引擎。状态、名称与审计在同一短事务保存，编辑停用与删除停用共用历史绑定检查，检查或审计失败均回滚。现有 `status` 列可直接复用，无须新增迁移。文档建议的 `iam_role_scope_types` 角色约束尚未纳入现有授权协议，不能把字典视为角色可授予作用域的证明。
 | POST | `/bindings/revoke` | 按 `userId/bindingId` 精确撤销 |
@@ -28,6 +29,13 @@
 | POST | `/approvals/approve`、`/approvals/reject` | `id/mfaCode`；普通管理员不可自审，有效全局 `super_admin` 可用本人新动态码自审；申请 24 小时后过期 |
 
 内置 `ops_engineer` 的权限调整仍须申请与审批分别验证 MFA；普通管理员须另一名管理员审批，仅有效全局超管可自审，且双方都须持有待授予的权限。审批时再次验证角色版本及委派范围。`/roles/update` 只修改自定义角色的名称与描述，不接受权限变更，内置角色的名称与描述仍由迁移维护。提交 `/roles/permissions` 时 `permissions` 是**完整权限集合**，应先通过 `/permissions/list?roleId=...` 获取 `selected`，将保留项与新增项一并提交，避免误撤原有权限。
+
+### 作用域资源永久删除
+
+- `/business-scopes/disable` 仍只停用。永久删除仅允许同时持有全局 `iam:role:grant` 与 `iam:role:grant_direct` 的活动管理员执行；旧 IAM 登记和商城入驻来源不支持。客户端确认不是鉴权，服务端仍逐次检查权限。
+- 启用、状态不一致或被引用的资源返回 HTTP 409（旧业务码 `100009`、新版 `COMMON_CONFLICT`）；未知 ID 返回 HTTP 404，未显式确认返回 HTTP 400。业务引用包括组织成员与子项目/频道、项目任务、空间/频道稿件和区域商家，连同已撤销或到期的历史角色绑定都不级联删除。审批记录不删除，后续授予角色时仍须检查资源是否存在且启用。
+- 删除业务行与原 IAM 登记、保留审计和原创建请求的防重放凭据、推进策略版本在同一事务完成。同一资源重试不会重复删除或写审计；旧创建请求不会重新生成已删资源。授权写入对 IAM 资源行加共享锁；后续新增业务引用的写入口也应锁定资源并复核启用状态。
+- 发布前须先应用 `000108`，为历史绑定按 `(scope_type, scope_id)` 建索引；部署前在授权环境核对索引、元数据锁和复制压力。回滚代码或索引不能恢复已删除的记录。
 
 ### 使用前需要的身份与权限
 

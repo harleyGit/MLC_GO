@@ -464,7 +464,7 @@ func (r *HGRepository) hgGrantTx(ctx context.Context, tx *sql.Tx, delegateActor,
 	}
 	if scopeType != "global" {
 		var scopeActive bool
-		scopeActive, err = hgTrustedScope(ctx, tx, scopeType, scopeID)
+		scopeActive, err = hgTrustedScope(ctx, tx, scopeType, scopeID, true)
 		if err != nil {
 			return err
 		}
@@ -590,18 +590,21 @@ func (r *HGRepository) hgRevoke(ctx context.Context, actor, requestID, userID st
 }
 
 func (r *HGRepository) hgOrganization(ctx context.Context, scopeType, scopeID string) (bool, error) {
-	return hgTrustedScope(ctx, r.db, scopeType, scopeID)
+	return hgTrustedScope(ctx, r.db, scopeType, scopeID, false)
 }
 
-// hgTrustedScope 在预校验和提交事务中复用同一判断，缩短审核状态变更造成的窗口；
-// 此查询不锁商家行，授权提交后的商家撤销仍须由最终业务接口复核资格。
-// 不查询普通用户或客户端声明的 owner；只按唯一 merchant_id 查已审核商家。
+// hgTrustedScope 在预校验和提交事务中复用权威状态判断；仅业务作用域的绑定写事务
+// 共享锁住 IAM 资源，防止读取启用状态后与停用/永久删除交错。商家仍按唯一 ID 查审核状态，不锁商家行。
 func hgTrustedScope(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, scopeType, scopeID string) (bool, error) {
+}, scopeType, scopeID string, hgLockForGrant bool) (bool, error) {
 	var one int
 	if hgRegisteredScopeType(scopeType) {
-		err := db.QueryRowContext(ctx, SQLQueriesPackage.HGSelectIAMScopeResourceActive, scopeType, scopeID).Scan(&one)
+		hgQuery := SQLQueriesPackage.HGSelectIAMScopeResourceActive
+		if hgLockForGrant {
+			hgQuery = SQLQueriesPackage.HGSelectIAMScopeResourceForGrant
+		}
+		err := db.QueryRowContext(ctx, hgQuery, scopeType, scopeID).Scan(&one)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}

@@ -19,7 +19,9 @@ const (
   (r.scope_type='content_channel' AND EXISTS (SELECT 1 FROM hg_content_channels b WHERE b.scope_id=r.scope_id AND b.status=1)) OR
   (r.scope_type='region' AND EXISTS (SELECT 1 FROM hg_business_regions b WHERE b.scope_id=r.scope_id AND b.status=1))
 ) LIMIT 1`
-	HGSelectIAMScopeResourcesFirst = `SELECT r.id,r.scope_id,r.scope_name FROM iam_scope_resources r WHERE r.scope_type=? AND r.status=1 AND r.business_verified=1 AND (
+	// 仅授权写事务共享锁住唯一 IAM 资源行，使绑定提交与停用/永久删除互斥；授权读请求不加锁。
+	HGSelectIAMScopeResourceForGrant = HGSelectIAMScopeResourceActive + ` FOR SHARE OF r`
+	HGSelectIAMScopeResourcesFirst   = `SELECT r.id,r.scope_id,r.scope_name FROM iam_scope_resources r WHERE r.scope_type=? AND r.status=1 AND r.business_verified=1 AND (
   (r.scope_type='creator' AND EXISTS (SELECT 1 FROM hg_creator_spaces b WHERE b.scope_id=r.scope_id AND b.status=1)) OR
   (r.scope_type='organization' AND EXISTS (SELECT 1 FROM hg_business_organizations b WHERE b.scope_id=r.scope_id AND b.status=1)) OR
   (r.scope_type='environment' AND EXISTS (SELECT 1 FROM hg_operation_environments b WHERE b.scope_id=r.scope_id AND b.status=1)) OR

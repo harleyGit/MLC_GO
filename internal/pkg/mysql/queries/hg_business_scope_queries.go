@@ -29,3 +29,28 @@ const (
 	HGSelectActiveProjectByOrganization = `SELECT 1 FROM hg_crawler_projects WHERE organization_id=? AND status=1 LIMIT 1`
 	HGSelectActiveChannelByOrganization = `SELECT 1 FROM hg_content_channels WHERE organization_id=? AND status=1 LIMIT 1`
 )
+
+// 永久删除事务的锁序：字典唯一键 -> IAM 资源唯一键 -> 按索引检查引用 -> 业务主键和 IAM 资源。
+// 引用检查不按状态过滤，任何历史绑定或业务关系均阻止删除；锁定读不使用旧快照。
+const (
+	HGSelectBusinessScopeForDelete = `SELECT status,business_verified,created_by,request_id FROM iam_scope_resources WHERE scope_type=? AND scope_id=? LIMIT 1 FOR UPDATE`
+	HGSelectBusinessScopeBinding   = `SELECT 1 FROM iam_user_role_bindings FORCE INDEX (idx_iam_binding_scope_resource) WHERE scope_type=? AND scope_id=? LIMIT 1 FOR SHARE`
+	HGSelectOrganizationMember     = `SELECT 1 FROM hg_organization_members FORCE INDEX (PRIMARY) WHERE organization_id=? LIMIT 1 FOR SHARE`
+	HGSelectProjectByOrganization  = `SELECT 1 FROM hg_crawler_projects FORCE INDEX (idx_hg_project_org) WHERE organization_id=? LIMIT 1 FOR SHARE`
+	HGSelectChannelByOrganization  = `SELECT 1 FROM hg_content_channels FORCE INDEX (idx_hg_channel_org) WHERE organization_id=? LIMIT 1 FOR SHARE`
+	HGSelectTaskByProject          = `SELECT 1 FROM hg_crawler_task_projects FORCE INDEX (idx_hg_project_task) WHERE project_id=? LIMIT 1 FOR SHARE`
+	HGSelectSubmissionByCreator    = `SELECT 1 FROM hg_submission_scope_links FORCE INDEX (idx_hg_submission_creator) WHERE creator_id=? LIMIT 1 FOR SHARE`
+	HGSelectSubmissionByChannel    = `SELECT 1 FROM hg_submission_scope_links FORCE INDEX (idx_hg_submission_channel) WHERE channel_id=? LIMIT 1 FOR SHARE`
+	HGSelectMerchantByRegion       = `SELECT 1 FROM hg_merchant_regions FORCE INDEX (idx_hg_region_merchant) WHERE region_id=? LIMIT 1 FOR SHARE`
+	HGDeleteIAMBusinessScope       = `DELETE FROM iam_scope_resources WHERE scope_type=? AND scope_id=? AND status=0 AND business_verified=1`
+	HGDeleteCreatorSpace           = `DELETE FROM hg_creator_spaces WHERE scope_id=? AND status=0`
+	HGDeleteBusinessOrganization   = `DELETE FROM hg_business_organizations WHERE scope_id=? AND status=0`
+	HGDeleteOperationEnvironment   = `DELETE FROM hg_operation_environments WHERE scope_id=? AND status=0`
+	HGDeleteCrawlerProject         = `DELETE FROM hg_crawler_projects WHERE scope_id=? AND status=0`
+	HGDeleteContentChannel         = `DELETE FROM hg_content_channels WHERE scope_id=? AND status=0`
+	HGDeleteBusinessRegion         = `DELETE FROM hg_business_regions WHERE scope_id=? AND status=0`
+	// 保留最小防重放凭据：保留原登记请求的唯一键，但不保留名称或原作用域键。
+	// !deleted 不是业务或字典编码，且未验证、已停用；不会进入任何候选或业务目录。
+	HGInsertBusinessScopeDeletion = `INSERT INTO iam_scope_resources(scope_type,scope_id,scope_name,status,created_by,request_id,business_verified) VALUES('!deleted',?,'',0,?,?,0)`
+	HGSelectBusinessScopeDeletion = `SELECT 1 FROM iam_scope_resources WHERE scope_type='!deleted' AND scope_id=? LIMIT 1 FOR SHARE`
+)
