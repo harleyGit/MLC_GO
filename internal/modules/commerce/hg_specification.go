@@ -171,7 +171,11 @@ func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttribu
 			label, valid := a.hgLabel(value)
 			if !valid || (a.DataType == "media" && !slices.Contains(d.ImageURLs, value)) ||
 				slices.ContainsFunc(labels, func(existing string) bool { return strings.EqualFold(existing, label) }) {
-				return nil, nil, hgPublishIssue("attributes", "attributes."+a.ID, "请核对属性取值或格式："+a.Name, ErrHGAttributeInvalid)
+				hgMessage := "请核对属性取值或格式：" + a.Name
+				if !valid && a.DataType == "measurement" {
+					hgMessage = fmt.Sprintf("请核对计量属性「%s」：按「数值 单位」填写（例如 6.3 %s），并符合类目规定的单位和范围。", a.Name, a.Unit)
+				}
+				return nil, nil, hgPublishIssue("attributes", "attributes."+a.ID, hgMessage, ErrHGAttributeInvalid)
 			}
 			labels = append(labels, label)
 		}

@@ -147,7 +147,14 @@ func hgError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	legacy := resp.HGErrorResult{Code: code, Message: message}
 	if business != 0 {
-		resp.HGFailError(w, r, status, legacy, hgerrors.Wrap(business, err))
+		hgBusinessErr := hgerrors.Wrap(business, err)
+		var hgField *hgPublishFieldError
+		if (business == hgerrors.HGMallAttributeInvalid || business == hgerrors.HGMallAttributeRequired) && errors.As(err, &hgField) {
+			legacy.Message = hgField.issue.Message
+			resp.HGFailValidationError(w, r, legacy, hgBusinessErr)
+			return
+		}
+		resp.HGFailError(w, r, status, legacy, hgBusinessErr)
 		return
 	}
 	resp.HGFailStatus(w, r, status, legacy)

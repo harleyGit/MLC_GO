@@ -110,6 +110,16 @@ func HGFailError(w http.ResponseWriter, r *http.Request, status int, legacy HGEr
 	hgWriteFailure(w, r, status, legacy, hgerrors.Resolve(err), nil, nil)
 }
 
+// HGFailValidationError 为 400 校验失败使用调用方提供的公开文案；禁止传入原始请求内容或底层错误。
+func HGFailValidationError(w http.ResponseWriter, r *http.Request, legacy HGErrorResult, err error) {
+	hgDefinition := hgerrors.Resolve(err)
+	if hgDefinition.HTTPStatus == http.StatusBadRequest && legacy.Message != "" {
+		hgDefinition.Message = legacy.Message
+	}
+	legacy.Message = hgDefinition.Message
+	hgWriteFailure(w, r, hgDefinition.HTTPStatus, legacy, hgDefinition, nil, nil)
+}
+
 func hgWriteFailure(w http.ResponseWriter, r *http.Request, status int, legacy HGErrorResult, d hgerrors.Definition, details *HGPermissionDetails, legacyData any) {
 	id := hgTraceID(w, r)
 	hgCounters[d.Code].Add(1)
