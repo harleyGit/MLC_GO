@@ -2,6 +2,7 @@ package VideoCommentServicePackage
 
 import (
 	VideoCommentRepositoryPackage "MLC_GO/internal/modules/video_comment/repository"
+	HGUploadPackage "MLC_GO/internal/pkg/upload"
 	"bytes"
 	"context"
 	"errors"
@@ -45,10 +46,11 @@ type hgFakeImageGuard struct{ calls int }
 func (g *hgFakeImageGuard) Allow(context.Context, string, string) error { g.calls++; return nil }
 
 type hgFakeImageAssets struct {
-	reserved bool
-	cleanup  bool
-	asset    VideoCommentRepositoryPackage.HGImageAsset
-	calls    *[]string
+	reserved   bool
+	cleanup    bool
+	asset      VideoCommentRepositoryPackage.HGImageAsset
+	calls      *[]string
+	hgReleased bool
 }
 
 func (a *hgFakeImageAssets) ReserveImageAsset(_ context.Context, asset VideoCommentRepositoryPackage.HGImageAsset, _ int64) error {
@@ -62,6 +64,29 @@ func (a *hgFakeImageAssets) ReserveImageAsset(_ context.Context, asset VideoComm
 func (a *hgFakeImageAssets) ScheduleImageCleanup(context.Context, string, string) error {
 	a.cleanup = true
 	return nil
+}
+
+func (a *hgFakeImageAssets) HGReleaseUnwrittenImage(context.Context, VideoCommentRepositoryPackage.HGImageAsset) error {
+	a.hgReleased = true
+	return nil
+}
+
+func TestHGShortCommentImageAndCollision(t *testing.T) {
+	for _, hgURL := range []string{"/uploads/cm/202601/21/0.png", "http://localhost:8080/uploads/cm/202601/21/0.png", "https://example.test/cm/202601/21/0.png"} {
+		if _, hgErr := hgNormalizeImageURLs([]string{hgURL}); hgErr != nil {
+			t.Fatalf("评论无法引用新图片：%v", hgErr)
+		}
+	}
+	if _, hgErr := hgNormalizeImageURLs([]string{"/uploads/cm/202601/22/0.png"}); !errors.Is(hgErr, ErrInvalidImageURLs) {
+		t.Fatalf("接受了错误分片：%v", hgErr)
+	}
+	hgUploader := &hgFakeCommentImageUploader{url: "https://example.test/cm/202601/21/0.png", err: HGUploadPackage.HGErrUploadObjectExists}
+	hgAssets := &hgFakeImageAssets{}
+	hgService := NewServiceWithImageDependencies(&hgFakeCommentRepository{}, hgUploader, &hgFakeImageGuard{}, hgAssets, 100)
+	_, hgErr := hgService.UploadImage(context.Background(), "test", "203.0.113.8", strings.NewReader("png"), 3, "png")
+	if !errors.Is(hgErr, HGUploadPackage.HGErrUploadObjectExists) || !hgAssets.hgReleased || hgAssets.cleanup {
+		t.Fatalf("同键失败应释放预占且不得安排对象清理：%v", hgErr)
+	}
 }
 
 func TestUploadImageAcceptsOnlyFiveMiBJPEGPngAndWebP(t *testing.T) {

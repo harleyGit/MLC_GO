@@ -35,7 +35,7 @@ type AvatarUploadResult struct {
 // AvatarService 保存站内头像；跨进程并发替换由数据库行锁串行提交，不在写文件时持锁。
 type AvatarService struct {
 	userSvc  *UserService              // 用户资料、归属事务和资料列表缓存。
-	uploader *HGUploadPackage.Uploader // 默认本地头像上传器，只写固定 user 目录。
+	uploader *HGUploadPackage.Uploader // 默认本地头像上传器，使用服务端分配的头像键。
 }
 
 // NewAvatarService 创建头像服务。
@@ -84,7 +84,7 @@ func (s *AvatarService) uploadAvatar(ctx context.Context, userID string, upload 
 	hgDiscardNew, err := s.userSvc.repo.HGSaveUploadedAvatar(ctx, userID, result.FileURL, result.FileName, hgScope)
 	if err != nil {
 		if hgDiscardNew {
-			if hgErr := HGUploadPackage.HGRemoveLocalUploadFile(HGUploadPackage.DefaultUploadDir, HGUploadPackage.HGAvatarUploadDir, result.FileName); hgErr != nil {
+			if hgErr := HGUploadPackage.HGRemoveLocalUploadObject(HGUploadPackage.DefaultUploadDir, result.FilePath); hgErr != nil {
 				logHG.ErrFInfo("未提交的新头像文件回收失败")
 			}
 		}

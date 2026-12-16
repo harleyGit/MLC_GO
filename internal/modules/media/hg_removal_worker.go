@@ -151,8 +151,9 @@ func (s *HGService) hgValidRemoval(hgJob hgRemovalJob) bool {
 		return s.hgLegacyIMCleanup != nil && hgJob.scope == s.hgIMRemovalScope && hgErr == nil &&
 			hgRemovalPairValid(hex.EncodeToString(hgID), hgJob.key, hgJob.second)
 	case hgRemovalAvatar:
+		hgKey := HGUpload.HGAvatarObjectKey(hgJob.id)
 		return hgJob.phase == hgRemovalFile && hgJob.scope == s.hgLocalRemovalScope &&
-			HGUpload.HGAvatarFileNameValid(hgJob.id) && hgJob.key == HGUpload.HGAvatarUploadDir+"/"+hgJob.id && hgJob.second == ""
+			hgKey != "" && hgJob.key == hgKey && hgJob.second == ""
 	default:
 		hgSpec, _, hgErr := hgLegacyImageID(hgJob.source, hgJob.id)
 		if hgErr != nil || s.hgLegacyImages == nil || s.hgLegacyImages.scope != hgJob.scope || hgJob.second != "" {
@@ -214,7 +215,7 @@ func (s *HGService) hgRemoveOriginal(hgCtx context.Context, hgJob hgRemovalJob) 
 		if hgInUse {
 			return HGErrConflict
 		}
-		return HGUpload.HGRemoveLocalUploadFile(HGUpload.DefaultUploadDir, HGUpload.HGAvatarUploadDir, hgJob.id)
+		return HGUpload.HGRemoveLocalUploadObject(HGUpload.DefaultUploadDir, hgJob.key)
 	default:
 		hgSpec := hgLegacyImageSources[hgJob.source]
 		if s.hgLegacyImages.remote != nil {

@@ -159,6 +159,32 @@ func (r *Repository) ScheduleImageCleanup(ctx context.Context, imageID, userID s
 	return nil
 }
 
+// HGReleaseUnwrittenImage 在确认排他写入从未成功时释放预占，防止清理任务删除已存在的图片。
+func (r *Repository) HGReleaseUnwrittenImage(hgCtx context.Context, hgAsset HGImageAsset) error {
+	hgTx, hgErr := r.db.BeginTx(hgCtx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if hgErr != nil {
+		return hgErr
+	}
+	defer hgTx.Rollback()
+
+	// 与预占采用相同的配额行先锁顺序。若登记已变化，回滚配额更新。
+	if _, hgErr = hgTx.ExecContext(hgCtx, SQLQueriesPackage.ReleaseVideoCommentImageQuotaSQL, hgAsset.SizeBytes, hgAsset.SizeBytes, hgAsset.UserID); hgErr != nil {
+		return hgErr
+	}
+	hgResult, hgErr := hgTx.ExecContext(hgCtx, SQLQueriesPackage.HGDeleteUnwrittenCommentImageSQL, hgAsset.ImageID, hgAsset.UserID)
+	if hgErr != nil {
+		return hgErr
+	}
+	hgAffected, hgErr := hgResult.RowsAffected()
+	if hgErr != nil {
+		return hgErr
+	}
+	if hgAffected == 0 {
+		return nil
+	}
+	return hgTx.Commit()
+}
+
 // Create 是一个视频评论创建方法，用于处理用户发表评论、回复评论、上传评论图片，以及更新评论统计数据。它不仅仅是执行一条 INSERT SQL，而是将多个数据库操作放在同一个事务中，保证数据一致性。
 /* 执行流程：
 用户发表评论

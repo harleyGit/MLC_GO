@@ -38,8 +38,8 @@ func (r *UserRepo) HGSaveUploadedAvatar(hgCtx context.Context, hgUserID, hgURL, 
 		if _, hgErr = hgTx.ExecContext(hgCtx, SQL.HGUserAvatarReplaceSQL, hgName, hgScope, hgUserID); hgErr != nil {
 			return true, hgErr
 		}
-		if HGUpload.HGAvatarFileNameValid(hgOldName) && len(hgOldScope) == 64 {
-			_, hgErr = hgTx.ExecContext(hgCtx, SQL.HGAvatarRetireQueueSQL, hgOldName, hgUserID, hgOldScope, HGUpload.HGAvatarUploadDir+"/"+hgOldName)
+		if hgOldKey := HGUpload.HGAvatarObjectKey(hgOldName); hgOldKey != "" && len(hgOldScope) == 64 {
+			_, hgErr = hgTx.ExecContext(hgCtx, SQL.HGAvatarRetireQueueSQL, hgOldName, hgUserID, hgOldScope, hgOldKey)
 		}
 	}
 	if hgErr != nil {

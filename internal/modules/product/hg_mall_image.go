@@ -66,6 +66,9 @@ func (s *HGImageStore) HGUploadImage(ctx context.Context, user, ext string, read
 		_, _ = s.db.ExecContext(cleanup, q.HGMallImageRemoveSQL, target.FileURL, target.FileURL, user)
 	}()
 	if err = s.uploader.UploadFromReaderToKeyContext(ctx, reader, size, target.FilePath, ext); err != nil {
+		if errors.Is(err, HGUploadPackage.HGErrUploadObjectExists) {
+			return "", ErrHGConflict
+		}
 		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = s.uploader.DeleteFileContext(cleanup, target.FilePath)

@@ -21,7 +21,7 @@ const (
 type hgClock func() time.Time
 
 // HGSnowflake 并发安全地生成 41 bit 时间戳、10 bit Worker ID 和 12 bit 序列组成的值。
-// 同一 Worker ID 在任一时刻只能由一个进程持有，否则无法保证分布式唯一性。
+// 同一 Worker ID 在任一时刻只能由一个进程持有，重启或回收节点时不得复用已发号的时间区间。
 type HGSnowflake struct {
 	mu sync.Mutex
 
@@ -31,6 +31,11 @@ type HGSnowflake struct {
 	sequence    uint64
 	maxWait     time.Duration
 	now         hgClock
+}
+
+// HGTimeFromSnowflake 从已验证的 63 位 ID 和发号时使用的 epoch 恢复 UTC 发号时间。
+func HGTimeFromSnowflake(hgEpoch time.Time, hgValue uint64) time.Time {
+	return time.UnixMilli(hgEpoch.UnixMilli() + int64(hgValue>>hgTimestampShift)).UTC()
 }
 
 // NewHGSnowflake 创建 Snowflake 生成器。epoch 必须不晚于当前时间，workerID 范围为 0 到 1023。

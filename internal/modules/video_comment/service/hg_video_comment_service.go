@@ -4,6 +4,7 @@ import (
 	VideoCommentCachePackage "MLC_GO/internal/modules/video_comment/cache"
 	VideoCommentDtoPackage "MLC_GO/internal/modules/video_comment/dto"
 	VideoCommentRepositoryPackage "MLC_GO/internal/modules/video_comment/repository"
+	HGMediaKey "MLC_GO/internal/pkg/media"
 	HGUploadPackage "MLC_GO/internal/pkg/upload"
 	UtilsPackage "MLC_GO/internal/pkg/utils"
 	"bytes"
@@ -66,6 +67,7 @@ type hgCommentImageGuard interface {
 type hgCommentImageAssets interface {
 	ReserveImageAsset(context.Context, VideoCommentRepositoryPackage.HGImageAsset, int64) error
 	ScheduleImageCleanup(context.Context, string, string) error
+	HGReleaseUnwrittenImage(context.Context, VideoCommentRepositoryPackage.HGImageAsset) error
 }
 
 // HGImageUpload 保留公开 URL、内部存储 key 和实际字节数，供资产登记及失败补偿使用。
@@ -281,6 +283,9 @@ func (s *Service) UploadImage(ctx context.Context, userID, sourceIP string, read
 	if err := s.imageUploader.UploadFromReader(ctx, reader, size, ext, upload.StorageKey); err != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
+		if errors.Is(err, HGUploadPackage.HGErrUploadObjectExists) {
+			return VideoCommentDtoPackage.ImageResponse{}, errors.Join(err, s.imageAssets.HGReleaseUnwrittenImage(cleanupCtx, asset))
+		}
 		_ = s.imageAssets.ScheduleImageCleanup(cleanupCtx, asset.ImageID, userID)
 		return VideoCommentDtoPackage.ImageResponse{}, err
 	}
@@ -396,9 +401,12 @@ func hgNormalizeImageURLs(values []string) ([]string, error) {
 			return nil, ErrInvalidImageURLs
 		}
 		cleanedPath := path.Clean(parsed.Path)
-		isLocal := parsed.Scheme == "" && parsed.Host == "" && strings.HasPrefix(cleanedPath, "/uploads/video_comment/")
-		isLocalHTTP := parsed.Scheme == "http" && parsed.Host == "localhost:8080" && strings.HasPrefix(cleanedPath, "/uploads/video_comment/")
-		isCDN := parsed.Scheme == "https" && parsed.Host != "" && strings.HasPrefix(cleanedPath, "/video_comment/")
+		hgLocalKey, hgUnderUploads := strings.CutPrefix(cleanedPath, "/uploads/")
+		hgLocalImage := hgUnderUploads && (strings.HasPrefix(hgLocalKey, "video_comment/") || HGMediaKey.HGImageKeyValid("comment_image", hgLocalKey))
+		isLocal := parsed.Scheme == "" && parsed.Host == "" && hgLocalImage
+		isLocalHTTP := parsed.Scheme == "http" && parsed.Host == "localhost:8080" && hgLocalImage
+		isCDN := parsed.Scheme == "https" && parsed.Host != "" && (strings.HasPrefix(cleanedPath, "/video_comment/") ||
+			HGMediaKey.HGImageKeyValid("comment_image", strings.TrimPrefix(cleanedPath, "/")))
 		if parsed.RawQuery != "" || parsed.Fragment != "" ||
 			(parsed.Scheme == "" && parsed.Host != "") ||
 			cleanedPath != parsed.Path || (!isLocal && !isLocalHTTP && !isCDN) {

@@ -11,6 +11,7 @@ package HGHandlerPackage
 import (
 	HGMiddlewareGroupPackage "MLC_GO/internal/pkg/hg_router"
 	"MLC_GO/internal/pkg/logHG"
+	"MLC_GO/internal/pkg/media"
 	HGMiddlewarePackage "MLC_GO/internal/pkg/middleware"
 	HGResponsePakcage "MLC_GO/internal/response"
 	"context"
@@ -131,19 +132,21 @@ func newBusinessRootHandler(routeCatalogs []HGMiddlewareGroupPackage.HGRouteCata
 	// 浏览器访问 http://localhost:8080/uploads/user/hg_user_xxx.jpg 时，服务读取本地磁盘 `./uploads`目录
 	// `http.FileServer`：读取本地文件；
 	// `http.StripPrefix("/uploads/")`：把 url 中的前缀剥离，文件服务器只找后面的路径。
-	rootMux.Handle("/uploads/", http.StripPrefix("/uploads/", http.FileServer(http.Dir("./uploads"))))
-	// 本地存储使用唯一对象键生成商品衍生图，与对象存储统一缓存语义；错误和目录响应不长期缓存。
-	hgProductVariantsDir := filepath.Join("uploads", "commerce_product_variant")
-	hgProductVariants := http.StripPrefix("/uploads/commerce_product_variant", http.FileServer(http.Dir(hgProductVariantsDir)))
-	rootMux.Handle("GET /uploads/commerce_product_variant/{image}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hgImage := r.PathValue("image")
-		if filepath.Base(hgImage) == hgImage && strings.HasPrefix(hgImage, "hg_commerce_product_variant_") && strings.HasSuffix(hgImage, ".jpg") {
-			hgFile, hgErr := os.Stat(filepath.Join(hgProductVariantsDir, hgImage))
-			if hgErr == nil && hgFile.Mode().IsRegular() {
-				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	hgStaticUploads := http.StripPrefix("/uploads/", http.FileServer(http.Dir("./uploads")))
+	rootMux.Handle("/uploads/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			hgKey := strings.TrimPrefix(r.URL.Path, "/uploads/")
+			hgLegacyName, hgLegacy := strings.CutPrefix(hgKey, "commerce_product_variant/")
+			hgLegacy = hgLegacy && filepath.Base(hgLegacyName) == hgLegacyName &&
+				strings.HasPrefix(hgLegacyName, "hg_commerce_product_variant_") && strings.HasSuffix(hgLegacyName, ".jpg")
+			if hgLegacy || media.HGProductVariantKeyValid(hgKey) {
+				hgFile, hgErr := os.Stat(filepath.Join("uploads", hgKey))
+				if hgErr == nil && hgFile.Mode().IsRegular() {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				}
 			}
 		}
-		hgProductVariants.ServeHTTP(w, r)
+		hgStaticUploads.ServeHTTP(w, r)
 	}))
 
 	// 启动时打印路由清单

@@ -77,7 +77,7 @@ func (s *HGMediaStore) HGUploadProductImage(ctx context.Context, user, purpose, 
 	if err != nil || src.Bounds().Dx() != cfg.Width || src.Bounds().Dy() != cfg.Height {
 		return "", ErrHGInvalid
 	}
-	target, err := s.uploader.PrepareUploadTarget("commerce_product", ext)
+	target, err := s.uploader.PrepareUploadTarget(purpose, ext)
 	if err != nil {
 		return "", ErrHGInvalid
 	}
@@ -88,7 +88,7 @@ func (s *HGMediaStore) HGUploadProductImage(ctx context.Context, user, purpose, 
 		if width >= cfg.Width || media.Info.Variants[width] != "" {
 			continue
 		}
-		resized, err := s.uploader.PrepareUploadTarget("commerce_product_variant", "jpg")
+		resized, err := s.uploader.HGPrepareProductVariant(target.FilePath, width)
 		if err != nil {
 			return "", err
 		}
@@ -99,12 +99,26 @@ func (s *HGMediaStore) HGUploadProductImage(ctx context.Context, user, purpose, 
 	if err = s.hgReserveProductImage(ctx, user, target, media); err != nil {
 		return "", err
 	}
-	if err = s.hgStoreProductImage(ctx, target, ext, raw, src, renditions); err != nil {
+	if hgFailedVariant, hgWriteErr := s.hgStoreProductImage(ctx, target, ext, raw, src, renditions); hgWriteErr != nil {
 		// 保留登记并交给原有的未绑定图清理流程；中途已写入的对象也能安全重试回收。
 		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
+		if errors.Is(hgWriteErr, upload.HGErrUploadObjectExists) {
+			if hgFailedVariant < 0 {
+				_, hgCleanupErr := s.db.ExecContext(cleanup, q.HGCommerceMediaRemovePendingSQL, target.FileURL, target.FileURL, user)
+				return "", errors.Join(ErrHGConflict, hgCleanupErr)
+			}
+			// 写入按 Keys 顺序执行。冲突对象和其后尚未尝试的对象不属于本次清理。
+			media.Keys = media.Keys[:hgFailedVariant]
+			hgMeta, hgMarshalErr := json.Marshal(media)
+			if hgMarshalErr != nil {
+				return "", errors.Join(hgWriteErr, hgMarshalErr)
+			}
+			_, hgCleanupErr := s.db.ExecContext(cleanup, q.HGCommerceAbandonVariantCollisionSQL, hgMeta, target.FileURL, target.FileURL, user)
+			return "", errors.Join(ErrHGConflict, hgCleanupErr)
+		}
 		_, cleanupErr := s.db.ExecContext(cleanup, q.HGCommerceAbandonProductImageSQL, target.FileURL, target.FileURL, user)
-		return "", errors.Join(err, cleanupErr)
+		return "", errors.Join(hgWriteErr, cleanupErr)
 	}
 	if err = hgExactlyOne(s.db.ExecContext(ctx, q.HGCommerceMediaReadySQL, target.FileURL, target.FileURL, user)); err != nil {
 		// Ready 的提交结果可能未知，不能物理删除可能已经被下一次请求绑定的对象。
@@ -143,13 +157,14 @@ func (s *HGMediaStore) hgReserveProductImage(ctx context.Context, user string, t
 	return tx.Commit()
 }
 
-func (s *HGMediaStore) hgStoreProductImage(ctx context.Context, target *upload.UploadTarget, ext string, raw []byte, src image.Image, renditions []hgCommerceRendition) error {
+// hgStoreProductImage 返回写入失败的衍生图下标；原图写入失败返回 -1。
+func (s *HGMediaStore) hgStoreProductImage(ctx context.Context, target *upload.UploadTarget, ext string, raw []byte, src image.Image, renditions []hgCommerceRendition) (int, error) {
 	if err := s.uploader.UploadFromReaderToKeyContext(ctx, bytes.NewReader(raw), int64(len(raw)), target.FilePath, ext); err != nil {
-		return err
+		return -1, err
 	}
-	for _, imageSize := range renditions {
+	for hgIndex, imageSize := range renditions {
 		if err := ctx.Err(); err != nil {
-			return err
+			return hgIndex, err
 		}
 		rect := image.Rect(0, 0, imageSize.width, imageSize.height)
 		resized := image.NewRGBA(rect)
@@ -157,11 +172,11 @@ func (s *HGMediaStore) hgStoreProductImage(ctx context.Context, target *upload.U
 		draw.ApproxBiLinear.Scale(resized, rect, src, src.Bounds(), draw.Over, nil)
 		var encoded bytes.Buffer
 		if err := jpeg.Encode(&encoded, resized, &jpeg.Options{Quality: 85}); err != nil {
-			return err
+			return hgIndex, err
 		}
 		if err := s.uploader.UploadFromReaderToKeyContext(ctx, &encoded, int64(encoded.Len()), imageSize.target.FilePath, "jpg"); err != nil {
-			return err
+			return hgIndex, err
 		}
 	}
-	return nil
+	return 0, nil
 }

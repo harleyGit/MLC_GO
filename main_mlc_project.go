@@ -49,6 +49,7 @@ import (
 	HGMiddlewarePackage "MLC_GO/internal/pkg/middleware"
 	PersistenceSQLPackage "MLC_GO/internal/pkg/mysql"
 	PersistenceRedisPackage "MLC_GO/internal/pkg/redis"
+	HGUploadPackage "MLC_GO/internal/pkg/upload"
 	hgresponse "MLC_GO/internal/response"
 	"context"
 	"errors"
@@ -147,6 +148,9 @@ func loadRuntimeConfig() error {
 	env := ConfigPackage.GetEnv()
 	if err := ConfigPackage.LoadConfig(string(env)); err != nil {
 		return fmt.Errorf("加载配置文件失败, env=%s: %w", env, err)
+	}
+	if err := HGUploadPackage.HGInitImageNaming(); err != nil {
+		return fmt.Errorf("图片命名初始化失败: %w", err)
 	}
 	if err := UserServicePackage.HGConfigureJWTSecret(string(env)); err != nil {
 		return fmt.Errorf("认证服务初始化失败: %w", err)

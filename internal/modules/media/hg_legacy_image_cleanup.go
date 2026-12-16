@@ -2,6 +2,7 @@ package media
 
 import (
 	HGConfig "MLC_GO/internal/pkg/config"
+	HGMediaKey "MLC_GO/internal/pkg/media"
 	SQL "MLC_GO/internal/pkg/mysql/queries"
 	HGUpload "MLC_GO/internal/pkg/upload"
 	HGUtils "MLC_GO/internal/pkg/utils"
@@ -9,6 +10,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -107,19 +109,36 @@ func (s *HGService) hgLockLegacyImage(hgCtx context.Context, hgTx *sql.Tx, hgSpe
 // hgLegacyImageFileName 验证对象键的目录和文件名均属于同一上传用途，返回不含目录的文件名。
 func hgLegacyImageFileName(hgDir, hgKey string) (string, bool) {
 	hgSuffix, hgLocal := strings.CutPrefix(hgKey, hgDir+"/hg_"+hgDir+"_")
-	if !hgLocal || !hgLegacyImageName.MatchString(hgSuffix) {
-		return "", false
+	if hgLocal && hgLegacyImageName.MatchString(hgSuffix) {
+		return "hg_" + hgDir + "_" + hgSuffix, true
 	}
-	return "hg_" + hgDir + "_" + hgSuffix, true
+	var hgValid bool
+	switch hgDir {
+	case "mall_product":
+		hgValid = HGMediaKey.HGImageKeyValid("product_main", hgKey)
+	case "commerce_product":
+		hgValid = HGMediaKey.HGImageKeyValid("product_main", hgKey) ||
+			HGMediaKey.HGImageKeyValid("product_detail", hgKey) || HGMediaKey.HGImageKeyValid("product_sku", hgKey)
+	case "commerce_category":
+		hgValid = HGMediaKey.HGImageKeyValid("product_category", hgKey)
+	}
+	if hgValid {
+		hgName := path.Base(hgKey)
+		switch path.Ext(hgName) {
+		case ".jpg", ".png", ".webp":
+			return hgName, true
+		}
+	}
+	return "", false
 }
 
 // hgRemoveLegacyLocalImage 只在已核对来源目录内移除普通文件；缺少可信目录不能视为文件已删。
 func hgRemoveLegacyLocalImage(hgRootDir, hgDir, hgKey string) error {
-	hgName, hgValid := hgLegacyImageFileName(hgDir, hgKey)
+	_, hgValid := hgLegacyImageFileName(hgDir, hgKey)
 	if !hgValid {
 		return HGErrInvalid
 	}
-	return HGUpload.HGRemoveLocalUploadFile(hgRootDir, hgDir, hgName)
+	return HGUpload.HGRemoveLocalUploadObject(hgRootDir, hgKey)
 }
 
 func hgAuditLegacyCleanup(hgCtx context.Context, hgTx *sql.Tx, hgActor, hgSource, hgID, hgAction string) error {

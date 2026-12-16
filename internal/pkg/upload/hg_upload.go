@@ -2,12 +2,13 @@ package HGUploadPackage
 
 import (
 	"MLC_GO/internal/pkg/logHG"
+	"MLC_GO/internal/pkg/media"
 	"bytes"
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -16,9 +17,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"time"
 )
+
+// HGErrUploadObjectExists 表示排他写入被拒绝，失败方不得删除已有对象。
+var HGErrUploadObjectExists = errors.New("图片对象键已存在")
 
 // region 常量定义
 
@@ -92,7 +95,7 @@ func DefaultConfig() UploadConfig {
 // endregion
 
 // S3StorageDriver 使用 AWS Signature Version 4 访问 S3-compatible 对象存储，不引入额外 SDK。
-// 当前实现会在内存中读取完整 payload 后计算 SHA-256，只适用于调用方有严格大小上限的小对象；评论图片上限为 5 MiB，不得复用于大型视频上传。
+// 当前实现会在内存中读取完整 payload 后计算 SHA-256，只适用于调用方有严格大小上限的图片，不得复用于大型视频上传。
 type S3StorageDriver struct {
 	config S3Config
 	client *http.Client
@@ -167,12 +170,18 @@ func (d *S3StorageDriver) do(ctx context.Context, method, key, contentType strin
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	if method == http.MethodPut && strings.HasPrefix(key, "commerce_product_variant/") {
-		// 衍生图每次使用全新对象键，可在对象存储/CDN和浏览器缓存中安全复用。
-		req.Header.Set("Cache-Control", "public,max-age=31536000,immutable")
-	}
 	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
-	canonicalHeaders := "host:" + req.URL.Host + "\n" + "x-amz-content-sha256:" + payloadHash + "\n" + "x-amz-date:" + req.Header.Get("X-Amz-Date") + "\n"
+	canonicalHeaders := "host:" + req.URL.Host + "\n"
+	if method == http.MethodPut {
+		// 签入条件头，使写入方只能创建新对象；衍生图可使用不可变缓存。
+		req.Header.Set("If-None-Match", "*")
+		signedHeaders = "host;if-none-match;x-amz-content-sha256;x-amz-date"
+		canonicalHeaders += "if-none-match:*\n"
+		if strings.HasPrefix(key, "commerce_product_variant/") || media.HGProductVariantKeyValid(key) {
+			req.Header.Set("Cache-Control", "public,max-age=31536000,immutable")
+		}
+	}
+	canonicalHeaders += "x-amz-content-sha256:" + payloadHash + "\n" + "x-amz-date:" + req.Header.Get("X-Amz-Date") + "\n"
 	canonicalRequest := method + "\n" + req.URL.EscapedPath() + "\n\n" + canonicalHeaders + "\n" + signedHeaders + "\n" + payloadHash
 	date := now.Format("20060102")
 	scope := date + "/" + d.config.Region + "/s3/aws4_request"
@@ -190,6 +199,9 @@ func (d *S3StorageDriver) do(ctx context.Context, method, key, contentType strin
 	defer resp.Body.Close()
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
+	}
+	if method == http.MethodPut && (resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusConflict) {
+		return HGErrUploadObjectExists
 	}
 	errorBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	return fmt.Errorf("s3 request failed: status=%d body=%q", resp.StatusCode, strings.TrimSpace(string(errorBody)))
@@ -218,49 +230,6 @@ type UploadTarget struct {
 	FileName string
 	FilePath string
 	FileURL  string
-}
-
-// endregion
-
-// region 文件名生成器
-
-// FileNameGenerator 文件名生成器。
-type FileNameGenerator struct {
-	// counter 持有一个无符号 64 位自增计数器 counter，用来提供自增序列号，确保在高并发上传时生成的文件名唯一性。使用 atomic 包的原子操作来保证线程安全。
-	counter uint64
-}
-
-// globalGenerator 全局文件名生成器。
-// 全局单例指针，整个程序只用这一个计数器实例，保证全局自增有序。
-var globalGenerator = &FileNameGenerator{}
-
-// GenerateFileName 生成文件名：hg_模块名+年月日时分秒+序号.图片格式
-// 示例：hg_user_20260505183045123456789_000001_ab12cd34ef56abcd.jpg
-func GenerateFileName(moduleName string, ext string) string {
-	generator := globalGenerator
-
-	// seq 全局唯一递增数字，每次调用 + 1
-	// atomic.AddUint64：原子自增；多协程并发上传时，不加锁也能安全对 counter+1，不会出现并发重复序号。
-	seq := atomic.AddUint64(&generator.counter, 1)
-
-	// 纳秒时间、原子序号和随机后缀共同避免高并发下文件名冲突。
-	now := time.Now()
-	// timeStr
-	// 20060102150405 Go 标准时间模板 → 年月日时分秒
-	// now.Nanosecond() 9 位纳秒，补零到 9 位
-	timeStr := now.Format("20060102150405") + fmt.Sprintf("%09d", now.Nanosecond())
-	// randomStr 自定义函数，生成 8 位十六进制随机字符串，增加随机熵，进一步杜绝极端冲突。
-	randomStr := newRandomHex(8)
-
-	// 清理模块名
-	moduleName = sanitizePathPart(moduleName)
-	ext = strings.ToLower(strings.TrimPrefix(ext, "."))
-
-	// 生成文件名
-	// seq%1000000： 自增数字很大（uint64 可到上亿），直接拼接字符串太长；
-	// 对 1000000 取模，只保留6 位数字，缩短文件名长度，冲突概率几乎不变。%06d 不足 6 位前面补 0，保证长度统一。
-	// 模板拆分：hg_{模块名}_{时间纳秒串}_{6位自增序号}_{8位随机串}.后缀
-	return fmt.Sprintf("hg_%s_%s_%06d_%s.%s", moduleName, timeStr, seq%1000000, randomStr, ext)
 }
 
 // endregion
@@ -323,6 +292,9 @@ func (d *LocalStorageDriver) UploadStream(reader io.Reader, key string, contentT
 	// os.O_WRONLY：只写；os.O_CREATE：如果文件不存在则创建；os.O_EXCL：如果文件已存在则返回错误。
 	// err: 文件已存在：O_EXCL 触发 file exists 错误;目录不存在、磁盘满、权限不足等也会报错
 	file, err := os.OpenFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if errors.Is(err, os.ErrExist) {
+		return "", errors.Join(HGErrUploadObjectExists, err)
+	}
 	if err != nil {
 		return "", fmt.Errorf("open file failed: %w", err)
 	}
@@ -520,23 +492,22 @@ func (u *Uploader) UploadFromBytes(data []byte, moduleName string, ext string) (
 		return nil, err
 	}
 
-	// 3. 生成文件名和对象键
-	fileName := GenerateFileName(moduleName, ext)
-	moduleName = sanitizePathPart(moduleName)
-	key := fmt.Sprintf("%s/%s", moduleName, fileName)
+	target, err := u.PrepareUploadTarget(moduleName, ext)
+	if err != nil {
+		return nil, err
+	}
 
-	// 4. 确定 Content-Type
+	// 根据已经过内容校验的扩展名确定 Content-Type。
 	contentType := getContentType(ext)
 
-	// 5. 上传到存储
-	fileURL, err := u.storage.Upload(data, key, contentType)
+	fileURL, err := u.storage.Upload(data, target.FilePath, contentType)
 	if err != nil {
 		return nil, fmt.Errorf("upload failed: %w", err)
 	}
 
 	return &UploadResult{
-		FileName: fileName,
-		FilePath: key,
+		FileName: target.FileName,
+		FilePath: target.FilePath,
 		FileURL:  fileURL,
 		FileSize: int64(len(data)),
 		IsNew:    true,
@@ -546,18 +517,6 @@ func (u *Uploader) UploadFromBytes(data []byte, moduleName string, ext string) (
 // UploadFromReader 从流上传文件，调用方需传入已限制大小的 reader 和准确 size。
 func (u *Uploader) UploadFromReader(reader io.Reader, size int64, moduleName string, ext string) (*UploadResult, error) {
 	return u.UploadFromReaderContext(context.Background(), reader, size, moduleName, ext)
-}
-
-// PrepareUploadTarget 只生成对象键和 URL，不执行存储 I/O。
-func (u *Uploader) PrepareUploadTarget(moduleName, ext string) (*UploadTarget, error) {
-	ext = normalizeExt(ext)
-	if !u.isAllowedType(ext) {
-		return nil, fmt.Errorf("file type %s not allowed", ext)
-	}
-	moduleName = sanitizePathPart(moduleName)
-	fileName := GenerateFileName(moduleName, ext)
-	key := fmt.Sprintf("%s/%s", moduleName, fileName)
-	return &UploadTarget{FileName: fileName, FilePath: key, FileURL: u.storage.GetURL(key)}, nil
 }
 
 // UploadFromReaderContext 在已有大小上限和内容检测基础上，把取消信号传递给支持 context 的存储驱动。
@@ -726,47 +685,6 @@ func normalizeExt(ext string) string {
 	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ext), "."))
 }
 
-// sanitizePathPart 清理路径片段，避免模块名携带路径穿越字符。
-// 清洗业务模块名，过滤 / \ : * ? " < > | 等非法路径字符，防止目录穿越、非法文件名。
-//
-//	@param value 模块名
-//	@return string
-func sanitizePathPart(value string) string {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return "default"
-	}
-
-	// strings.Builder 是 Go 官方推荐的高性能字符串拼接工具，用来替代频繁 + 拼接字符串。底层是可变字节数组，减少内存拷贝，适合循环内逐字符组装字符串。
-	var builder strings.Builder
-	// 预分配内存，提前告知 Builder 最终大概需要多少字节空间。
-	// 	len(value)：原始字符串 value 的字节长度；
-	// 	Grow 会一次性申请对应容量，避免循环写入时频繁扩容、复制内存，提升性能。
-	builder.Grow(len(value))
-	// 遍历字符串 value 里的每一个 Unicode 字符（rune），逐个处理
-	for _, r := range value {
-		switch {
-		case r >= 'a' && r <= 'z':
-			// 把这个小写字母写入 builder 缓存，保留下来
-			builder.WriteRune(r)
-		case r >= 'A' && r <= 'Z':
-			builder.WriteRune(r)
-		case r >= '0' && r <= '9':
-			builder.WriteRune(r)
-		case r == '_' || r == '-':
-			builder.WriteRune(r)
-		default:
-			builder.WriteByte('_')
-		}
-	}
-
-	cleaned := strings.Trim(builder.String(), "_")
-	if cleaned == "" {
-		return "default"
-	}
-	return cleaned
-}
-
 // validateImageContentType 校验文件真实内容类型，避免只按扩展名放行伪图片。
 func validateImageContentType(data []byte, ext string) error {
 	if len(data) == 0 {
@@ -787,15 +705,6 @@ func validateImageContentType(data []byte, ext string) error {
 		return fmt.Errorf("image content type %s does not match extension %s", contentType, ext)
 	}
 	return nil
-}
-
-// newRandomHex 生成随机十六进制后缀；随机源异常时回退到纳秒时间，避免上传主流程中断。
-func newRandomHex(size int) string {
-	buf := make([]byte, size)
-	if _, err := rand.Read(buf); err != nil {
-		return fmt.Sprintf("%x", time.Now().UnixNano())
-	}
-	return hex.EncodeToString(buf)
 }
 
 // getContentType 根据扩展名获取 Content-Type。

@@ -69,11 +69,13 @@ ON DUPLICATE KEY UPDATE like_count = GREATEST(like_count + ?, 0), dislike_count 
 	DeleteVideoCommentReplyDirtySQL  = `DELETE FROM video_comment_reply_dirty WHERE root_comment_id = ? AND shard_id = ? AND revision = ?`
 	RequeueVideoCommentReplyDirtySQL = `UPDATE video_comment_reply_dirty SET updated_at = CURRENT_TIMESTAMP(6) WHERE root_comment_id = ? AND shard_id = ? AND revision <> ?`
 
-	EnsureVideoCommentImageQuotaSQL        = `INSERT INTO video_comment_image_quotas (user_id, used_bytes, asset_count) VALUES (?, 0, 0) ON DUPLICATE KEY UPDATE user_id = VALUES(user_id)`
-	ReserveVideoCommentImageQuotaSQL       = `UPDATE video_comment_image_quotas SET used_bytes = used_bytes + ?, asset_count = asset_count + 1 WHERE user_id = ? AND used_bytes + ? <= ?`
-	ReleaseVideoCommentImageQuotaSQL       = `UPDATE video_comment_image_quotas SET used_bytes = IF(used_bytes >= ?, used_bytes - ?, 0), asset_count = IF(asset_count > 0, asset_count - 1, 0) WHERE user_id = ?`
-	InsertVideoCommentImageAssetSQL        = `INSERT INTO video_comment_images (image_id, user_id, storage_key, image_url, size_bytes, content_type, status) VALUES (?, ?, ?, ?, ?, ?, 'pending')`
-	ScheduleVideoCommentImageCleanupSQL    = `UPDATE video_comment_images SET status = 'delete_pending', delete_after = CURRENT_TIMESTAMP(6) WHERE image_id = ? AND user_id = ? AND status = 'pending'`
+	EnsureVideoCommentImageQuotaSQL     = `INSERT INTO video_comment_image_quotas (user_id, used_bytes, asset_count) VALUES (?, 0, 0) ON DUPLICATE KEY UPDATE user_id = VALUES(user_id)`
+	ReserveVideoCommentImageQuotaSQL    = `UPDATE video_comment_image_quotas SET used_bytes = used_bytes + ?, asset_count = asset_count + 1 WHERE user_id = ? AND used_bytes + ? <= ?`
+	ReleaseVideoCommentImageQuotaSQL    = `UPDATE video_comment_image_quotas SET used_bytes = IF(used_bytes >= ?, used_bytes - ?, 0), asset_count = IF(asset_count > 0, asset_count - 1, 0) WHERE user_id = ?`
+	InsertVideoCommentImageAssetSQL     = `INSERT INTO video_comment_images (image_id, user_id, storage_key, image_url, size_bytes, content_type, status) VALUES (?, ?, ?, ?, ?, ?, 'pending')`
+	ScheduleVideoCommentImageCleanupSQL = `UPDATE video_comment_images SET status = 'delete_pending', delete_after = CURRENT_TIMESTAMP(6) WHERE image_id = ? AND user_id = ? AND status = 'pending'`
+	// 用唯一 image_id 移除本次排他写入未成功的预占；与同一事务内的用户配额释放配对，不触碰存储。
+	HGDeleteUnwrittenCommentImageSQL       = `DELETE FROM video_comment_images WHERE image_id = ? AND user_id = ? AND status = 'pending'`
 	SelectVideoCommentImageForAttachSQL    = `SELECT image_id FROM video_comment_images WHERE image_url_hash = UNHEX(SHA2(?, 256)) AND image_url = ? AND user_id = ? AND status = 'pending' LIMIT 1 FOR UPDATE`
 	AttachVideoCommentImageSQL             = `UPDATE video_comment_images SET status = 'attached', comment_id = ?, attached_at = CURRENT_TIMESTAMP(6) WHERE image_id = ? AND user_id = ? AND status = 'pending'`
 	MarkVideoCommentImagesDeletePendingSQL = `UPDATE video_comment_images SET status = 'delete_pending', delete_after = CURRENT_TIMESTAMP(6) WHERE comment_id = ? AND status = 'attached'`

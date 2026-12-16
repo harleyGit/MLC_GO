@@ -62,6 +62,9 @@ func (s *HGMediaStore) HGUpload(ctx context.Context, user, ext string, reader io
 		_, _ = s.db.ExecContext(cleanup, q.HGCommerceMediaRemovePendingSQL, target.FileURL, target.FileURL, user)
 	}()
 	if err = s.uploader.UploadFromReaderToKeyContext(ctx, reader, size, target.FilePath, ext); err != nil {
+		if errors.Is(err, upload.HGErrUploadObjectExists) {
+			return "", ErrHGConflict
+		}
 		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = s.uploader.DeleteFileContext(cleanup, target.FilePath)
@@ -117,6 +120,9 @@ func (s *HGMediaStore) HGUploadCategory(ctx context.Context, user, ext string, r
 		_, _ = s.db.ExecContext(cleanup, q.HGCommerceCategoryMediaRemovePendingSQL, target.FileURL, target.FileURL, user)
 	}()
 	if err = s.uploader.UploadFromReaderToKeyContext(ctx, reader, size, target.FilePath, ext); err != nil {
+		if errors.Is(err, upload.HGErrUploadObjectExists) {
+			return "", ErrHGConflict
+		}
 		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = s.uploader.DeleteFileContext(cleanup, target.FilePath)

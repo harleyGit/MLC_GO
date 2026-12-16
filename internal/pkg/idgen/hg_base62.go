@@ -4,6 +4,16 @@ import "fmt"
 
 const hgBase62Alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
+// HGEncodeBase62 将无符号整数无损编码为 1–11 个区分大小写的字符。
+func HGEncodeBase62(hgValue uint64) string {
+	return hgEncodeBase62(hgValue)
+}
+
+// HGDecodeBase62 解析规范的 Base62 编码，拒绝非法字符、前导零和溢出。
+func HGDecodeBase62(hgValue string) (uint64, error) {
+	return hgDecodeBase62(hgValue)
+}
+
 func hgEncodeBase62(value uint64) string {
 	if value == 0 {
 		return "0"

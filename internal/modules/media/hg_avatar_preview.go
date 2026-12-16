@@ -11,19 +11,18 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
+	"path"
 	"strconv"
 	"strings"
 	"time"
 )
 
-const hgLegacyAvatarDir = HGUpload.HGAvatarUploadDir // 只打开上传器固定目录。
-
 // hgLegacyAvatarFileName 同时用于盘点和预览，解析本地引用但不读取外链或返回完整 URL。
 func hgLegacyAvatarFileName(hgAvatarURL string) string {
 	hgLocalPath := strings.TrimPrefix(hgAvatarURL, HGUpload.DefaultConfig().BaseURL)
-	hgName, hgLocal := strings.CutPrefix(hgLocalPath, "/uploads/"+hgLegacyAvatarDir+"/")
-	if !hgLocal || !HGUpload.HGAvatarFileNameValid(hgName) {
+	hgKey, hgLocal := strings.CutPrefix(hgLocalPath, "/uploads/")
+	hgName := path.Base(hgKey)
+	if !hgLocal || hgKey == "" || HGUpload.HGAvatarObjectKey(hgName) != hgKey {
 		return ""
 	}
 	return hgName
@@ -72,30 +71,23 @@ func (h *HGHandler) hgAdminAvatarPreview(w http.ResponseWriter, r *http.Request)
 
 // hgOpenLegacyAvatar 只读打开上传目录内的普通图片；用同一文件描述符验证并返回有界内容。
 func hgOpenLegacyAvatar(hgUploadsDir, hgName string) (*os.File, string, int64, error) {
-	if !HGUpload.HGAvatarFileNameValid(hgName) {
+	hgKey := HGUpload.HGAvatarObjectKey(hgName)
+	if hgKey == "" {
 		return nil, "", 0, HGErrNotFound
 	}
-	hgRoot, hgErr := os.OpenRoot(hgUploadsDir)
+	hgParent, hgFileName, hgErr := HGUpload.HGOpenLocalUploadParent(hgUploadsDir, hgKey)
 	if hgErr != nil {
 		return nil, "", 0, hgErr
 	}
-	defer hgRoot.Close()
-	hgDirInfo, hgErr := hgRoot.Lstat(hgLegacyAvatarDir)
-	if hgErr != nil {
-		return nil, "", 0, hgErr
-	}
-	if !hgDirInfo.IsDir() {
-		return nil, "", 0, HGErrNotFound
-	}
-	hgRel := filepath.Join(hgLegacyAvatarDir, hgName)
-	hgInfo, hgErr := hgRoot.Lstat(hgRel)
+	defer hgParent.Close()
+	hgInfo, hgErr := hgParent.Lstat(hgFileName)
 	if hgErr != nil {
 		return nil, "", 0, hgErr
 	}
 	if !hgInfo.Mode().IsRegular() {
 		return nil, "", 0, HGErrNotFound
 	}
-	hgFile, hgErr := hgRoot.Open(hgRel)
+	hgFile, hgErr := hgParent.Open(hgFileName)
 	if hgErr != nil {
 		return nil, "", 0, hgErr
 	}

@@ -57,6 +57,7 @@ func TestHGAvatarPreviewReadsOnlyCurrentManagedFilesWithBothPermissions(t *testi
 		hgLink    = "hg_user_20260101120000_003.png"
 		hgInvalid = "hg_user_20260101120000_004.png"
 		hgLarge   = "hg_user_20260101120000_005.png"
+		hgShort   = "ua/202601/21/0.png" // 2026 年 Epoch 上的 ID 0 及其 CRC32 分片。
 	)
 	t.Chdir(t.TempDir())
 	hgDir := filepath.Join("uploads", "user") // 每个测试只访问隔离的合成头像目录。
@@ -68,6 +69,13 @@ func TestHGAvatarPreviewReadsOnlyCurrentManagedFilesWithBothPermissions(t *testi
 		t.Fatal(hgErr)
 	}
 	if hgErr := os.WriteFile(filepath.Join(hgDir, hgName), hgImage.Bytes(), 0600); hgErr != nil {
+		t.Fatal(hgErr)
+	}
+	hgShortPath := filepath.Join("uploads", hgShort)
+	if hgErr := os.MkdirAll(filepath.Dir(hgShortPath), 0700); hgErr != nil {
+		t.Fatal(hgErr)
+	}
+	if hgErr := os.WriteFile(hgShortPath, hgImage.Bytes(), 0600); hgErr != nil {
 		t.Fatal(hgErr)
 	}
 	if hgErr := os.Symlink(hgName, filepath.Join(hgDir, hgLink)); hgErr != nil {
@@ -112,6 +120,8 @@ func TestHGAvatarPreviewReadsOnlyCurrentManagedFilesWithBothPermissions(t *testi
 		{"拒绝伪图片", hgAdmin, hgBoth, "avatar_id=12", "/uploads/user/" + hgInvalid, true, 404},
 		{"拒绝超出上限", hgAdmin, hgBoth, "avatar_id=12", "/uploads/user/" + hgLarge, true, 404},
 		{"双权限预览其他用户头像", hgAdmin, hgBoth, "avatar_id=12", "http://localhost:8080/uploads/user/" + hgName, true, 200},
+		{"双权限预览短名头像", hgAdmin, hgBoth, "avatar_id=12", "http://localhost:8080/uploads/" + hgShort, true, 200},
+		{"拒绝错误分片的头像地址", hgAdmin, hgBoth, "avatar_id=12", "/uploads/ua/202601/22/0.png", true, 404},
 	} {
 		t.Run(hgCase.name, func(t *testing.T) {
 			hgDB, hgMock := hgMockDB(t)

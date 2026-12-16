@@ -57,6 +57,9 @@ const (
 	HGCommerceReserveProductImageSQL = `INSERT INTO commerce_media(user_id,image_url,storage_key,status,image_meta) VALUES(?,?,?,0,?)`
 	HGCommerceAbandonProductImageSQL = `UPDATE commerce_media SET status=3
 		WHERE image_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=0`
+	// 用唯一 URL 哈希定位失败的原图预占；原子移出发生冲突的派生键，避免后续清理误删已有对象。
+	HGCommerceAbandonVariantCollisionSQL = `UPDATE commerce_media SET status=3,image_meta=?
+		WHERE image_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=0`
 	// 新工作台兼容 50 张详情图和 10 张轮播图，仍使用用户及 ID 的复合索引。
 	HGCommerceWorkspaceUnusedImagesSQL = `SELECT image_url FROM commerce_media WHERE user_id=? AND status IN (1,3) ORDER BY id DESC LIMIT 100`
 	HGCommerceWorkspaceImageQuotaSQL   = `SELECT COUNT(*) FROM commerce_media WHERE user_id=? AND status IN (0,1,3)`
