@@ -46,6 +46,7 @@ const (
 	  WHERE asset_id=? AND status='deleted' FOR UPDATE`
 
 	// 头像替换使用 users.user_id 唯一键先行串行化；有且只有本接口写入头像的归属关系。
+	// 已有 file_name 保存裸文件名；新记录保存服务端对象键，沿用原列和唯一索引。
 	HGUserAvatarLockSQL     = `SELECT id FROM users WHERE user_id=? FOR UPDATE`
 	HGUserUploadedAvatarSQL = `SELECT file_name,storage_scope FROM user_avatar_uploads WHERE owner_id=? FOR UPDATE`
 	HGUserAvatarSaveSQL     = `UPDATE users SET avatar_url=? WHERE id=?`
@@ -54,7 +55,7 @@ const (
 	HGAvatarRetireQueueSQL  = `INSERT INTO media_removal_jobs
 	  (source,resource_id,actor_id,storage_scope,object_key,phase,execute_after)
 	  VALUES ('retired_avatar',?,?,?,?,'file',NOW(3))`
-	// 受信文件名唯一键和上传者主键各点查一次；在用上传登记或被重新选为本人资料头像时不物理删除。
+	// 按登记的文件定位唯一索引和上传者主键各点查一次；仍在用时不物理删除。
 	HGAvatarRetiredInUseSQL = `SELECT EXISTS(SELECT 1 FROM user_avatar_uploads WHERE file_name=? LIMIT 1)
 	  OR EXISTS(SELECT 1 FROM users WHERE user_id=? AND avatar_url IN (?,?) LIMIT 1)`
 )

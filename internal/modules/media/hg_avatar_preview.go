@@ -17,15 +17,22 @@ import (
 	"time"
 )
 
-// hgLegacyAvatarFileName 同时用于盘点和预览，解析本地引用但不读取外链或返回完整 URL。
-func hgLegacyAvatarFileName(hgAvatarURL string) string {
+// hgAvatarKeyFromLocalURL 解析已保存的站内引用，拒绝外链和非规范头像键。
+func hgAvatarKeyFromLocalURL(hgAvatarURL string) string {
 	hgLocalPath := strings.TrimPrefix(hgAvatarURL, HGUpload.DefaultConfig().BaseURL)
 	hgKey, hgLocal := strings.CutPrefix(hgLocalPath, "/uploads/")
-	hgName := path.Base(hgKey)
-	if !hgLocal || hgKey == "" || HGUpload.HGAvatarObjectKey(hgName) != hgKey {
+	if !hgLocal || !HGUpload.HGAvatarObjectKeyValid(hgKey) {
 		return ""
 	}
-	return hgName
+	return hgKey
+}
+
+// hgLegacyAvatarFileName 为盘点提取文件名；对象键不随盘点结果返回。
+func hgLegacyAvatarFileName(hgAvatarURL string) string {
+	if hgKey := hgAvatarKeyFromLocalURL(hgAvatarURL); hgKey != "" {
+		return path.Base(hgKey)
+	}
+	return ""
 }
 
 // hgAdminAvatarPreview 通过已鉴权的预览请求返回单张头像字节，不签发或暴露对象 URL。
@@ -54,7 +61,7 @@ func (h *HGHandler) hgAdminAvatarPreview(w http.ResponseWriter, r *http.Request)
 		hgFail(w, r, hgErr)
 		return
 	}
-	hgFile, hgMIME, hgSize, hgErr := hgOpenLegacyAvatar(HGUpload.DefaultUploadDir, hgLegacyAvatarFileName(hgAvatarURL))
+	hgFile, hgMIME, hgSize, hgErr := hgOpenLegacyAvatar(HGUpload.DefaultUploadDir, hgAvatarKeyFromLocalURL(hgAvatarURL))
 	if errors.Is(hgErr, HGErrNotFound) || errors.Is(hgErr, os.ErrNotExist) {
 		HGResponse.HGFailStatus(w, r, http.StatusNotFound, HGResponse.FileNotFound)
 		return
@@ -70,9 +77,8 @@ func (h *HGHandler) hgAdminAvatarPreview(w http.ResponseWriter, r *http.Request)
 }
 
 // hgOpenLegacyAvatar 只读打开上传目录内的普通图片；用同一文件描述符验证并返回有界内容。
-func hgOpenLegacyAvatar(hgUploadsDir, hgName string) (*os.File, string, int64, error) {
-	hgKey := HGUpload.HGAvatarObjectKey(hgName)
-	if hgKey == "" {
+func hgOpenLegacyAvatar(hgUploadsDir, hgKey string) (*os.File, string, int64, error) {
+	if !HGUpload.HGAvatarObjectKeyValid(hgKey) {
 		return nil, "", 0, HGErrNotFound
 	}
 	hgParent, hgFileName, hgErr := HGUpload.HGOpenLocalUploadParent(hgUploadsDir, hgKey)

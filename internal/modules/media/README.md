@@ -10,7 +10,7 @@
 
 ## 服务端图片命名
 
-使用共享上传器的头像、视频封面、评论和商城图片采用 `scene/yyyyMM/shard/{Base62ID}.{ext}`，年月按 UTC，分片为 Base62 ID 的 CRC32 模 256。商品衍生图在同目录下共用原图 ID，文件名追加 `_w{实际宽度}.jpg`。历史对象键保持可读；媒体隔离直传仍使用上面的审核协议。
+使用共享上传器的头像、视频封面、评论和商城图片采用 `scene/shard/{Base62ID}.{ext}`，分片为 Base62 ID 的 CRC32 模 256（`00` 至 `ff`）。只在写入时按需创建目录。商品衍生图在同目录下共用原图 ID，文件名追加 `_w{实际宽度}.jpg`。历史对象键（含年月格式）保持可读；媒体隔离直传仍使用上面的审核协议。
 
 生成器沿用 `id_generator.worker_id` / `ID_GENERATOR_WORKER_ID`（`0–1023`）；生产环境必填环境变量。多实例须使用不同节点号，重启或回收节点时不得复用已发号的时间区间。目前无跨进程租约或持久化时间高水位。上线前在获准环境审查评论图库的 `000114_image_storage_key_case_sensitive`，并验证上传桶支持带签名的 `If-None-Match: *`。本地存储应使用区分大小写的卷。
 
@@ -42,7 +42,7 @@ API Guard 目前只支持固定路径；变更为文档示例中的 `{id}` 路�
 - 例如 `GET /api/v1/media/admin/assets/list?kind=image&purpose=user_avatar&cursor=&limit=20`。列表 `scene` 是可传回 `purpose` 的场景编码，响应中旧记录的 `purpose` 保留原值。换种类或场景时须用空游标从首页开始，同一组筛选内将 `next_cursor` 原样回传。只按种类筛选并包含新增来源时传 `purpose=`；省略该参数的旧客户端仍取得原有来源，旧游标仍有效。
 - `user_avatar` 同时查询新媒体和 `users` 中已保存的当前头像，不枚举用户换下的旧头像。本人资料头像仍为 `legacy_avatar`，会标记 `owned_by_me: true`；识别到系统本地上传文件时附带 `file_name`，不返回 URL。其他用户不返回这两个字段，外链不返回文件名。`product_main` 同时查询新媒体、M 币和人民币商家图片登记；`category_image` 查询商城类目图片登记。视频与 IM 旧资源按其确定的场景归类。旧记录按各自来源主键倒序，不是跨来源的上传时间排序；未保存的本地选图不会出现在列表。
 - 场景与种类在分页前生效。部署场景筛选前，在获准环境应用 `000104_media_inventory_purpose`，先建 `(purpose,asset_id)` 和 `(purpose,media_kind,asset_id)` 索引再部署应用。新增索引会增加资产写入成本；需核对磁盘、建索引期间的写入延迟和复制积压。不回填、迁移或公开旧文件，除独立站内头像预览外，旧记录仍只能看元数据。
-- `avatar_preview_available` 与新媒体的 `preview_available` 独立，只表示头像预览入口已注册。点击时按 `users.id` 点查当前引用，只读取历史 `uploads/user` 或新 `uploads/ua/{yyyyMM}/{shard}` 下受支持的普通图片；拒绝外链、链接文件和其他上传目录。无头像、文件丢失或不符合要求返回 `404`。
+- `avatar_preview_available` 与新媒体的 `preview_available` 独立，只表示头像预览入口已注册。点击时按 `users.id` 点查当前引用，只读取 `uploads/ua/{shard}`、历史 `uploads/user` 或 `uploads/ua/{yyyyMM}/{shard}` 下受支持的普通图片；拒绝外链、链接文件和其他上传目录。无头像、文件丢失或不符合要求返回 `404`。新头像在上传归属中登记对象键，已有文件名登记仍按历史路径回收。
 - 列表 `reference_status` 为 `referenced`、`unreferenced` 或 `unknown`，只按当前返回页面至多 50 个主键对各自权威关联做有界批查，不从列表返回文件路径、聊天会话或他人的账号。查询失败、无历史登记或无法确认时保留 `unknown`。引用不是预约删除的限制；归属、资源状态和原件位置由写入入口复核。
 - 预约返回 `status: "deleting"`。列表 `deletion_pending: true` 独立于原 `status`，期间可继续使用媒体，`undo_until_ms` 为尚可撤销时的截止。旧来源撤销成功返回 `status: "restored"`；新媒体返回实际 `ready` 或 `failed`。新版客户端预约传 `schedule_only: true` 使旧服务拒绝请求，避免滚动期间调到旧同步接口；旧客户端不认识预约响应，应先升级全部后端后再启用新版 UI。
 

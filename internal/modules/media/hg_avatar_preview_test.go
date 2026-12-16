@@ -57,7 +57,8 @@ func TestHGAvatarPreviewReadsOnlyCurrentManagedFilesWithBothPermissions(t *testi
 		hgLink    = "hg_user_20260101120000_003.png"
 		hgInvalid = "hg_user_20260101120000_004.png"
 		hgLarge   = "hg_user_20260101120000_005.png"
-		hgShort   = "ua/202601/21/0.png" // 2026 年 Epoch 上的 ID 0 及其 CRC32 分片。
+		hgMonthly = "ua/202601/21/0.png" // 2026 年 Epoch 上的 ID 0 及其 CRC32 分片。
+		hgShort   = "ua/b7/1.png"        // 无年月目录的 ID 1；不存在对应的历史对象。
 	)
 	t.Chdir(t.TempDir())
 	hgDir := filepath.Join("uploads", "user") // 每个测试只访问隔离的合成头像目录。
@@ -71,12 +72,14 @@ func TestHGAvatarPreviewReadsOnlyCurrentManagedFilesWithBothPermissions(t *testi
 	if hgErr := os.WriteFile(filepath.Join(hgDir, hgName), hgImage.Bytes(), 0600); hgErr != nil {
 		t.Fatal(hgErr)
 	}
-	hgShortPath := filepath.Join("uploads", hgShort)
-	if hgErr := os.MkdirAll(filepath.Dir(hgShortPath), 0700); hgErr != nil {
-		t.Fatal(hgErr)
-	}
-	if hgErr := os.WriteFile(hgShortPath, hgImage.Bytes(), 0600); hgErr != nil {
-		t.Fatal(hgErr)
+	for _, hgKey := range []string{hgMonthly, hgShort} {
+		hgPath := filepath.Join("uploads", hgKey)
+		if hgErr := os.MkdirAll(filepath.Dir(hgPath), 0700); hgErr != nil {
+			t.Fatal(hgErr)
+		}
+		if hgErr := os.WriteFile(hgPath, hgImage.Bytes(), 0600); hgErr != nil {
+			t.Fatal(hgErr)
+		}
 	}
 	if hgErr := os.Symlink(hgName, filepath.Join(hgDir, hgLink)); hgErr != nil {
 		t.Fatal(hgErr)
@@ -121,6 +124,8 @@ func TestHGAvatarPreviewReadsOnlyCurrentManagedFilesWithBothPermissions(t *testi
 		{"拒绝超出上限", hgAdmin, hgBoth, "avatar_id=12", "/uploads/user/" + hgLarge, true, 404},
 		{"双权限预览其他用户头像", hgAdmin, hgBoth, "avatar_id=12", "http://localhost:8080/uploads/user/" + hgName, true, 200},
 		{"双权限预览短名头像", hgAdmin, hgBoth, "avatar_id=12", "http://localhost:8080/uploads/" + hgShort, true, 200},
+		{"双权限预览历史年月目录头像", hgAdmin, hgBoth, "avatar_id=12", "/uploads/" + hgMonthly, true, 200},
+		{"不使用另一布局的同名文件", hgAdmin, hgBoth, "avatar_id=12", "/uploads/ua/21/0.png", true, 404},
 		{"拒绝错误分片的头像地址", hgAdmin, hgBoth, "avatar_id=12", "/uploads/ua/202601/22/0.png", true, 404},
 	} {
 		t.Run(hgCase.name, func(t *testing.T) {

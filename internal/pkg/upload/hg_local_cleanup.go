@@ -19,19 +19,41 @@ var hgAvatarName = regexp.MustCompile(`^hg_user_(?:[0-9]{23}_[0-9]{6}_[0-9a-f]{1
 
 // HGAvatarFileNameValid 只判断服务端生成的文件名格式，不能用作头像归属证明。
 func HGAvatarFileNameValid(hgName string) bool {
-	return HGAvatarObjectKey(hgName) != ""
+	return path.Base(hgName) == hgName && HGAvatarObjectKey(hgName) != ""
 }
 
-// HGAvatarObjectKey 根据已登记的头像文件名恢复原键，同时兼容历史文件。
-func HGAvatarObjectKey(hgName string) string {
-	if hgAvatarName.MatchString(hgName) {
-		return HGAvatarUploadDir + "/" + hgName
+// HGAvatarObjectKey 解析上传归属的文件定位。旧登记存文件名，新登记直接存对象键。
+func HGAvatarObjectKey(hgRef string) string {
+	if path.Base(hgRef) != hgRef {
+		if HGAvatarObjectKeyValid(hgRef) {
+			return hgRef
+		}
+		return ""
 	}
+	if hgAvatarName.MatchString(hgRef) {
+		return HGAvatarUploadDir + "/" + hgRef
+	}
+	if hgShortAvatarExtensionAllowed(hgRef) {
+		return media.HGMonthlyImageKeyFromFileName("user_avatar", hgRef)
+	}
+	return ""
+}
+
+// HGAvatarObjectKeyValid 检查指定键是否为受控的本地头像路径，包括两种历史格式。
+func HGAvatarObjectKeyValid(hgKey string) bool {
+	hgName := path.Base(hgKey)
+	if hgAvatarName.MatchString(hgName) {
+		return hgKey == HGAvatarUploadDir+"/"+hgName
+	}
+	return hgShortAvatarExtensionAllowed(hgName) && media.HGImageKeyValid("user_avatar", hgKey)
+}
+
+func hgShortAvatarExtensionAllowed(hgName string) bool {
 	switch path.Ext(hgName) {
 	case ".jpg", ".png", ".gif", ".webp":
-		return media.HGImageKeyFromFileName("user_avatar", hgName)
+		return true
 	default:
-		return ""
+		return false
 	}
 }
 

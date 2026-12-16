@@ -22,7 +22,7 @@ const (
 
 type hgRemovalTarget struct {
 	source string // 受接口或上传事务限制的来源，不是表名入参。
-	id     string // 该来源的规范资源 ID；已登记头像用唯一文件名。
+	id     string // 该来源的规范资源 ID；已登记头像用归属表中的唯一文件定位。
 	actor  string // 申请人或头像上传者；旧资源必须与原上传者匹配。
 	scope  string // 绑定原存储配置；仅用于领取与位置复核。
 	key    string // 经核验的第一个对象键，不接受请求传入。

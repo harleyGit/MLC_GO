@@ -35,7 +35,7 @@ var hgMediaExtensions = map[string]string{
 type HGMediaKey struct {
 	AssetID   string // 区分大小写的 Base62 Snowflake ID，最长 11 字符。
 	FileName  string // AssetID 加上经 MIME 映射的扩展名，不含路径。
-	ObjectKey string // scene/yyyyMM/shard/FileName；年月来自 ID，分片为两位小写十六进制。
+	ObjectKey string // scene/shard/FileName；分片为两位小写十六进制。
 }
 
 // HGMediaKeyGenerator 复用同一节点发号器，供多个上传入口并发使用。
@@ -68,11 +68,20 @@ func (g *HGMediaKeyGenerator) Generate(hgPurpose, hgMIME string) (HGMediaKey, er
 	}
 	hgAssetID := idgen.HGEncodeBase62(hgID)
 	hgName := hgAssetID + "." + hgExt
-	return HGMediaKey{AssetID: hgAssetID, FileName: hgName, ObjectKey: hgImageObjectKey(hgScene, hgAssetID, hgID, hgName)}, nil
+	return HGMediaKey{AssetID: hgAssetID, FileName: hgName, ObjectKey: hgImageObjectKey(hgScene, hgAssetID, hgName)}, nil
 }
 
-// HGImageKeyFromFileName 用原图短名恢复该用途的规范对象键；非法名称返回空字符串。
+// HGImageKeyFromFileName 用原图短名构造当前格式的对象键；非法名称返回空字符串。
 func HGImageKeyFromFileName(hgPurpose, hgName string) string {
+	return hgImageKeyFromFileName(hgPurpose, hgName, false)
+}
+
+// HGMonthlyImageKeyFromFileName 根据原图短名还原已登记的历史年月键；仅用于兼容。
+func HGMonthlyImageKeyFromFileName(hgPurpose, hgName string) string {
+	return hgImageKeyFromFileName(hgPurpose, hgName, true)
+}
+
+func hgImageKeyFromFileName(hgPurpose, hgName string, hgMonthly bool) string {
 	hgScene, hgOK := hgMediaScenes[hgPurpose]
 	if !hgOK {
 		return ""
@@ -85,21 +94,24 @@ func HGImageKeyFromFileName(hgPurpose, hgName string) string {
 	case "jpg", "png", "webp", "gif", "avif":
 		hgID, hgErr := idgen.HGDecodeBase62(hgAssetID)
 		if hgErr == nil && hgID <= math.MaxInt64 {
-			return hgImageObjectKey(hgScene, hgAssetID, hgID, hgName)
+			if hgMonthly {
+				hgScene += "/" + idgen.HGTimeFromSnowflake(hgImageEpoch, hgID).Format("200601")
+			}
+			return hgImageObjectKey(hgScene, hgAssetID, hgName)
 		}
 	}
 	return ""
 }
 
-func hgImageObjectKey(hgScene, hgAssetID string, hgID uint64, hgName string) string {
-	hgMonth := idgen.HGTimeFromSnowflake(hgImageEpoch, hgID).Format("200601")
+func hgImageObjectKey(hgPrefix, hgAssetID, hgName string) string {
 	hgShard := crc32.ChecksumIEEE([]byte(hgAssetID)) % hgMediaShardCount
-	return fmt.Sprintf("%s/%s/%02x/%s", hgScene, hgMonth, hgShard, hgName)
+	return fmt.Sprintf("%s/%02x/%s", hgPrefix, hgShard, hgName)
 }
 
-// HGImageKeyValid 校验原图键与其用途、发号年月和哈希分片严格匹配。
+// HGImageKeyValid 校验当前及历史原图键，年月（如有）和分片必须与发号 ID 严格匹配。
 func HGImageKeyValid(hgPurpose, hgKey string) bool {
-	hgExpected := HGImageKeyFromFileName(hgPurpose, path.Base(hgKey))
+	hgMonthly := strings.Count(hgKey, "/") == 3
+	hgExpected := hgImageKeyFromFileName(hgPurpose, path.Base(hgKey), hgMonthly)
 	return hgExpected != "" && hgExpected == hgKey
 }
 
@@ -111,7 +123,7 @@ func HGProductVariantKey(hgOriginal string, hgWidth int) (string, error) {
 	return strings.TrimSuffix(hgOriginal, path.Ext(hgOriginal)) + "_w" + strconv.Itoa(hgWidth) + ".jpg", nil
 }
 
-// HGProductVariantKeyValid 校验新商品 JPEG 派生图键及其宽度，用于不可变缓存。
+// HGProductVariantKeyValid 校验当前及历史短名 JPEG 派生图键及其宽度，用于不可变缓存。
 func HGProductVariantKeyValid(hgKey string) bool {
 	hgStem, hgJPEG := strings.CutSuffix(hgKey, ".jpg")
 	hgOriginal, hgWidth, hgVariant := strings.Cut(hgStem, "_w")

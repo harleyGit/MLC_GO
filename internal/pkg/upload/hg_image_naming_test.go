@@ -29,9 +29,14 @@ func TestHGLocalShortImageUpload(t *testing.T) {
 	if hgErr != nil {
 		t.Fatal(hgErr)
 	}
-	if HGAvatarObjectKey(hgImage.FileName) != hgImage.FilePath || !media.HGImageKeyValid("user_avatar", hgImage.FilePath) ||
+	if HGAvatarObjectKey(hgImage.FilePath) != hgImage.FilePath || !media.HGImageKeyValid("user_avatar", hgImage.FilePath) ||
+		strings.Count(hgImage.FilePath, "/") != 2 ||
 		hgImage.FileURL != hgConfig.BaseURL+"/uploads/"+hgImage.FilePath || !strings.HasSuffix(hgImage.FileName, ".jpg") {
 		t.Fatalf("头像短名或 URL 不合法：%+v", hgImage)
+	}
+	if HGAvatarObjectKey("0.jpg") != "ua/202601/21/0.jpg" || !HGAvatarObjectKeyValid("ua/21/0.jpg") ||
+		HGAvatarObjectKeyValid("ua/22/0.jpg") || HGAvatarObjectKeyValid("ua/202602/21/0.jpg") {
+		t.Fatal("头像归属的历史文件名或新对象键无法安全解析")
 	}
 	hgData, hgErr := os.ReadFile(filepath.Join(hgConfig.UploadDir, hgImage.FilePath))
 	if hgErr != nil || !bytes.Equal(hgData, hgJPEG.Bytes()) {

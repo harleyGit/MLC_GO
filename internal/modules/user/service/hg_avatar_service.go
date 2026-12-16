@@ -81,7 +81,7 @@ func (s *AvatarService) uploadAvatar(ctx context.Context, userID string, upload 
 		return nil, ErrAvatarUploadFailed
 	}
 
-	hgDiscardNew, err := s.userSvc.repo.HGSaveUploadedAvatar(ctx, userID, result.FileURL, result.FileName, hgScope)
+	hgDiscardNew, err := s.userSvc.repo.HGSaveUploadedAvatar(ctx, userID, result.FileURL, result.FilePath, hgScope)
 	if err != nil {
 		if hgDiscardNew {
 			if hgErr := HGUploadPackage.HGRemoveLocalUploadObject(HGUploadPackage.DefaultUploadDir, result.FilePath); hgErr != nil {

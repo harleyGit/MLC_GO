@@ -72,15 +72,20 @@ func (a *hgFakeImageAssets) HGReleaseUnwrittenImage(context.Context, VideoCommen
 }
 
 func TestHGShortCommentImageAndCollision(t *testing.T) {
-	for _, hgURL := range []string{"/uploads/cm/202601/21/0.png", "http://localhost:8080/uploads/cm/202601/21/0.png", "https://example.test/cm/202601/21/0.png"} {
+	for _, hgURL := range []string{
+		"/uploads/cm/21/0.png", "http://localhost:8080/uploads/cm/21/0.png", "https://example.test/cm/21/0.png",
+		"/uploads/cm/202601/21/0.png", "https://example.test/cm/202601/21/0.png",
+	} {
 		if _, hgErr := hgNormalizeImageURLs([]string{hgURL}); hgErr != nil {
 			t.Fatalf("评论无法引用新图片：%v", hgErr)
 		}
 	}
-	if _, hgErr := hgNormalizeImageURLs([]string{"/uploads/cm/202601/22/0.png"}); !errors.Is(hgErr, ErrInvalidImageURLs) {
-		t.Fatalf("接受了错误分片：%v", hgErr)
+	for _, hgURL := range []string{"/uploads/cm/22/0.png", "/uploads/cm/202601/22/0.png"} {
+		if _, hgErr := hgNormalizeImageURLs([]string{hgURL}); !errors.Is(hgErr, ErrInvalidImageURLs) {
+			t.Fatalf("接受了错误分片：%v", hgErr)
+		}
 	}
-	hgUploader := &hgFakeCommentImageUploader{url: "https://example.test/cm/202601/21/0.png", err: HGUploadPackage.HGErrUploadObjectExists}
+	hgUploader := &hgFakeCommentImageUploader{url: "https://example.test/cm/21/0.png", err: HGUploadPackage.HGErrUploadObjectExists}
 	hgAssets := &hgFakeImageAssets{}
 	hgService := NewServiceWithImageDependencies(&hgFakeCommentRepository{}, hgUploader, &hgFakeImageGuard{}, hgAssets, 100)
 	_, hgErr := hgService.UploadImage(context.Background(), "test", "203.0.113.8", strings.NewReader("png"), 3, "png")
