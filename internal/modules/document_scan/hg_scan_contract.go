@@ -1,6 +1,7 @@
 package documentscan
 
 import (
+	"MLC_GO/internal/modules/document_scan/visionwire"
 	"MLC_GO/internal/response/hgerrors"
 	"bytes"
 	"crypto/sha256"
@@ -14,49 +15,23 @@ import (
 )
 
 const (
-	hgScanPipeline      = "scan-v1"        // 云端引擎配方；不能与浏览器本机版本互换。
-	hgMaxScanInput      = 40 << 20         // 单输入最大原始字节。
-	hgMaxScanTotalInput = 150 << 20        // 按不同原件去重后的单作业总字节。
-	hgMaxScanJobBody    = 64 << 10         // 任务 JSON 最大字节，低于公共 Guard 的 1 MiB。
-	hgMaxScanDimension  = 16000            // 单图方向归一后任意边的最大像素数。
-	hgMaxScanPagePixels = 40_000_000       // 单页声明的最大像素数；Worker 仍须实际探测。
-	hgMaxScanJobPixels  = 300_000_000      // 按页次累加的像素预算。
-	hgMaxScanPages      = 30               // 单次任务最大页数。
-	hgScanTTL           = 24 * time.Hour   // 原件与幂等记录保留窗口。
-	hgScanLeaseTTL      = time.Minute      // Worker 领取后单次租约上限。
-	hgScanStageTTL      = 15 * time.Minute // 失败上传、失效结果的预登记清理时间。
+	hgScanPipeline      = visionwire.HGPipeline      // 云端引擎配方。
+	hgMaxScanInput      = visionwire.HGMaxInputBytes // 单输入最大原始字节。
+	hgMaxScanTotalInput = visionwire.HGMaxInputBatch // 按不同原件去重后的单作业总字节。
+	hgMaxScanJobBody    = 64 << 10                   // 任务 JSON 最大字节，低于公共 Guard 的 1 MiB。
+	hgMaxScanDimension  = visionwire.HGMaxDimension  // 单图方向归一后任意边的最大像素数。
+	hgMaxScanPagePixels = visionwire.HGMaxPagePixels // 单页声明的最大像素数；Worker 仍须实际探测。
+	hgMaxScanJobPixels  = visionwire.HGMaxJobPixels  // 按页次累加的像素预算。
+	hgMaxScanPages      = visionwire.HGMaxPages      // 单次任务最大页数。
+	hgScanTTL           = 24 * time.Hour             // 原件与幂等记录保留窗口。
+	hgScanLeaseTTL      = time.Minute                // Worker 领取后单次租约上限。
+	hgScanStageTTL      = 15 * time.Minute           // 失败上传、失效结果的预登记清理时间。
 )
 
-// HGScanPage 为 Scan API render 单页的不可变配方。宽高基于方向归一后的原图；PDF 由 Worker 验证渲染基准。
-type HGScanPage struct {
-	InputID        string      `json:"inputId"`        // 本人上传 ID，规范格式 UUID。
-	SourcePage     int         `json:"sourcePage"`     // 原件页次，从 1 开始。
-	Revision       int32       `json:"revision"`       // 客户端正整数修订号。
-	OrientedWidth  int         `json:"orientedWidth"`  // 应用方向后的像素宽度。
-	OrientedHeight int         `json:"orientedHeight"` // 应用方向后的像素高度。
-	Corners        [][]float64 `json:"corners"`        // 左上开始顺时针的归一坐标；缺省写成全幅。
-	Rotation       *int        `json:"rotation"`       // 矫正后顺时针度数；必须显式提供 0/90/180/270。
-	Mode           string      `json:"mode"`           // original/document/exam/photo/gray/bw。
-	Strength       *float64    `json:"strength"`       // [0,1]；original 必须显式为 0。
-	Paper          string      `json:"paper"`          // A4/A3/Letter/source，后者保留原比例。
-}
-
-// HGScanOutput 为 Scan API render 的输出快照；OCR 只有 PDF 可使用。
-type HGScanOutput struct {
-	Format string `json:"format"` // jpeg/png/pdf，多个页面只输出 PDF。
-	PPI    int    `json:"ppi"`    // 目标采样密度 150/200/300，不将低分辨率放大凑数。
-	OCR    *bool  `json:"ocr"`    // 必须显式选择；是否具备能力由引擎检查。
-}
-
-// HGScanJobSpec 是已规范化的 Scan API 任务快照；按操作分别验证字段组合。
-type HGScanJobSpec struct {
-	Operation  string        `json:"operation"`            // inspect/convert/render。
-	Pipeline   string        `json:"pipeline"`             // 首期固定 scan-v1。
-	InputID    string        `json:"inputId,omitempty"`    // inspect/convert 的本人输入 UUID。
-	SourcePage int           `json:"sourcePage,omitempty"` // convert 选中源页，1 起计。
-	Pages      []HGScanPage  `json:"pages,omitempty"`      // render 不可变页序。
-	Output     *HGScanOutput `json:"output,omitempty"`     // render 产物规格；其他操作为 nil。
-}
+// 下列别名保留 Scan API 用例的原有类型名；隔离引擎仅依赖不含 HTTP/存储的协议。
+type HGScanPage = visionwire.HGScanPage
+type HGScanOutput = visionwire.HGScanOutput
+type HGScanJobSpec = visionwire.HGScanJobSpec
 
 // HGScanInput 表示 Scan API 可返回的本人原件回执，不包含存储地址或 EXIF。
 type HGScanInput struct {

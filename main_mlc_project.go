@@ -12,6 +12,7 @@ import (
 	CrawlerRuntimePackage "MLC_GO/internal/modules/crawler/runtime"
 	CrawlerServicePackage "MLC_GO/internal/modules/crawler/service"
 	CrawlerSpiderPackage "MLC_GO/internal/modules/crawler/spider"
+	ScanModulePackage "MLC_GO/internal/modules/document_scan"
 	IAMPackage "MLC_GO/internal/modules/iam"
 	IAMModulePackage "MLC_GO/internal/modules/iam/module"
 	IMModulePackage "MLC_GO/internal/modules/im/module"
@@ -409,6 +410,20 @@ func buildMLCApplication(hgCommerceAdapters ...commerce.HGFormalCheckoutConfig) 
 	HGUserModulePackage.RegisterModules(redisService, sqlManager, nil)
 	hgwallet.HGRegisterModules(sqlManager)
 	HGMallModulePackage.HGRegisterModules(sqlManager, redisService)
+	if ScanModulePackage.HGScanCloudEnabled() {
+		if !gatewayConfig.Enabled {
+			logHG.ErrFInfo("扫描云端模块要求 API 网关，当前停用")
+		} else {
+			hgScanCtx, hgCancelScan := context.WithTimeout(context.Background(), 3*time.Second)
+			hgScanModule, hgErr := ScanModulePackage.HGNewConfiguredScanModule(hgScanCtx, sqlManager.GetSQLDB())
+			hgCancelScan()
+			if hgErr != nil {
+				logHG.ErrFInfo("扫描云端模块未挂载：%s", hgErr.Error())
+			} else if hgScanModule != nil {
+				HGHandlerPackage.RegisterModule(hgScanModule)
+			}
+		}
+	}
 	mediaRuntime, err := MediaModulePackage.HGRegister(sqlManager.GetSQLDB())
 	if err != nil {
 		if coinJobs != nil {
@@ -1088,6 +1103,12 @@ func collectRouteCatalogs() []HGMiddlewareGroupPackage.HGRouteCatalogItem {
 	items = append(items, HGMiddlewareGroupPackage.OpsRouteCatalog()...)
 	items = append(items, IAMModulePackage.RouteCatalog()...)
 	items = append(items, NotificationModulePackage.HGRouteCatalog()...)
+	for _, hgModule := range HGHandlerPackage.GetRegisteredModules() {
+		if _, hgIsScan := hgModule.(*ScanModulePackage.HGScanModule); hgIsScan {
+			items = append(items, ScanModulePackage.HGScanRouteCatalog()...)
+			break
+		}
+	}
 	if ConfigPackage.GetEnv() == ConfigPackage.EnvDebug {
 		items = append(items, IMModulePackage.HGRouteCatalog()...)
 	}

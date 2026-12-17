@@ -1,6 +1,7 @@
 package documentscan
 
 import (
+	wire "MLC_GO/internal/modules/document_scan/visionwire"
 	SQL "MLC_GO/internal/pkg/mysql/queries"
 	"MLC_GO/internal/response/hgerrors"
 	"context"
@@ -13,7 +14,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const hgMaxScanResultBytes = 150 << 20 // 每份私有结果的存储和流出上限，单位字节。
+const hgMaxScanResultBytes = wire.HGMaxResultBytes // 每份私有结果的存储和流出上限，单位字节。
 
 // HGScanLease 是可信调度器与隔离引擎的作业快照，不发给网页，不记录原图、坐标和租约值。
 type HGScanLease struct {
@@ -56,21 +57,26 @@ func (s *HGScanService) HGClaimScanJob(ctx context.Context) (*HGScanLease, error
 
 // HGOpenScanWorkerInput 只从本次租约关联的输入读取原件；调度器负责关闭返回的只读流。
 func (s *HGScanService) HGOpenScanWorkerInput(ctx context.Context, lease HGScanLease, id string) (io.ReadCloser, error) {
+	body, _, err := s.hgOpenScanWorkerSource(ctx, lease, id)
+	return body, err
+}
+
+func (s *HGScanService) hgOpenScanWorkerSource(ctx context.Context, lease HGScanLease, id string) (io.ReadCloser, HGScanAssetMeta, error) {
 	row, err := hgScanReadInput(s.repo.db.QueryRowContext(ctx, SQL.HGScanWorkerInputSQL, lease.JobID, lease.Token, id))
 	if err != nil {
-		return nil, err
+		return nil, HGScanAssetMeta{}, err
 	}
 	meta := HGScanAssetMeta{AssetID: row.assetID.String, Purpose: hgScanSourcePurpose, MIME: row.data.MIME, Bytes: row.data.Bytes}
 	digest, err := hex.DecodeString(row.data.SHA256)
 	if err != nil || len(digest) != len(meta.SHA256) || !row.assetID.Valid {
-		return nil, hgerrors.HGCommonUnavailable
+		return nil, HGScanAssetMeta{}, hgerrors.HGCommonUnavailable
 	}
 	copy(meta.SHA256[:], digest)
 	body, err := s.assets.HGOpenPrivateScanAsset(ctx, meta)
 	if err != nil || body == nil {
-		return nil, hgerrors.Wrap(hgerrors.HGCommonUnavailable, err)
+		return nil, HGScanAssetMeta{}, hgerrors.Wrap(hgerrors.HGCommonUnavailable, err)
 	}
-	return body, nil
+	return body, meta, nil
 }
 
 // HGHeartbeatScanJob 续期活跃的租约并单调推进进度，100 只在事务成功提交后可见。
@@ -187,15 +193,17 @@ func (s *HGScanService) HGCleanScanOnce(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err := hgScanOne(tx.ExecContext(ctx, SQL.HGScanFinishCleanupSQL, item.assetID, item.token)); err != nil {
-		return err
-	}
 	query := SQL.HGScanMarkInputCleanedSQL
 	if item.purpose == hgScanResultPurpose {
 		query = SQL.HGScanMarkJobCleanedSQL
+	} else if _, err := tx.ExecContext(ctx, SQL.HGScanDropPendingInputSQL, item.assetID); err != nil {
+		return hgScanDBError(err)
 	}
 	if _, err := tx.ExecContext(ctx, query, item.assetID); err != nil {
 		return hgScanDBError(err)
+	}
+	if err := hgScanOne(tx.ExecContext(ctx, SQL.HGScanFinishCleanupSQL, item.assetID, item.token)); err != nil {
+		return err
 	}
 	return hgScanDBError(tx.Commit())
 }
@@ -266,6 +274,10 @@ func (s *HGScanService) HGExpireScanBatch(ctx context.Context) error {
 		}
 	}
 	_, err = s.repo.db.ExecContext(ctx, SQL.HGScanDropInputTombstonesSQL, olderThan)
+	if err != nil {
+		return hgScanDBError(err)
+	}
+	_, err = s.repo.db.ExecContext(ctx, SQL.HGScanDropDailyQuotaSQL)
 	return hgScanDBError(err)
 }
 

@@ -152,6 +152,7 @@ require (
 	github.com/subosito/gotenv v1.6.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	golang.org/x/image v0.25.0
+	gocv.io/x/gocv v0.42.0
 )
 
 require github.com/julienschmidt/httprouter v1.3.0

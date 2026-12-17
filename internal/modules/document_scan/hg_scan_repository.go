@@ -17,6 +17,7 @@ const (
 	hgScanSourcePurpose = "scan_source" // 仅用于私有原件。
 	hgScanResultPurpose = "scan_result" // 仅用于私有结果。
 	hgScanInputJobLimit = 64            // 控制单原件删除时的锁和级联作业数。
+	hgScanDailyBytes    = 300 << 20     // 每账号每日接受的新增原件字节上限，UTC 日期。
 )
 
 type hgScanRepository struct {
@@ -30,7 +31,7 @@ type hgScanRow interface {
 type hgScanInputRow struct {
 	data    HGScanInput    // 可返回的输入基础元数据。
 	assetID sql.NullString // 私有资产 ID，撤销后为空。
-	state   string         // ready 或 deleting。
+	state   string         // uploading、ready、deleting 或 deleted。
 }
 
 type hgScanJobRow struct {
@@ -93,8 +94,8 @@ func (r hgScanRepository) hgBegin(ctx context.Context) (*sql.Tx, error) {
 	return tx, hgScanDBError(err)
 }
 
-// hgPersistInput 在原件私有对象写完后收口。提交状态未知时保留预登记；重试以本人输入 ID 查权威状态。
-func (r hgScanRepository) hgPersistInput(ctx context.Context, owner, id, asset string, upload HGScanUpload) (HGScanInput, bool, error) {
+// hgReserveScanInput 在外部 I/O 之前登记本人未发布输入和清理记录，使删除能撤销正在写入的对象。
+func (r hgScanRepository) hgReserveScanInput(ctx context.Context, owner, id, asset string, upload HGScanUpload) (HGScanInput, bool, error) {
 	tx, err := r.hgBegin(ctx)
 	if err != nil {
 		return HGScanInput{}, false, err
@@ -108,27 +109,46 @@ func (r hgScanRepository) hgPersistInput(ctx context.Context, owner, id, asset s
 	if err != nil {
 		return HGScanInput{}, false, err
 	}
-	if err := hgCheckScanInputReplay(row, upload); err != nil {
-		return HGScanInput{}, false, err
+	if row.assetID.String != asset {
+		return row.data, false, hgCheckScanInputReplay(row, upload)
 	}
-	created := row.assetID.String == asset
-	if created {
-		if err := hgScanOne(tx.ExecContext(ctx, SQL.HGScanCommitObjectSQL, asset, hgScanSourcePurpose)); err != nil {
-			return HGScanInput{}, false, err
-		}
+	if _, err := tx.ExecContext(ctx, SQL.HGScanStageObjectSQL, asset, hgScanSourcePurpose, time.Now().UTC().Add(hgScanStageTTL)); err != nil {
+		return HGScanInput{}, false, hgScanDBError(err)
 	}
 	if err := tx.Commit(); err != nil {
 		return HGScanInput{}, false, hgScanDBError(err)
 	}
-	return row.data, created, nil
+	return row.data, true, nil
+}
+
+// hgPublishScanInput 仅发布仍为本次预留的原件，成功后收费并撤销暂存清理登记。
+func (r hgScanRepository) hgPublishScanInput(ctx context.Context, owner, id, asset string, size int64) error {
+	tx, err := r.hgBegin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := hgScanOne(tx.ExecContext(ctx, SQL.HGScanPublishInputSQL, owner, id, asset)); err != nil {
+		return err
+	}
+	if err := hgChargeScanQuota(ctx, tx, owner, 0, size); err != nil {
+		return err
+	}
+	if err := hgScanOne(tx.ExecContext(ctx, SQL.HGScanCommitObjectSQL, asset, hgScanSourcePurpose)); err != nil {
+		return err
+	}
+	return hgScanDBError(tx.Commit())
 }
 
 func hgCheckScanInputReplay(row hgScanInputRow, upload HGScanUpload) error {
-	if row.state != "ready" || !row.assetID.Valid || !row.data.ExpiresAt.After(time.Now()) {
+	if (row.state != "ready" && row.state != "uploading") || !row.assetID.Valid || !row.data.ExpiresAt.After(time.Now()) {
 		return hgerrors.HGCommonGone
 	}
 	if row.data.SHA256 != hex.EncodeToString(upload.SHA256[:]) || row.data.Bytes != upload.Bytes {
 		return hgerrors.HGCommonIdempotencyConflict
+	}
+	if row.state == "uploading" {
+		return hgerrors.HGCommonUnavailable
 	}
 	return nil
 }
@@ -145,6 +165,13 @@ func (r hgScanRepository) hgPersistJob(ctx context.Context, owner, key string, s
 			return HGScanJob{}, false, err
 		}
 		return row.data, false, hgCheckScanJobReplay(row, hash)
+	}
+	var saturated bool
+	if err := r.db.QueryRowContext(ctx, SQL.HGScanQueueSaturatedSQL).Scan(&saturated); err != nil {
+		return HGScanJob{}, false, hgScanDBError(err)
+	}
+	if saturated {
+		return HGScanJob{}, false, hgerrors.HGCommonRateLimited
 	}
 	tx, err := r.hgBegin(ctx)
 	if err != nil {
@@ -185,6 +212,9 @@ func (r hgScanRepository) hgPersistJob(ctx context.Context, owner, key string, s
 	}
 	created := row.data.JobID == jobID
 	if created {
+		if err := hgChargeScanQuota(ctx, tx, owner, 1, 0); err != nil {
+			return HGScanJob{}, false, err
+		}
 		for _, input := range inputs {
 			if _, err := tx.ExecContext(ctx, SQL.HGScanJobRefsSQL, owner, jobID, input); err != nil {
 				return HGScanJob{}, false, hgScanDBError(err)
@@ -195,6 +225,19 @@ func (r hgScanRepository) hgPersistJob(ctx context.Context, owner, key string, s
 		return HGScanJob{}, false, hgScanDBError(err)
 	}
 	return row.data, created, nil
+}
+
+// hgChargeScanQuota 仅对真正提交的新记录计费，日硬上限 32 个任务和 300 MiB 原件。
+func hgChargeScanQuota(ctx context.Context, tx *sql.Tx, owner string, jobs int, bytes int64) error {
+	day := time.Now().UTC().Format("2006-01-02")
+	if _, err := tx.ExecContext(ctx, SQL.HGScanEnsureDailyQuotaSQL, day, owner); err != nil {
+		return hgScanDBError(err)
+	}
+	err := hgScanOne(tx.ExecContext(ctx, SQL.HGScanChargeDailyQuotaSQL, jobs, bytes, day, owner, 32-jobs, hgScanDailyBytes-bytes))
+	if errors.Is(err, hgerrors.HGCommonConflict) {
+		return hgerrors.HGCommonRateLimited
+	}
+	return err
 }
 
 func hgLockScanJobInputs(ctx context.Context, tx *sql.Tx, owner string, inputs []string) (time.Time, error) {
@@ -258,7 +301,7 @@ func (r hgScanRepository) hgRevokeInput(ctx context.Context, owner, id string) (
 	if err != nil {
 		return HGScanDeleteReceipt{}, err
 	}
-	if row.state != "ready" {
+	if row.state != "ready" && row.state != "uploading" {
 		return HGScanDeleteReceipt{State: row.state}, nil
 	}
 	jobs, err := hgScanDependentJobs(ctx, tx, owner, id)
@@ -273,8 +316,10 @@ func (r hgScanRepository) hgRevokeInput(ctx context.Context, owner, id string) (
 			return HGScanDeleteReceipt{}, err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, SQL.HGScanRevokeObjectSQL, row.assetID.String, hgScanSourcePurpose); err != nil {
-		return HGScanDeleteReceipt{}, hgScanDBError(err)
+	if row.state == "ready" {
+		if _, err := tx.ExecContext(ctx, SQL.HGScanRevokeObjectSQL, row.assetID.String, hgScanSourcePurpose); err != nil {
+			return HGScanDeleteReceipt{}, hgScanDBError(err)
+		}
 	}
 	if err := hgScanOne(tx.ExecContext(ctx, SQL.HGScanRevokeInputSQL, owner, id)); err != nil {
 		return HGScanDeleteReceipt{}, err

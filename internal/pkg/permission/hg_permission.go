@@ -52,6 +52,9 @@ const (
 	HGUserDirectoryRead           HGPermission = "user:directory:read"           // 查询平台用户目录；查询本人资料不需要该管理权限。
 	HGUserDirectoryWrite          HGPermission = "user:directory:write"          // 修改其他用户的资料或安全字段；本人更新无需此权限。
 	HGUserDirectoryDelete         HGPermission = "user:directory:delete"         // 物理删除无关联账号；不能通过编辑权限获得。
+	HGScanJobProcess              HGPermission = "scan:job:process"              // 上传本人私有扫描输入并创建作业，仍受启用条件及额度限制。
+	HGScanJobRead                 HGPermission = "scan:job:read"                 // 读取本人短期作业与结果，访问必须满足本人归属和到期时间。
+	HGScanJobDelete               HGPermission = "scan:job:delete"               // 撤销本人输入或作业，登记物理清理。
 	HGAssetCoinBalanceRead        HGPermission = "asset:coin_balance:read"       // 查询目标用户的硬币权威余额。
 	HGAssetCoinTransactionRead    HGPermission = "asset:coin_transaction:read"   // 查询目标用户的硬币资产流水。
 	HGAssetCoinGrant              HGPermission = "asset:coin:grant"              // 人工赠币；继续执行限流、幂等和审计约束。
@@ -131,6 +134,9 @@ var hgPermissions = [...]HGPermission{
 	HGPaymentRechargeSKURead,
 	HGPaymentRechargeSKUWrite,
 	HGNotificationChannelRead,
+	HGScanJobProcess,
+	HGScanJobRead,
+	HGScanJobDelete,
 	HGNotificationDeliveryRead,
 	HGNotificationChannelSend,
 	HGNotificationTemplateRead,

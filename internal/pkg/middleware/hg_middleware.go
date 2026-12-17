@@ -4,6 +4,7 @@ import (
 	"MLC_GO/internal/pkg/logHG"
 	UtilsPackage "MLC_GO/internal/pkg/utils"
 	HGResponsePakcage "MLC_GO/internal/response"
+	"context"
 	"io"
 	"net/http"
 	"os"
@@ -303,6 +304,23 @@ func (w *hgAccessLogResponseWriter) ReadFrom(reader io.Reader) (int64, error) {
 	return n, err
 }
 
+// HGWithAuditRoute 为动态私有接口设置可信路由模板；不改变 URL、路径参数或请求签名串。
+func HGWithAuditRoute(r *http.Request, path string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), hgAuditRouteKey{}, path))
+}
+
+type hgAuditRouteKey struct{}
+
+func hgAuditRoute(r *http.Request) string {
+	if path, ok := r.Context().Value(hgAuditRouteKey{}).(string); ok {
+		return path
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/v1/scan/") {
+		return "/api/v1/scan" // 根入口尚未匹配动态路由；扫描资源标识不进入访问日志。
+	}
+	return r.URL.Path
+}
+
 // AccessLogMiddleware 统一记录请求方法、路径、状态、响应大小、请求 ID 和耗时。
 /* 记录：
 请求 URL
@@ -336,7 +354,7 @@ func AccessLogMiddleware(next http.Handler) http.Handler {
 			accessLogTag,
 			UtilsPackage.GetTID(r.Context()),
 			r.Method,
-			r.URL.Path,
+			hgAuditRoute(r),
 			status,
 			loggedWriter.bytes,
 			time.Since(start).Milliseconds(),

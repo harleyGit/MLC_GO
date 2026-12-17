@@ -189,6 +189,20 @@ func TestHGScanStaleLeasePreservesCleanup(t *testing.T) {
 	}
 }
 
+// TestHGScanRevokedUploadCannotPublish 验证并发 DELETE 撤销预留后，迟到的对象写完也不能提交或扣额度。
+func TestHGScanRevokedUploadCannotPublish(t *testing.T) {
+	db, mocked := hgNewScanSQLMock(t)
+	repo := hgScanRepository{db: db}
+	asset := "50000000-0000-4000-8000-000000000003"
+	mocked.ExpectBegin()
+	mocked.ExpectExec(regexp.QuoteMeta(SQL.HGScanPublishInputSQL)).WithArgs(hgTestOwner, hgTestInputID, asset).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mocked.ExpectRollback()
+	if err := repo.hgPublishScanInput(context.Background(), hgTestOwner, hgTestInputID, asset, 40); !errors.Is(err, hgerrors.HGCommonConflict) {
+		t.Fatalf("已撤销的原件预留不可发布：%v", err)
+	}
+}
+
 // TestHGScanJobReplay 验证同 owner、同键同参查询原作业，同键改参数不进入事务。
 func TestHGScanJobReplay(t *testing.T) {
 	db, mocked := hgNewScanSQLMock(t)

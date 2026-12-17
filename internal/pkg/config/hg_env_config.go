@@ -771,7 +771,7 @@ func GetAPIGatewayConfig() (HGAPIGatewayConfig, error) {
 		"auth": {}, "profile": {}, "video_upload": {}, "bilibili": {},
 		"video_recommend": {}, "video_interaction": {}, "video_comment": {}, "video_danmaku": {}, "ops": {},
 		"notifications": {}, "notification_preferences": {}, "notification_admin": {},
-		"im": {}, "media": {},
+		"im": {}, "media": {}, "scan": {},
 	}
 	for _, required := range []string{"auth", "profile", "video_upload", "bilibili", "video_recommend", "video_interaction", "video_comment", "video_danmaku", "ops", "im"} {
 		if _, ok := raw.Modules[required]; !ok {
@@ -790,6 +790,9 @@ func GetAPIGatewayConfig() (HGAPIGatewayConfig, error) {
 		envName := "API_GATEWAY_UPSTREAM_" + strings.ToUpper(module)
 		if value := strings.TrimSpace(os.Getenv(envName)); value != "" {
 			upstreamURL = strings.TrimRight(value, "/")
+		}
+		if module == "scan" && upstreamURL != "" {
+			return cfg, fmt.Errorf("api_gateway.modules.scan 仅允许本进程鉴权和私有下载")
 		}
 		if upstreamURL != "" {
 			parsed, err := url.Parse(upstreamURL)

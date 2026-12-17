@@ -2,12 +2,15 @@ package documentscan
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -28,6 +31,7 @@ type HGScanS3Identity struct {
 // HGScanS3Config 是 SeaweedFS 的内部私有存储配置，不能从 HTTP 请求构造。
 type HGScanS3Config struct {
 	Endpoint string           // 独立私有 S3 网关的 HTTPS 根地址，不含路径、凭据或查询。
+	CAFile   string           // 私有网关的可选 PEM 信任根；为空时使用系统信任根。
 	Region   string           // 对象存储签名区域。
 	Bucket   string           // 扫描专用私有桶，部署前须验证匿名拒绝及生命周期策略。
 	Write    HGScanS3Identity // 只能 PUT 扫描前缀，不授予读、删、列举权限。
@@ -58,9 +62,21 @@ func HGNewSeaweedScanAssets(config HGScanS3Config) (HGScanAssets, error) {
 		}
 		seen[identity.AccessKey] = true
 	}
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+	if config.CAFile != "" {
+		pem, err := os.ReadFile(config.CAFile)
+		if err != nil {
+			return nil, errors.New("扫描 S3 的受信 CA 文件不可读")
+		}
+		pool, err := x509.SystemCertPool()
+		if err != nil || !pool.AppendCertsFromPEM(pem) {
+			return nil, errors.New("扫描 S3 的受信 CA 文件无有效证书")
+		}
+		tlsConfig.RootCAs = pool
+	}
 	client := &http.Client{
 		Transport: &http.Transport{MaxConnsPerHost: 8, MaxIdleConnsPerHost: 8, IdleConnTimeout: 60 * time.Second,
-			TLSHandshakeTimeout: 4 * time.Second, ResponseHeaderTimeout: 12 * time.Second},
+			TLSClientConfig: tlsConfig, TLSHandshakeTimeout: 4 * time.Second, ResponseHeaderTimeout: 12 * time.Second},
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	newClient := func(identity HGScanS3Identity) *s3.Client {

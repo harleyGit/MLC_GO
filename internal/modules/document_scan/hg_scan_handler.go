@@ -7,6 +7,7 @@ import (
 	"MLC_GO/internal/response/hgerrors"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -188,9 +189,9 @@ func hgSpoolScanInput(body io.Reader, wanted string) (*os.File, HGScanUpload, er
 	if err != nil && err != io.EOF {
 		return nil, HGScanUpload{}, hgerrors.Wrap(hgerrors.HGCommonUnavailable, err)
 	}
-	contentType := http.DetectContentType(head[:n])
+	contentType := hgScanContentType(head[:n])
 	switch contentType {
-	case "image/jpeg", "image/png", "image/webp", "application/pdf":
+	case "image/jpeg", "image/png", "image/webp", "application/pdf", "image/tiff", "image/heic", "image/avif":
 	default:
 		return nil, HGScanUpload{}, hgerrors.HGMediaTypeUnsupported
 	}
@@ -199,6 +200,35 @@ func hgSpoolScanInput(body io.Reader, wanted string) (*os.File, HGScanUpload, er
 	}
 	ready = true
 	return file, HGScanUpload{SHA256: digest, Bytes: bytes, MIME: contentType, Reader: file}, nil
+}
+
+// hgScanContentType 对 net/http 未登记的 HEIF、AVIF、TIFF 只做有限字节分流；
+// 页数、方向、像素和帧的判断在无网络扫描沙箱中再次完成。
+func hgScanContentType(head []byte) string {
+	if len(head) >= 4 && (string(head[:4]) == "II*\x00" || string(head[:4]) == "MM\x00*") {
+		return "image/tiff"
+	}
+	if len(head) >= 16 && string(head[4:8]) == "ftyp" {
+		boxEnd := int(binary.BigEndian.Uint32(head[:4]))
+		if boxEnd >= 16 && boxEnd <= len(head) && boxEnd%4 == 0 {
+			mime := ""
+			for pos := 8; pos < boxEnd; pos += 4 {
+				if pos == 12 {
+					continue // 跳过容器次版本号。
+				}
+				switch string(head[pos : pos+4]) {
+				case "avif":
+					return "image/avif"
+				case "heic", "heix", "mif1":
+					mime = "image/heic"
+				}
+			}
+			if mime != "" {
+				return mime
+			}
+		}
+	}
+	return http.DetectContentType(head)
 }
 
 func hgCloseScanTemp(file *os.File) {

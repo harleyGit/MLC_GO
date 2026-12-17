@@ -133,13 +133,13 @@ func (g *APIGuard) Middleware() Middleware {
 			rule, ok := g.lookupRule(version, r.URL.Path)
 			if !ok {
 				HGResponsePakcage.HGFailStatus(w, r, http.StatusNotFound, HGResponsePakcage.HGErrorResult{Code: HGResponsePakcage.RequestURI.Code, Message: "interface not found"})
-				logHG.ErrFInfo(`%s: 未找到接口规则，version="%s", path="%s"`, apiGuardTag, version, r.URL.Path)
+				logHG.ErrFInfo(`%s: 未找到接口规则，version="%s", path="%s"`, apiGuardTag, version, hgAuditRoute(r))
 				return
 			}
 
 			if !rule.allowMethod(r.Method) {
 				HGResponsePakcage.HGFailStatus(w, r, http.StatusMethodNotAllowed, HGResponsePakcage.HGErrorResult{Code: HGResponsePakcage.RequestMethod.Code, Message: "method not allowed"})
-				logHG.ErrFInfo(`%s: Method校验失败，version="%s", path="%s"`, apiGuardTag, version, r.URL.Path)
+				logHG.ErrFInfo(`%s: Method校验失败，version="%s", path="%s"`, apiGuardTag, version, hgAuditRoute(r))
 				return
 			}
 
@@ -150,7 +150,7 @@ func (g *APIGuard) Middleware() Middleware {
 				} else {
 					HGResponsePakcage.HGFailStatus(w, r, failure.status, failure.result)
 				}
-				logHG.ErrFInfo(`%s: Header校验失败，version="%s", path="%s"`, apiGuardTag, version, r.URL.Path)
+				logHG.ErrFInfo(`%s: Header校验失败，version="%s", path="%s"`, apiGuardTag, version, hgAuditRoute(r))
 				return
 			}
 

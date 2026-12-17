@@ -1,13 +1,22 @@
 package SQLQueriesPackage
 
 const (
-	// 上传和删除按 (owner_id,input_id) 精确访问；原件回执与清理预登记的撤销须同一事务提交。
+	// 主入口启用时探测扫描表和 IAM 目录；扫描子表不扫描记录，按已知的三个权限键精确读。
+	HGScanSchemaSQL = `SELECT COUNT(*)+
+0*(EXISTS(SELECT 1 FROM scan_workers LIMIT 1)+EXISTS(SELECT 1 FROM scan_daily_quota LIMIT 1)+
+EXISTS(SELECT 1 FROM scan_inputs LIMIT 1)+EXISTS(SELECT 1 FROM scan_jobs LIMIT 1)+
+EXISTS(SELECT 1 FROM scan_job_inputs LIMIT 1)+EXISTS(SELECT 1 FROM scan_cleanup LIMIT 1))
+FROM iam_permissions WHERE permission_code IN ('scan:job:process','scan:job:read','scan:job:delete')`
+	// 上传和删除按 (owner_id,input_id) 精确访问；先登记对象，再把已写入的输入发布为 ready。
 	HGScanReadInputSQL   = `SELECT input_id,asset_id,sha256,mime,bytes,state,expires_at FROM scan_inputs WHERE owner_id=? AND input_id=?`
 	HGScanLockInputSQL   = HGScanReadInputSQL + ` FOR UPDATE`
 	HGScanInsertInputSQL = `INSERT INTO scan_inputs (owner_id,input_id,asset_id,sha256,mime,bytes,state,expires_at,created_at)
-VALUES (?,?,?,?,?,?,'ready',?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE input_id=scan_inputs.input_id`
-	HGScanRevokeInputSQL = `UPDATE scan_inputs SET state='deleting',mime='',bytes=0,sha256=UNHEX(REPEAT('00',32))
-WHERE owner_id=? AND input_id=? AND state='ready'`
+ VALUES (?,?,?,?,?,?,'uploading',?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE input_id=scan_inputs.input_id`
+	HGScanPublishInputSQL = `UPDATE scan_inputs SET state='ready' WHERE owner_id=? AND input_id=? AND asset_id=?
+AND state='uploading' AND expires_at>UTC_TIMESTAMP(3)`
+	HGScanDropPendingInputSQL = `DELETE FROM scan_inputs WHERE asset_id=? AND state='uploading'`
+	HGScanRevokeInputSQL      = `UPDATE scan_inputs SET state='deleting',mime='',bytes=0,sha256=UNHEX(REPEAT('00',32))
+ WHERE owner_id=? AND input_id=? AND state IN ('uploading','ready')`
 
 	// 作业按本人 ID 或本人幂等键精确读取。回执列固定顺序，结果对象 ID 只在服务端使用。
 	hgScanJobColumns      = `SELECT job_id,operation,state,progress,expires_at,result_asset_id,result_mime,result_bytes,result_sha256,error_key,failed_page,request_hash FROM scan_jobs`
@@ -19,6 +28,8 @@ WHERE owner_id=? AND input_id=? AND state='ready'`
 state,available_at,expires_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'queued',UTC_TIMESTAMP(3),?,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
 ON DUPLICATE KEY UPDATE job_id=scan_jobs.job_id`
 	HGScanJobRefsSQL = `INSERT INTO scan_job_inputs (owner_id,job_id,input_id) VALUES (?,?,?)`
+	// 只读现有队列索引的前 128 项。跨进程并发提交可能短暂超过软上限，Gateway 舱壁继续限制在途数量。
+	HGScanQueueSaturatedSQL = `SELECT EXISTS(SELECT job_id FROM scan_jobs WHERE state='queued' ORDER BY available_at,job_id LIMIT 1 OFFSET 127)`
 
 	// 每个输入最多保留 64 份引用。按次序锁输入后，用引用索引有界读取，不在事务内访问对象存储。
 	HGScanDependentJobsSQL = `SELECT job_id FROM scan_job_inputs WHERE owner_id=? AND input_id=? ORDER BY job_id LIMIT 65`
@@ -80,4 +91,27 @@ WHERE state='running' AND lease_until<=UTC_TIMESTAMP(3) ORDER BY lease_until,ass
 WHERE state='deleted' AND expires_at<=? AND NOT EXISTS
 (SELECT 1 FROM scan_job_inputs AS ref WHERE ref.owner_id=scan_inputs.owner_id AND ref.input_id=scan_inputs.input_id)
 ORDER BY expires_at,owner_id,input_id LIMIT 8`
+
+	// 就绪回执只读取本配方最近仍有效的一个自检结果，过期行按索引小批回收。
+	HGScanWorkerAliveSQL = `SELECT capabilities FROM scan_workers WHERE pipeline=? AND expires_at>UTC_TIMESTAMP(3)
+ORDER BY expires_at DESC,worker_id DESC LIMIT 1`
+	HGScanWorkerReadySQL = `INSERT INTO scan_workers (worker_id,pipeline,capabilities,expires_at)
+VALUES (?,?,?,UTC_TIMESTAMP(3)+INTERVAL 45 SECOND)
+ON DUPLICATE KEY UPDATE capabilities=?,expires_at=UTC_TIMESTAMP(3)+INTERVAL 45 SECOND`
+	HGScanWorkerUnreadySQL      = `DELETE FROM scan_workers WHERE worker_id=?`
+	HGScanDropExpiredWorkersSQL = `DELETE FROM scan_workers WHERE expires_at<=UTC_TIMESTAMP(3) ORDER BY expires_at,worker_id LIMIT 32`
+	// 各子查询只访问状态索引的首个位置。仅采集聚合滞留时间和是否需要人工回收，不读取任何资源标识。
+	HGScanBacklogSampleSQL = `SELECT
+COALESCE((SELECT TIMESTAMPDIFF(SECOND,available_at,UTC_TIMESTAMP(3)) FROM scan_jobs
+ WHERE state='queued' AND available_at<=UTC_TIMESTAMP(3) ORDER BY available_at,job_id LIMIT 1),0),
+COALESCE((SELECT TIMESTAMPDIFF(SECOND,available_at,UTC_TIMESTAMP(3)) FROM scan_cleanup
+ WHERE state='waiting' AND available_at<=UTC_TIMESTAMP(3) ORDER BY available_at,asset_id LIMIT 1),0),
+EXISTS(SELECT 1 FROM scan_cleanup WHERE state='failed' LIMIT 1)`
+
+	// 本人每天固定额度，同输入或作业事务原子增加；幂等读取路径不修改本表。
+	HGScanEnsureDailyQuotaSQL = `INSERT INTO scan_daily_quota (day_utc,owner_id) VALUES (?,?) ON DUPLICATE KEY UPDATE owner_id=scan_daily_quota.owner_id`
+	HGScanReadUploadQuotaSQL  = `SELECT upload_bytes FROM scan_daily_quota WHERE day_utc=? AND owner_id=?`
+	HGScanChargeDailyQuotaSQL = `UPDATE scan_daily_quota SET jobs=jobs+?,upload_bytes=upload_bytes+?
+WHERE day_utc=? AND owner_id=? AND jobs<=? AND upload_bytes<=?`
+	HGScanDropDailyQuotaSQL = `DELETE FROM scan_daily_quota WHERE day_utc<UTC_DATE()-INTERVAL 2 DAY ORDER BY day_utc,owner_id LIMIT 64`
 )

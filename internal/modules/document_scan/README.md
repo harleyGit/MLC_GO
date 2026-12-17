@@ -1,43 +1,83 @@
 # 扫描工作台接入与验收
 
-对应 `MLC-Scan-TechSpec.md`、`MLC-Scan-Tasks.md` 与设计包 `MLC-Scan-OpenAPI.json` 1.0。
+对应 `MLC-Scan-TechSpec.md`、`MLC-Scan-Tasks.md`、`MLC-Scan-OpenAPI.json` 1.0。以下区分功能实现、隔离环境实测和发布门槛。
 
-## T00：项目接入事实
+## T00：接入方式与版本
 
-| 范围 | 核对结果 |
+- `MLC_React` 的个人中心「即时通信」之后入口为「工具 → 扫描」。`/scan/` 是独立 Vite 入口，不参与主站的登录启动链；当前账号只用于划分 IndexedDB 草稿。安装基础离线包后，同一入口可免登录、断网使用。
+- Web 锁定 OpenCV.js `4.12.0-release.1`、PDF.js `5.4.624`、pdf-lib `1.17.1`。同源、校验长度与 SHA-256 的清单覆盖 Worker、WASM、CMap、字体及许可证。基线 release 构建 `d5d96f94148c195035f8` 的基础包为 215 项、17,543,912 字节，未分发可选解码器。HEIF/AVIF 与 TIFF 分别安装和自检：HEIC 使用 `libheif-js 1.23.7`，AVIF 用浏览器解码，TIFF 用 `UTIF 3.1.0`。HEIF 的 LGPL 分发、对应源码及 HEVC 专利条件仍须在发布前审查。
+- Go API 和 `cmd/hg_scan_dispatcher` 无需 CGO。独立 `cmd/hg_scan_vision` 使用 GoCV `0.42.0` / OpenCV `4.12.0`；原生隔离镜像见 `deployments/scan/Dockerfile`。本机 arm64 构建自检报告 Poppler `25.03.0-5+deb13u4`、libheif `1.23.7-2~deb13u1`、Tesseract `5.5.0-1+b1`，简体中文及英文语言包 `4.1.0-2`；验收镜像 ID 为 `sha256:38530bac5fcc3b5b751c7bc427b9ea00ad32ce3953f83b2d3ebe13f80f255c98`。
+- 使用 `RouteSpec`、API Gateway、公共请求签名、JWT 会话和 IAM，私有对象走已有 AWS S3 SDK。迁移为 `000117_document_scan`、`000118_scan_runtime` 和 `000119_scan_permissions`。未对项目现有 debug、pre、prod 数据库执行迁移。
+- 本轮样张是程序生成的色板、试卷、文字 PDF、相机替身和不含个人信息的中英混合页。未取得盲评样本、真机系统分享或真实收件人授权。
+
+## T01–T12 实施证据
+
+| 任务 | 实现与实测 | 发布前尚缺的证据 |
+| --- | --- | --- |
+| T01 | 像素中心坐标、变换逆映射、四角验证和页面修订。Node 覆盖 contain/cover、缩放、旋转、镜像和自相交；Chrome 合成 EXIF 1–8 方向验证。 | 真机转屏、缩放、镜头视场切换的 ≤1 px 误差。 |
+| T02 | Chrome 解码 JPEG、PNG、静态 WebP。PDF.js 离线预览、选择第 2 页转图、pdf-lib 混排；导出提取仍可读三页原生文字。实测加密、签名及表单附件 PDF 仅预览并原样导出；有文件头尾但无页面结构的损坏 PDF 被拒。 | 实际业务签名样本、HDR/广色域与更多 HEIF/TIFF 编码变体。 |
+| T03 | Chrome 159/macOS 14.4.1：拒绝错误 SHA-256 的新版，关页、禁用 HTTP 缓存和阻断网络后冷开，恢复五页顺序并导出；验证跨标签冲突与身份切换隔离。在 IndexedDB 提交处注入配额异常，旧稿未覆盖，新页仍在内存。`scan-web-v1` 可拒绝迁移，确认后另存 `scan-web-v2` 并保留页序和历史。 | 操作系统清退、实际站点配额耗尽以及 iPhone 主屏幕入口。 |
+| T04 | 摄像头由本人启动，有视频降级、后置优先、切镜/退后台释放、拍摄后重检；Chrome 注入相机拒绝/占用，模拟相机断网拍摄，在无 `ImageCapture` 时验证视频帧降级与落盘。 | 真机相机权限、USB、ImageCapture、受限浏览器及自动快门门槛。 |
+| T05–T06 | OpenCV.js Worker 做轮廓检测和透视矫正；手动四角、放大镜、原图对比、高清核对、撤销重做；前后端保守校正亮度并保护深色和彩色笔迹。 | 白纸白桌、反光、遮角、低对比关键笔迹和颜色误差的锁定集；未取得可发布的画质结论。 |
+| T07 | Chrome 冷启动恢复原序并实际导出五页；A4 横向 PDF 为 `841.89 × 595.28 pt`。移动端先生成再分享，系统取消保留本机成品。 | 真机照片、信息附件、飞行模式、iOS/Android/Windows 兼容矩阵。 |
+| T08 | MySQL 8.0.44、SeaweedFS 4.51、Redis 7.4.2 隔离实测：6 条动态路由、JWT/IAM、摘要、归属、重放/冲突和回收。TLS 桶拒绝匿名，三套凭据分别验证动作限制。空夹具执行 117–119 up/down，扫描表 `6 → 0`、新增权限 `3 → 0`。 | 未对真实配置、数据量、生产网关和备份回收进行演练。 |
+| T09 | 无网络、只读根、非 root 的 arm64 容器实测七种 MIME 的 `inspect` 和选中页 `convert`；十页 TIFF、三页 PDF 完整枚举，尺寸冲突返回失败。真实 MySQL 复验并发领取、过期换租约、旧心跳及删除后迟到提交被拒。一张 1200×800 合成中英彩色页以全幅、彩色文档强度 0.80 输出 PNG，Chrome 与 GoCV 解码后逐像素 RGB 一致。 | AMD64 镜像实测、目标负载下的回收、复杂裁切及代表性样本的跨引擎偏差。 |
+| T10 | Chrome 到真实隔离 Go、MySQL、SeaweedFS、GoCV：确认前无上传，重联不自动重传，较早修订只显示候选，明确删除后重联自动提交撤销。断网实测 TIFF 扩展枚举十页只转换所选两页，以及 HEIC/AVIF 单主图转换。 | 更多设备兼容与扩展格式压力、分发许可审查。 |
+| T11 | 实测双页可搜索 PDF、中英文本及复制顺序。合成原图与 OCR PDF 内嵌图的 RGB 帧摘要相同；`pdftotext -bbox` 可读取文字框。Chrome 实测 A4 小图 OCR 失败后，由本人点击复用已上传的副本生成普通 PDF，未再上传。 | 库外样本的 CER、表格、手写、公式与低置信度分布。 |
+| T12 | 隔离单 Worker 样张运行 17 次，混合探测、转换、渲染、OCR 的 P50 为 233 ms、P95 为 840 ms（含容器启动）。4032×3024 合成 JPEG、试卷配方、每轮 5 页 A4 PDF，共 20 轮：单容器 P50 1.175 s、P95 1.465 s，最大内存峰值 90 MiB；Chrome 离线 P50 1.758 s、P95 1.986 s。Chrome 同样分辨率单页 JPEG 8 次 P95 536 ms，预览调整 5 次 P95 307 ms（均含界面观察开销）。实测超边长拒绝、强制中止后回收容器、关闭接收仍可查可撤销。调度器记录固定错误类别、处理时延、重试以及队列/回收滞留时间。 | 目标手机和生产配置下的内存峰值、混合容量、实机分享、授权盲评和正式灰度。合成数据不代表生产容量。 |
+
+双调度器另接收 10 个同时提交的合成作业：PDF 探测、TIFF/AVIF 转图、PNG 增强和双页 OCR。10 项均校验并下载成功，入队 P95 61 ms，从提交至校验结果 P50 1.806 s、P95 2.997 s；撤销输入后 10 项下载均返回 410。该记录包含隔离夹具已有排队项，网关生产部署和容量另验。
+
+## A01–A16 验收记录
+
+Web 样本在 32 GiB 的 Apple Silicon Mac（Mac14,9、macOS 14.4.1）上，用独立 Chrome 159 档案、回环静态服务执行；断网测试禁用 HTTP 缓存并阻断静态服务或使用 Chrome 离线模式。云端测试使用隔离数据库、TLS 对象存储和真实 OCI 引擎。以下是实测覆盖及未测项：
+
+| 场景 | 实测 | 未测 |
+| --- | --- | --- |
+| A01 首次离线、准备后重开 | 无缓存时无法打开；联网准备后，断网关页冷开，导入、模拟相机、编辑、恢复草稿和生成 PDF 均成功；扫描资源未访问第三方，未请求业务 API。 | iPhone 飞行模式、主屏幕入口。 |
+| A02 图片存入照片 | 桌面真实解码及本机 JPEG/PNG 文件出口；文件分享入口验证“系统接管”与“取消”状态。 | iPhone 相册落盘、方向、裁切与页脚核对。 |
+| A03 五页重排与分享 | Chrome 实际恢复重排后的五页并导出，PDF 解析确认五页；Node 验证 File 交给系统及取消后保留文件。 | 离线连拍五页后的真机分享取消、重试和经授权的“信息”附件。 |
+| A04 相机和分享降级 | Chrome 注入拒绝/占用、移除 `ImageCapture` 后仍可用模拟视频帧拍摄，Node 检查系统分享决策。 | 真机权限、占用、USB、系统批量分享与受限浏览器行为。 |
+| A05 坐标与视场 | Node 检查 contain、cover、缩放、旋转、镜像和非法四角；Chrome 解码 EXIF 1–8 的实际尺寸。 | 拖动中真机转屏、外接镜头切换、现场 ≤1 px。 |
+| A06 取景误检 | 合成亮纸与平亮背景可区分，Chrome 可手动应用候选、保留全幅并核对高清局部。 | 白桌、反光、失焦、遮角、自动快门连拍的代表性现场。 |
+| A07 细线和彩色笔迹 | 合成试卷、有色批注与局部高清处理路径已跑通。 | 真实低对比铅笔、印章、公式、颜色误差及 200% 盲评。 |
+| A08 照片及颜色 | 合成含 GPS 的照片 JPEG 离线导出保持原尺寸，ImageIO 验证定位元数据已移除；原貌 PNG 导出保留透明像素和对应色块 RGB。 | 广色域/HDR、相纸与肤色的代表性样本。 |
+| A09 批量导入、键盘 | Chrome 拖入 20 项，保留 18 项（含重复页），损坏、超尺寸分别提示；验证自然排序、方向键按 1 源像素微调、JPEG/PNG 文件名及尺寸。 | USB 摄像头实拍。 |
+| A10 原生、扫描及复杂 PDF | 离线保留原生文字，选择第 2 页转图，混排 12 页；正确和错误口令、签名、表单附件、损坏文件均已实测。Poppler 核验合成文件的签名有效，浏览器原件导出逐字节一致。 | 业务复杂 PDF 样本。 |
+| A11 草稿与升级失败 | 注入 `QuotaExceededError`、跨标签冲突、换账号、校验错误更新、旧引擎稿拒绝或另存均已复验。 | 系统强退、实际配额耗尽。 |
+| A12 导出版本与纸型 | Chrome 连续改变滤镜 5 次只显示新预览；导出中重排取消旧结果，撤销/重做有效；20 轮五页 A4 实际导出，验证 `841.89 × 595.28 pt`，另验证 JPEG/PNG 字节。 | 目标设备上的 12 MP 资源峰值和实际低内存分卷。 |
+| A13 幂等与租约 | 同键同参复用、异参 409；真实 MySQL 并发领取只有一人成功，租约过期后更换、旧心跳拒绝、删除后的迟到提交拒绝。单独终止转换容器后无容器遗留。 | 目标平台下的长时间故障演练。 |
+| A14 账号与回收 | JWT、IAM、跨账号输入及作业访问、撤销和真实 S3 物理删除已实测；独立桶匿名拒绝。 | 实际生产逆向代理、对象生命周期和备份配置。 |
+| A15 格式、上限与超时 | 七种 MIME 原生探测和转换；Chrome 断网验证十页 TIFF 只导入所选两页、HEIC/AVIF 主图；错误摘要、假扩展、动图和超边长均有负例。真实 PDF 隔离转换注入 20 ms 预算时无结果、无容器遗留，恢复预算后同一第 5 页转图成功。 | 代表性 TIFF 压缩与按实际作业预算触发复杂 PDF 超时。 |
+| A16 离线重联 | 真实 Chrome → 签名 Go API：确认前零上传，重联不重传，旧修订只显示候选，离线明确删除后重联提交，草稿继续可用。 | 上线环境下的 CDN、会话失效及重连组合。 |
+
+macOS Safari 17.4.1 因系统未启用远程自动化，未能创建 WebDriver 会话。现有 iPhone 均显示不可用，iOS 17.6.1、18.5、当前 Safari、主屏幕、照片与信息均未完成真机验收；Android Chrome、Windows Chrome/Edge 和受限内置浏览器同样缺运行环境。合成样本未用于竞品盲评或准确性结论。P2 的书页展平、离线 OCR、Office/OFD 和实体扫描仪按独立能力验收。
+
+## 发布阻塞
+
+- 2026-12-17 查询 [OSV](https://osv.dev/) 中的本次 Web 直接依赖及选定转依赖、GoCV 和 Debian 运行时版本；Debian 的 [Poppler](https://security-tracker.debian.org/tracker/source-package/poppler)（如 `CVE-2026-107705`）和 [Tesseract](https://security-tracker.debian.org/tracker/source-package/tesseract)（如 `CVE-2026-119338`）仍有条目将当前 trixie 版本列为受影响。镜像仅用于隔离验收；保持云端及 OCR 开关关闭，取得经审查的运行时版本后重新构建并复验。包名级查询不覆盖 WASM 或镜像中的所有传递库。
+- 真机验收、HEIF 分发许可核对、授权样本盲评及目标部署环境压测尚未签收。功能实现和本机样张通过不构成灰度批准。
+
+## 本地构建与隔离复验
+
+1. `MLC_React` 中执行 `node --test src/modules/pages/personal_center/hg_scan/hg_scan_core.test.js src/api/hg_api_url.test.js`、本次路径 ESLint、`npm run build:pre` 或 `npm run build:release`。本轮构建机实际为 Node 24.7.0、Vite 7.1.5，未改项目 `.nvmrc`。用本机回环静态服务提供构建产物，须正确提供 `.mjs` 和 `.wasm` 的 MIME。先安装 `/scan/` 离线包，再阻断静态服务或切飞行模式，冷开并测试导入、选页、草稿和导出；用 PDF 解析器核对实际页数、纸型及文字。安装扩展时检查基础包未提前下载扩展字节。
+2. `MLC_GO` 中执行 `go test -tags production ./internal/modules/document_scan/... ./internal/pkg/hg_router ./internal/pkg/middleware ./internal/pkg/config ./internal/pkg/permission ./internal/response/... ./migrations`、`go test -race ./internal/modules/document_scan/...` 和 `CGO_ENABLED=0 go build -tags production -o <临时路径> .`。根包 `go test -tags production .` 有既有私有上传签名和通话令牌复核两项 IM 失败。
+3. `docker build -f deployments/scan/Dockerfile -t mlc-scan-vision:local .`，再以 `docker run --rm --network=none --read-only --cap-drop=ALL mlc-scan-vision:local probe` 核对版本与实际编解码/OCR 声明。保留镜像摘要与依赖清单，调度器只接受本地已就绪的 OCI 摘要。在隔离库回环网关上使用程序生成的文档，按 `PUT → POST → GET → GET result → DELETE` 验证字节和摘要、对照第二账号与无权限账号。删除原件后关联任务不能下载；另查独立测试桶确认物理删除。
+4. 真机验收需连上目标设备：从主屏幕入口准备后进入飞行模式，拍摄五页、排序、关页重开并导出 A4 PDF。取消后再分享；本人分别在「照片」核对像素与方向、在获准收件账号核对收到的是可打开的 PDF 文件。记录设备、版本、构建、是否冷启动和样本类别。
+
+## 启用、私有存储与回退
+
+| 开关 / 参数 | 行为 |
 | --- | --- |
-| Web 构建 | 项目用 JavaScript/JSX，锁文件为 React 19.1.1、Vite 7.1.5。Node 以 `.nvmrc` 为准。现有构建未集成 OpenCV.js、PDF.js 或扫描离线包；参考包只提供几何和分享示例。 |
-| Web 路由 | 主入口挂载 `HGIAMAccessProvider` 和鉴权路由。个人中心「即时通信」之后新增「工具 → 扫描」，直接打开独立 `/scan/`。扫描页使用本机账号标识区分草稿，不等待 API。 |
-| Web 部署 | `vite build` 同时输出主站与 `scan/index.html`。静态服务须优先为 `/scan/` 提供该文件；不要把它回退到主站 HTML。`/scan/hg_scan_sw.js` 仅控制本站 `/scan/`。脚本和资源应按原字节部署，构建清单使用 SHA-256 和实际字节数校验。 |
-| Go 与媒体 | 项目 Go 模块声明 1.24.1；本轮用 Go 1.26.4。主服务使用 `RouteSpec`、API Guard、JWT 和现有业务信封。媒体短时签名和后台审核不能直接承担短期扫描删除；扫描适配器复用项目已有的 AWS SDK，使用独立 SeaweedFS 桶及分开的 PUT、GET、DELETE 身份。 |
-| MySQL 与 CI | 增量迁移为 `000117_document_scan`，适用于 MySQL 8/InnoDB。应用根入口用 `-tags production`。现行错误码 CI 校验旧字典兼容；扫描没有占用新业务码，也没有启动现有外部服务验收。 |
-| 样本授权 | 本轮仅使用在测试中生成的模拟试卷、JPEG/PNG/WebP、合成 EXIF 方向标识、伪装文件和模拟相机帧。未取得可用于真机保真盲评的个人或第三方文档授权。 |
+| `VITE_SCAN_LOCAL`、`VITE_SCAN_AUTO_CAPTURE` | `VITE_SCAN_LOCAL=false` 隐藏新入口并停止生成新扫描 SW；已有离线版仍可导出。自动拍摄默认关闭。 |
+| `VITE_SCAN_CLOUD`、`VITE_SCAN_OCR`、`VITE_SCAN_CODEC_HEIF`、`VITE_SCAN_CODEC_TIFF` | 缺省关闭。分别控制 Web 云端面板、OCR 选项和两个扩展包发布；扩展单独下载，文档留在本机。 |
+| `MLC_SCAN_ENABLED`、`MLC_SCAN_ACCEPTING` | 均默认关闭。前者挂载鉴权路由，要求 Gateway、MySQL 迁移、IAM 目录和私有对象配置；后者允许新输入和任务，并依赖隔离 Worker 的有效自检心跳。关闭接收后保留查询、下载、删除和既有幂等回执。 |
+| `MLC_SCAN_OCR`、`MLC_SCAN_HEIF`、`MLC_SCAN_AVIF`、`MLC_SCAN_TIFF` | 分别开放特定云端能力，须同时满足已验证引擎能力；默认关闭。 |
+| `MLC_SCAN_S3_ENDPOINT`、`MLC_SCAN_S3_REGION`、`MLC_SCAN_S3_BUCKET`、`MLC_SCAN_S3_CA_FILE` | 服务端配置独立 HTTPS 桶；私有 CA 可选。为 `WRITE`、`READ`、`DELETE` 注入各自的 `MLC_SCAN_S3_<动作>_KEY`、`MLC_SCAN_S3_<动作>_SECRET`。检查写入身份不能删除或读取、清理身份不能写入或读取、读取身份不能列表，外部不得绕过 S3 访问 filer/volume。SeaweedFS 简单 `Write` 同时允许 PUT 和 DELETE，必须用实际 IAM/桶策略限制动作并复验。 |
+| `MLC_SCAN_DB_DSN`、`MLC_SCAN_DOCKER_SOCKET`、`MLC_SCAN_ENGINE_IMAGE`、`MLC_SCAN_SCRATCH_DIR` | 仅供可信 `hg_scan_dispatcher`。使用专用数据库账号、本地 Unix Socket、固定 OCI digest、非 root 服务用户和有配额的专用暂存目录（建议服务生命周期管理的临时文件系统）。MySQL TCP 要求可信 TLS。只读输入挂载、容器内临时输出和有界回传；API 服务不挂 Docker Socket。 |
+| `MLC_SCAN_MAINTENANCE_ONLY` | `true` 时可信调度器不启动或发布引擎，只处理租约恢复、到期撤销和清理。 |
 
-## T01–T12 实施状态
-
-| 任务 | 已实现、已验证与待验收边界 |
-| --- | --- |
-| T01 | 以方向归一后的像素中心保存四角，维护单调修订并校验自主裁切几何。Node 验证 contain/cover、变换不可逆、镜像、自相交及 A4 点数；Chrome 验证合成 EXIF 1–8 的方向归一尺寸。 |
-| T02 | JPEG、PNG、静态 WebP 使用字节探测与浏览器解码；动图及不受支持的格式单独提示。HEIF/AVIF 有受限的格式探测与系统解码尝试，未验证设备样本。PDF 可直接准备原件并交给浏览器查看、分享或下载，尚未接入 PDF.js 的本地选页、混排编辑和密码处理。 |
-| T03 | IndexedDB 原子保存原件、页序、撤销历史；旧标签按版本拒绝覆盖。Vite 生成仅扫描资源的离线清单，安装通过校验并在浏览器用 Worker 自检后登记构建。Chrome 已验证错误 SHA-256 的更新被拒绝、禁用 HTTP 缓存并阻断静态服务后可重新打开扫描页及恢复草稿。存储配额注入和 iPhone 主屏幕需真机验收。 |
-| T04 | 摄像头由本人启动，支持切换镜头、视频帧回退、取景提示和静态图重新检测；切后台释放轨道。Chrome 已用模拟摄像头离线拍摄和保存，真实镜头、静态 ImageCapture、自动快门尚未验收。自动快门缺省关闭。 |
-| T05–T06 | 主工作区支持四角及边拖动、放大镜、旋转、原图对比、高清局部及撤销重做。串行 Dedicated Worker 提供浏览器原生透视和保守的纸底校正，彩色批注优先保护。未引入 OpenCV.js/WASM；反光、阴影、高分辨率峰值和内容保真未完成代表性验证。 |
-| T07 | 可从原件导出 JPEG/PNG 和多页 PDF，手机使用先准备再点击的文件分享，桌面可下载。Chrome 离线恢复并导出五页；PDFKit 能逐页解码。iPhone 保存到「照片」、通过「信息」发送及 Android、Windows/Safari 实机结果尚无，A01–A12 未整体通过。 |
-| T08 | 六条 API 的模块绑定、私有对象适配器、上传摘要、任务幂等、本人归属、迁移和清理队列已实现。以模块测试与 MySQL 替身验证相关分支。尚未接到主服务运行入口，未在真实或隔离 MySQL/SeaweedFS 执行迁移往返。 |
-| T09 | 已提供持久队列领取、租约心跳、按租约提交、有限重试、过期撤销和物理清理接口。旧租约提交无法释放暂存对象的清理任务，已有 SQL 替身测试。GoCV、隔离编解码进程及可信调度器还未接入。 |
-| T10–T12 | Web 云端同意与结果对比、扩展解码包、OCR、端到端云端验收、盲评、压测和灰度均待接入或验收。 |
-
-## 后端契约和关闭边界
-
-- 模块 `HGNewScanModule` 复用 `RouteSpec` 生成目录；路径参数匹配之后，仍按实际模块内路径执行既有 API Guard 和 JWT。六条路径见 `HGScanRouteCatalog()`。输入上传使用 `application/octet-stream`、`X-Content-SHA256`；作业提交使用 `application/json`、`Idempotency-Key`。
-- 设计包的 JSON 信封按项目约定映射：缺省 `code/message/result/tid/timestamp`；客户端用 `Accept: application/vnd.mlc.v2+json` 协商 `code/error/message/data/trace_id`。不存在与跨账号资源返回相同的 404。同键异参用 `COMMON_IDEMPOTENCY_CONFLICT`，结果未准备好用 `COMMON_CONFLICT`，已撤销或到期用 `COMMON_GONE`，摘要或四角不可用用 `COMMON_UNPROCESSABLE`，任务内部错误用对象中的 `errorKey`。成功下载返回私有二进制、实际 MIME、实体长度和 `X-Content-SHA256`。
-- 上传每个输入最多 40 MiB，每个作业至多 30 页、不同输入总计 150 MiB，图像尺寸在请求参数层有限制，真正解码限制必须由隔离引擎再执行。现有代码每 API 进程同时接受至多 2 个上传、4 个结果流；每原件至多关联 64 个任务。没有吞吐容量结论。
-- 对象写前登记补偿，写完才事务提交可见元数据。撤销访问和登记清理同事务完成，租约失效后不能发布结果。保留墓碑进行幂等，不把逻辑撤销等同于已抹除存储备份；发放或已开始的下载不能远程撤回。
-- 主入口当前不注册扫描模块，也没有通过开关启用云端的捷径。接入时需要具备已验证的私有桶与生命周期、授权与每用户配额策略、可信独立 Worker 以及隔离的迁移和故障演练。Go API 不承担原生解码。
-
-## 验证及回退说明
-
-- Web：在 `MLC_React` 可运行 `node --test src/modules/pages/personal_center/hg_scan/hg_scan_core.test.js src/api/hg_api_url.test.js`、对本次修改文件运行 ESLint，并用 `npm run build:release` 构建。浏览器验收使用构建产物的独立本机 HTTP 回环地址，关闭缓存并断开静态服务；本机模拟并不代表真机系统分享。
-- Go：`go test -tags production ./internal/modules/document_scan ./internal/pkg/hg_router ./internal/pkg/middleware ./internal/response/... ./migrations`、扫描模块 `-race` 和生产入口构建均通过。根包两项 IM 测试（私有上传签名、通话令牌复核）失败，排除本次唯一进入根包依赖的新增 SQL 文件后仍复现。真实数据库、对象存储与原生 Worker 需独立验收。
-- 最小真机复测：首次联网打开 `/scan/` 并准备离线，在同一入口重开；飞行模式拍 5 页、排序、重开草稿并生成 A4 PDF。分享取消后再次发起；本人在照片中核对方向、分辨率、纸边和内容，在获准的测试收件账号核对是否收到真实 PDF。iOS 17.6.1、18.5、Android Chrome、Windows Chrome/Edge、macOS Safari 及受限内置浏览器均未完成该项。
-- Web 停止新入口可构建 `VITE_SCAN_LOCAL=false`，离线已缓存的旧页面可能继续可用直至更新。弃用前先允许用户导出本机原件；不要以清站点数据代替回退。MySQL 先停新接入与计算，保留清理至队列排空再回退。`000117_document_scan.down.sql` 删除扫描专用表，只有确认不存在待清理对象及有效作业后才能演练，不能替代对象回收。
+- IAM 权限为 `scan:job:process`、`scan:job:read`、`scan:job:delete`；新增目录项不自动授予角色。路径始终是 `/api/v1/scan`；输入使用 `application/octet-stream`、`X-Content-SHA256`，提交使用 `Idempotency-Key`。已签名用户的资源查询再验证本人归属，跨账号与不存在返回同样的 404。
+- 云端上限：每输入 40 MiB，每作业 30 页及累计原件 150 MiB；每页 40 MP、累计 300 MP；每账号 UTC 日额度 32 个新作业、300 MiB 新原件。队列软限 128 项，网关限制来源和单实例在途，每进程 2 上传/4 下载、每个调度器串行一个作业。原件从上传起最多 24 小时，结果不晚于原件。环境受限或出现积压时关闭新任务，保留本机功能。
+- 启用 v2 信封使用 `Accept: application/vnd.mlc.v2+json`，否则保留旧信封。结果是私有、`no-store` 文件字节；Web 复核长度、类型、摘要后才提供保存或对比。已撤销返回 410、同键异参返回 409、错误摘要返回 422。过期租约不能发布；失败、取消及未知提交状态保留补偿登记。应用访问在撤销事务提交后停止，物理回收和备份按平台独立策略执行。
+- 回退顺序：先关 `MLC_SCAN_ACCEPTING`，保留鉴权查询/删除和回收；排空或依法撤销短期资产后，把调度器切成仅回收模式，核对桶及清理表。需要移除数据库结构时先收回新增权限绑定，再按 `119 → 118 → 117` 回退；`117 down` 删除扫描专用表，不能替代物理清理，也不能在仍有有效引用时执行。Web 通过关闭相应开关或回退完整静态构建保留旧版缓存与草稿。

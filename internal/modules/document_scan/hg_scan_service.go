@@ -48,8 +48,14 @@ func HGNewScanService(db *sql.DB, assets HGScanAssets, admission HGScanAdmission
 	return &HGScanService{repo: hgScanRepository{db: db}, assets: assets, admit: admission}, nil
 }
 
-// HGPutScanInput 先核验本人幂等键，再预登记清理，写对象之后才提交元数据。
+// HGPutScanInput 先核验本人幂等键，再预留本人输入和清理记录，写对象后才能发布。
 func (s *HGScanService) HGPutScanInput(ctx context.Context, owner, id string, upload HGScanUpload) (HGScanInput, bool, error) {
+	if upload.Reader == nil || upload.Bytes < 1 {
+		return HGScanInput{}, false, hgerrors.HGCommonInvalidParam
+	}
+	if upload.Bytes > hgMaxScanInput {
+		return HGScanInput{}, false, hgerrors.HGCommonBodyTooLarge
+	}
 	row, err := hgScanReadInput(s.repo.db.QueryRowContext(ctx, SQL.HGScanReadInputSQL, owner, id))
 	if !errors.Is(err, hgerrors.HGCommonNotFound) {
 		if err != nil {
@@ -60,11 +66,32 @@ func (s *HGScanService) HGPutScanInput(ctx context.Context, owner, id string, up
 	if err := s.admit(ctx, owner, nil, upload.MIME); err != nil {
 		return HGScanInput{}, false, err
 	}
+	var used int64
+	err = s.repo.db.QueryRowContext(ctx, SQL.HGScanReadUploadQuotaSQL, time.Now().UTC().Format("2006-01-02"), owner).Scan(&used)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return HGScanInput{}, false, hgScanDBError(err)
+	}
+	if used+upload.Bytes > hgScanDailyBytes {
+		return HGScanInput{}, false, hgerrors.HGCommonRateLimited
+	}
 	meta := HGScanAssetMeta{AssetID: uuid.NewString(), Purpose: hgScanSourcePurpose, MIME: upload.MIME, Bytes: upload.Bytes, SHA256: upload.SHA256}
-	if err := s.hgStageAsset(ctx, meta, upload.Reader); err != nil {
+	input, reserved, err := s.repo.hgReserveScanInput(ctx, owner, id, meta.AssetID, upload)
+	if err != nil || !reserved {
+		return input, false, err
+	}
+	if err = s.assets.HGPutPrivateScanAsset(ctx, meta, upload.Reader); err == nil {
+		err = s.repo.hgPublishScanInput(ctx, owner, id, meta.AssetID, upload.Bytes)
+	} else {
+		err = hgerrors.Wrap(hgerrors.HGCommonUnavailable, err)
+	}
+	if err != nil {
+		// 发布结果未知时只移除属于该次尝试且仍未发布的输入，原件的回收记录保持有效。
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_, _ = s.repo.db.ExecContext(cleanup, SQL.HGScanDropPendingInputSQL, meta.AssetID)
 		return HGScanInput{}, false, err
 	}
-	return s.repo.hgPersistInput(ctx, owner, id, meta.AssetID, upload)
+	return input, true, nil
 }
 
 // HGCreateScanJob 不在请求中等待计算；拒绝当前隔离 Worker 不能执行的配方。
