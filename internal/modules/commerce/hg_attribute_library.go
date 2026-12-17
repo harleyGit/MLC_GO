@@ -290,7 +290,8 @@ func hgValidLibraryItem(a HGAttributeLibraryItem) bool {
 	*/
 	if !hgAttributeCode.MatchString(a.Code) || !hgAttributeCode.MatchString(a.GroupCode) ||
 		!hgText(a.Name, 32, true) || !hgLongText(a.Description, 512) || a.OptionCount != 0 || a.ReferenceCount != 0 ||
-		(a.SKUCapable != nil && *a.SKUCapable && !hgEnumAttribute(a.DataType)) ||
+		(a.SKUCapable != nil && *a.SKUCapable && !hgEnumAttribute(a.DataType) &&
+			!(a.DataType == "measurement" && a.ValuePolicy != nil && a.ValuePolicy.Mode == hgTypedValue)) ||
 		(a.FilterCapable != nil && *a.FilterCapable && a.DataType == "media") ||
 		len(a.Options) > hgMaxTemplateOptions || len(a.DefaultValues) > hgMaxTemplateValues ||
 		!hgValidValuePolicy(a.ValuePolicy, a.DataType, a.UnitDimension, a.DefaultUnit) {

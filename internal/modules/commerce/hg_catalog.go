@@ -13,7 +13,8 @@ import (
 
 // HGSKUSelectionValue 是消费者选择器中的稳定选项；标签不会用于成交匹配。
 type HGSKUSelectionValue struct {
-	ID               string `json:"id"`                         // 在其所属维度内唯一的规格值 ID。
+	ID               string `json:"id"`                         // 旧选择协议中的值标识，保留给旧客户端。
+	SpecValueID      string `json:"specValueId,omitempty"`      // 本商品稳定规格实例 ID；无结构化规格的旧款省略。
 	Label            string `json:"label"`                      // 已审商品版本的实际展示名。
 	Hex              string `json:"hex,omitempty"`              // 已审核快照的标准色块；空使用文字样式。
 	ImageURL         string `json:"imageURL,omitempty"`         // 版本中该规格值实际绑定的展示图，可缺省。
@@ -32,7 +33,9 @@ type HGSKUSelectionDimension struct {
 // HGSKUSelectionItem 是公开 SKU 快照，仅表达展示可售，不是库存承诺。
 type HGSKUSelectionItem struct {
 	ID             string            `json:"skuId"`                    // 购买时需重新校验的稳定 SKU ID。
-	Values         map[string]string `json:"values"`                   // 按属性 ID 记录此 SKU 的选择值；默认 SKU 为空映射。
+	Values         map[string]string `json:"values"`                   // 兼容旧客户端的选择值；默认 SKU 为空映射。
+	SpecValueIDs   map[string]string `json:"specValueIds,omitempty"`   // 销售属性到商品规格实例 ID；默认款无实例。
+	SpecKey        string            `json:"specKey,omitempty"`        // 结构化商品的规范化组合键，单默认款为 default。
 	PriceCent      int64             `json:"priceCent"`                // 当前单买价，人民币分。
 	GroupPriceCent *int64            `json:"groupPriceCent,omitempty"` // 可选拼单展示价，人民币分。
 	ImageURL       string            `json:"imageURL,omitempty"`       // 规格专图，空表示商品主图。
@@ -49,6 +52,17 @@ type HGSKUOptions struct {
 	Dimensions       []HGSKUSelectionDimension      `json:"dimensions"`           // 最多五个规格维度。
 	SKUs             []HGSKUSelectionItem           `json:"skus"`                 // 最多 500 款；未公开的版本不返回。
 	ImageMedia       map[string]HGCommerceImageInfo `json:"imageMedia,omitempty"` // 矩阵中实际使用的规格图片；按 URL 去重，只返回授权衍生图。
+}
+
+// hgPublishedSpecValue 是矩阵查询返回的关联快照；历史 JSON 仅包含旧选值对。
+type hgPublishedSpecValue struct {
+	HGSpecPair         // 已保存的销售属性及兼容选值。
+	SpecValueID string `json:"specValueId"`      // 回填前为空，由同一套规则推导。
+	Label       string `json:"label"`            // 已发布实例标签；旧版本从 SKU 标签快照恢复。
+	Standard    string `json:"standardOptionId"` // 关联实例的标准分类，可为空。
+	Source      string `json:"source"`           // 实例来源；旧快照没有该字段。
+	ImageURL    string `json:"imageURL"`         // 同商品存续规格图；旧版本从展示配置恢复。
+	Order       int    `json:"sortOrder"`        // 关联中记录的维度次序，从 1 开始；历史 JSON 已按模板排序。
 }
 
 func hgPublicMissing(err error) error {
@@ -128,6 +142,7 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 	}
 	var template HGCategoryTemplate
 	var preferred string
+	saleDefs := make(map[string]HGAttributeDefinition, hgMaxSaleDimensions)
 	specImages := map[HGSpecPair]string{}
 	var privateValues map[HGSpecPair]HGCustomSpecValue // 同一已发布版本中的实例，不读取商家草稿。
 	var imageMeta map[string]HGCommerceImageInfo
@@ -154,6 +169,11 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 				return HGSKUOptions{}, err
 			}
 		}
+		for _, attribute := range template.Attributes {
+			if attribute.Kind == "sale" {
+				saleDefs[attribute.ID] = attribute
+			}
+		}
 		var defaultRaw, imagesRaw, metaRaw []byte
 		if err = tx.QueryRowContext(ctx, q.HGCommercePresentationSelectionSQL, product, p.PublishedVersion).
 			Scan(&defaultRaw, &imagesRaw, &metaRaw); err != nil {
@@ -170,7 +190,9 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 				return HGSKUOptions{}, err
 			}
 			for _, image := range images {
-				specImages[image.HGSpecPair] = image.ImageURL
+				pair := image.HGSpecPair
+				pair.ValueID, _ = hgSpecInputIdentity(saleDefs[pair.AttributeID], pair.ValueID)
+				specImages[pair] = image.ImageURL
 			}
 		}
 		if len(metaRaw) != 0 {
@@ -196,7 +218,12 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 			}
 		}
 	}
-	hgAdd := func(item *HGSKUSelectionItem, attr, value, name, label string, pair HGSpecPair) {
+	hgAdd := func(item *HGSKUSelectionItem, spec hgPublishedSpecValue, name string) {
+		attr, value := spec.AttributeID, spec.ValueID
+		choiceID := spec.SpecValueID
+		if choiceID == "" {
+			choiceID = value
+		}
 		index, found := byID[attr]
 		if !found {
 			index = len(result.Dimensions)
@@ -206,20 +233,20 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 		if selectedValues[attr] == nil {
 			selectedValues[attr] = make(map[string]bool)
 		}
-		if !selectedValues[attr][value] {
-			selectedValues[attr][value] = true
+		if !selectedValues[attr][choiceID] {
+			selectedValues[attr][choiceID] = true
 			dimension := &result.Dimensions[index]
-			option := HGSKUSelectionValue{ID: value, Label: label}
-			standard := standardOptions[pair]
-			if custom := privateValues[pair]; custom.CanonicalID != "" {
-				standard = standardOptions[HGSpecPair{AttributeID: attr, ValueID: custom.CanonicalID}]
+			option := HGSKUSelectionValue{ID: value, SpecValueID: spec.SpecValueID, Label: spec.Label}
+			standard := standardOptions[spec.HGSpecPair]
+			if spec.Standard != "" && spec.Source != "standard" {
+				standard = standardOptions[HGSpecPair{AttributeID: attr, ValueID: spec.Standard}]
 				option.StandardOptionID, option.StandardLabel = standard.ID, standard.Label
 			}
 			if dimension.Style == "color_swatch" {
 				option.Hex = standard.Hex
 			}
 			if dimension.Style == "image" {
-				option.ImageURL = specImages[pair]
+				option.ImageURL = spec.ImageURL
 				if meta, ok := imageMeta[option.ImageURL]; ok {
 					result.ImageMedia[option.ImageURL] = meta
 				}
@@ -250,25 +277,38 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 			return HGSKUOptions{}, err
 		}
 		if len(pairsRaw) != 0 {
-			var pairs []HGSpecPair
-			if err = json.Unmarshal(pairsRaw, &pairs); err != nil {
+			var specs []hgPublishedSpecValue
+			if err = json.Unmarshal(pairsRaw, &specs); err != nil {
 				return HGSKUOptions{}, err
 			}
-			for _, pair := range pairs {
-				dimension, found := byID[pair.AttributeID]
+			slices.SortStableFunc(specs, func(a, b hgPublishedSpecValue) int { return a.Order - b.Order })
+			refs := make([]hgSpecValueRef, 0, len(specs))
+			item.SpecValueIDs = make(map[string]string, len(specs))
+			for _, spec := range specs {
+				definition, found := saleDefs[spec.AttributeID]
 				if !found {
 					return HGSKUOptions{}, ErrHGTemplateChanged
 				}
-				name := result.Dimensions[dimension].Name
-				value := pair.ValueID
-				if strings.HasPrefix(value, hgCustomSpecPrefix) {
-					value = strings.ToLower(value)
+				value, _ := hgSpecInputIdentity(definition, spec.ValueID)
+				if spec.SpecValueID == "" {
+					spec.SpecValueID = hgSpecInstanceID(product, spec.AttributeID, value)
+					spec.Label = labels[definition.Name]
+					spec.Standard = privateValues[spec.HGSpecPair].CanonicalID
 				}
-				hgAdd(&item, pair.AttributeID, value, name, labels[name], pair)
+				if spec.ImageURL == "" {
+					spec.ImageURL = specImages[HGSpecPair{AttributeID: spec.AttributeID, ValueID: value}]
+				}
+				if strings.HasPrefix(spec.ValueID, hgCustomSpecPrefix) {
+					spec.ValueID = value
+				}
+				hgAdd(&item, spec, definition.Name)
+				item.SpecValueIDs[spec.AttributeID] = spec.SpecValueID
+				refs = append(refs, hgSpecValueRef{AttributeID: spec.AttributeID, SpecValueID: spec.SpecValueID})
 				if item.ImageURL == "" {
-					item.ImageURL = specImages[pair]
+					item.ImageURL = spec.ImageURL
 				}
 			}
+			item.SpecKey = hgSKUInstanceKey(refs)
 		} else {
 			names := make([]string, 0, len(labels))
 			for name := range labels {
@@ -276,7 +316,7 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 			}
 			slices.Sort(names)
 			for _, name := range names {
-				hgAdd(&item, name, labels[name], name, labels[name], HGSpecPair{})
+				hgAdd(&item, hgPublishedSpecValue{HGSpecPair: HGSpecPair{AttributeID: name, ValueID: labels[name]}, Label: labels[name]}, name)
 			}
 		}
 		if best < 0 || (item.Available && !result.SKUs[best].Available) ||

@@ -52,7 +52,7 @@ const (
 		JOIN mall_merchant m ON m.merchant_id=p.merchant_id AND m.status=1 ` + hgCommerceProjectionJoin + `
 		WHERE p.sale_status='ON_SHELF' AND p.published_version>0 AND p.product_id<>? ORDER BY p.id DESC LIMIT 4`
 	// 矩阵走 (product_id,content_version,id)，不返回库存精确值；多读一行用于容量校验。
-	HGCommerceSKUOptionsSQL = `SELECT s.sku_id,s.specs_json,s.spec_pairs_json,COALESCE(o.price_cent,s.price_cent),
+	HGCommerceSKUOptionsSQL = `SELECT s.sku_id,s.specs_json,` + hgCommerceSKUPublicSpecValuesSQL + `,COALESCE(o.price_cent,s.price_cent),
 		IF(o.version IS NULL,s.group_price_cent,o.group_price_cent),s.image_url,
 		COALESCE(i.available,0)>0,COALESCE(o.disabled,0)
 		FROM commerce_sku s LEFT JOIN commerce_sku_offer o ON o.product_id=s.product_id AND o.sku_code=s.sku_code

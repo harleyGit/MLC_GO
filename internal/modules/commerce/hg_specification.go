@@ -17,14 +17,18 @@ import (
 
 const hgMaxSKUs = 500 // 单商品结构化 SKU 上限；旧协议仍限制为 200。
 
-// HGSpecPair 是 SKU 规格哈希及商品选择协议；属性与商品规格值 ID 不随文案和标准映射变化。
+// HGSpecPair 是商家草稿和历史快照的选值协议，保存时解析为对应商品的规格实例。
 type HGSpecPair struct {
 	AttributeID string `json:"attributeId"` // 对应模板的销售属性 ID。
-	ValueID     string `json:"valueId"`     // 标准/别名使用标准 ID，独立实例使用 cv_ ID；custom: 为旧协议。
+	ValueID     string `json:"valueId"`     // 标准/别名使用标准 ID，私有值使用 cv_ ID，计量值为数值及单位；custom: 为旧协议。
 }
 
-// HGGenerateSpecHash 只对规范化 ID 排序计算哈希，不依赖展示名或输入顺序。
+// HGGenerateSpecHash 计算旧选值协议的兼容哈希，保留历史 SKU 编码及旧客户端的查询键。
 func HGGenerateSpecHash(specs []HGSpecPair) ([32]byte, error) {
+	return hgDraftSpecHash(specs, nil)
+}
+
+func hgDraftSpecHash(specs []HGSpecPair, definitions map[string]HGAttributeDefinition) ([32]byte, error) {
 	normalized := make([]HGSpecPair, len(specs))
 	copy(normalized, specs)
 	slices.SortFunc(normalized, func(a, b HGSpecPair) int { return strings.Compare(a.AttributeID, b.AttributeID) })
@@ -33,7 +37,13 @@ func HGGenerateSpecHash(specs []HGSpecPair) ([32]byte, error) {
 		if !hgID(p.AttributeID) || len(p.AttributeID) > 32 || (i > 0 && normalized[i-1].AttributeID == p.AttributeID) {
 			return [32]byte{}, ErrHGAttributeInvalid
 		}
-		if label, custom := strings.CutPrefix(p.ValueID, hgCustomSpecPrefix); custom {
+		if a := definitions[p.AttributeID]; hgTypedSaleMeasurement(a) {
+			value, typed := hgSpecInputIdentity(a, p.ValueID)
+			if _, valid := a.hgLabel(p.ValueID); typed == nil || !valid {
+				return [32]byte{}, ErrHGAttributeInvalid
+			}
+			p.ValueID = value
+		} else if label, custom := strings.CutPrefix(p.ValueID, hgCustomSpecPrefix); custom {
 			if !hgText(label, 64, true) {
 				return [32]byte{}, ErrHGAttributeInvalid
 			}
@@ -123,18 +133,20 @@ func hgValidateStructuredDraft(d HGDraftInput, editing bool) error {
 
 // hgSKURevision 是批量 JSON_TABLE 写入的内部协议；哈希和显示规格只能由服务端生成。
 type hgSKURevision struct {
-	ID          string            `json:"id"`                    // 跨版本稳定 SKU ID，老库存按 Code 对应。
-	Code        string            `json:"code"`                  // 商家编码，不能为另一组合复用。
-	Hash        string            `json:"hash"`                  // SHA-256 十六进制字符串。
-	Specs       map[string]string `json:"specs"`                 // 由模板转换出的展示规格。
-	Pairs       []HGSpecPair      `json:"pairs"`                 // 规格 ID 及当前版本展示顺序。
-	FilterPairs []HGSpecPair      `json:"filterPairs,omitempty"` // 同一 SKU 的额外标准映射；不参与身份哈希。
-	Price       int64             `json:"price"`                 // 单买价，人民币分。
-	GroupPrice  *int64            `json:"groupPrice"`            // 拼单价，人民币分；nil 为未配置。
-	Stock       int64             `json:"stock"`                 // 初始库存，已存在的权威库存保持不变。
-	Image       string            `json:"image"`                 // 授权后的 SKU 图片 URL；空为无专属图。
-	Plan        string            `json:"plan"`                  // 已选择的会员权益方案；实物为空。
-	PlanVersion uint32            `json:"planVersion"`           // 固定权益版本；实物为 0。
+	ID           string            `json:"id"`                    // 跨版本稳定 SKU ID，老库存按 Code 对应。
+	Code         string            `json:"code"`                  // 商家编码，不能为另一组合复用。
+	Hash         string            `json:"hash"`                  // 旧选值哈希，兼容历史身份及自动编码。
+	Specs        map[string]string `json:"specs"`                 // 由模板转换出的展示规格。
+	Pairs        []HGSpecPair      `json:"pairs"`                 // 兼容快照中的选值及当前版本展示顺序。
+	FilterPairs  []HGSpecPair      `json:"filterPairs,omitempty"` // 同一 SKU 的额外标准映射；不参与身份哈希。
+	Price        int64             `json:"price"`                 // 单买价，人民币分。
+	GroupPrice   *int64            `json:"groupPrice"`            // 拼单价，人民币分；nil 为未配置。
+	Stock        int64             `json:"stock"`                 // 初始库存，已存在的权威库存保持不变。
+	Image        string            `json:"image"`                 // 授权后的 SKU 图片 URL；空为无专属图。
+	Plan         string            `json:"plan"`                  // 已选择的会员权益方案；实物为空。
+	PlanVersion  uint32            `json:"planVersion"`           // 固定权益版本；实物为 0。
+	InstanceRefs []hgSpecValueRef  `json:"-"`                     // 本版本关系表引用；不混入原始选值快照。
+	MatchHash    string            `json:"-"`                     // 属性和实例 ID 组成匹配键的 SHA-256 十六进制值。
 }
 
 // hgBuildStructuredVersion 校验必填、可选值与规格矩阵；允许只保存实际销售的组合。
@@ -282,7 +294,13 @@ func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttribu
 				dimensionValues[a.ID] = make(map[string]string)
 			}
 			key := strings.ToLower(label)
-			if previous := dimensionValues[a.ID][key]; previous != "" && previous != value &&
+			if hgTypedSaleMeasurement(a) {
+				// 例如 1 TB 与 1000 GB 是同一值；同版本以第一次出现的有效写法回填。
+				key, _ = hgSpecInputIdentity(a, value)
+				if previous := dimensionValues[a.ID][key]; previous != "" {
+					value, label, pair.ValueID = previous, previous, previous
+				}
+			} else if previous := dimensionValues[a.ID][key]; previous != "" && previous != value &&
 				!(strings.HasPrefix(previous, hgCustomSpecPrefix) && strings.HasPrefix(value, hgCustomSpecPrefix) && strings.EqualFold(previous, value)) {
 				return nil, nil, ErrHGAttributeInvalid
 			}
@@ -293,7 +311,7 @@ func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttribu
 			row.Pairs = append(row.Pairs, pair)
 			row.Specs[a.Name] = label
 		}
-		hash, err := HGGenerateSpecHash(row.Pairs)
+		hash, err := hgDraftSpecHash(row.Pairs, definitions)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -329,32 +347,39 @@ func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttribu
 }
 
 type hgSKUIdentity struct {
-	ID   string `json:"id"`   // 跨版本稳定 SKU ID。
-	Code string `json:"code"` // 单商品唯一的库存编码。
-	Hash string `json:"hash"` // 规格 SHA-256 十六进制值。
+	ID        string `json:"id"`        // 跨版本稳定 SKU ID。
+	Code      string `json:"code"`      // 单商品唯一的库存编码。
+	Hash      string `json:"hash"`      // 旧选值 SHA-256 十六进制值。
+	MatchHash string `json:"matchHash"` // 已绑定实例组合的 SHA-256 十六进制值；历史未回填时为空。
 }
 
 func hgWriteSKURevisions(ctx context.Context, tx *sql.Tx, id string, version uint64, revisions []hgSKURevision) error {
 	keys := make([]hgSKUIdentity, len(revisions))
 	for i, row := range revisions {
-		keys[i] = hgSKUIdentity{Code: row.Code, Hash: row.Hash}
+		keys[i] = hgSKUIdentity{Code: row.Code, Hash: row.Hash, MatchHash: row.MatchHash}
 	}
 	raw, err := json.Marshal(keys)
 	if err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, q.HGCommerceSKUIdentityLookupSQL, raw, id, raw, id)
+	rows, err := tx.QueryContext(ctx, q.HGCommerceSKUIdentityLookupSQL, raw, id, id, id)
 	if err != nil {
 		return err
 	}
-	byHash, byCode := make(map[string]hgSKUIdentity, len(keys)), make(map[string]string, len(keys))
+	byHash := make(map[string]hgSKUIdentity, len(keys))
+	byInstance := make(map[string]hgSKUIdentity, len(keys))
+	byCode := make(map[string]bool, len(keys))
 	for rows.Next() {
 		var identity hgSKUIdentity
-		if err = rows.Scan(&identity.ID, &identity.Code, &identity.Hash); err != nil {
+		var matchHash sql.NullString
+		if err = rows.Scan(&identity.ID, &identity.Code, &identity.Hash, &matchHash); err != nil {
 			break
 		}
-		identity.Hash = strings.ToLower(identity.Hash)
-		byHash[identity.Hash], byCode[identity.Code] = identity, identity.Hash
+		identity.MatchHash = matchHash.String
+		byHash[identity.Hash], byCode[identity.Code] = identity, true
+		if matchHash.Valid {
+			byInstance[matchHash.String] = identity
+		}
 	}
 	rows.Close()
 	if err != nil {
@@ -364,10 +389,22 @@ func hgWriteSKURevisions(ctx context.Context, tx *sql.Tx, id string, version uin
 		return err
 	}
 	newIdentities := make([]hgSKUIdentity, 0, len(revisions))
+	var bindings []hgSKUIdentity
 	for i := range revisions {
 		row := &revisions[i]
-		if identity, found := byHash[row.Hash]; found {
+		identity, legacy := byInstance[row.MatchHash], byHash[row.Hash]
+		if identity.ID == "" {
+			identity = legacy
+		} else if legacy.ID != "" && identity.ID != legacy.ID {
+			return ErrHGConflict
+		}
+		if identity.ID != "" {
 			if row.Code != "" && row.Code != identity.Code {
+				return ErrHGConflict
+			}
+			if identity.MatchHash == "" {
+				bindings = append(bindings, hgSKUIdentity{ID: identity.ID, MatchHash: row.MatchHash})
+			} else if identity.MatchHash != row.MatchHash {
 				return ErrHGConflict
 			}
 			row.ID, row.Code = identity.ID, identity.Code
@@ -376,12 +413,15 @@ func hgWriteSKURevisions(ctx context.Context, tx *sql.Tx, id string, version uin
 		if row.Code == "" {
 			row.Code = "SKU-" + row.Hash[:24]
 		}
-		if byCode[row.Code] != "" {
+		if byCode[row.Code] {
 			return ErrHGConflict
 		}
 		row.ID = util.GenerateBusinessID("CSKU")
-		newIdentities = append(newIdentities, hgSKUIdentity{ID: row.ID, Code: row.Code, Hash: row.Hash})
-		byCode[row.Code] = row.Hash
+		newIdentities = append(newIdentities, hgSKUIdentity{ID: row.ID, Code: row.Code, Hash: row.Hash, MatchHash: row.MatchHash})
+		byCode[row.Code] = true
+	}
+	if err = hgBindSKUInstanceHashes(ctx, tx, id, bindings); err != nil {
+		return err
 	}
 	if len(newIdentities) != 0 {
 		raw, err = json.Marshal(newIdentities)
@@ -435,6 +475,10 @@ func hgWriteStructuredVersion(ctx context.Context, tx *sql.Tx, user, merchant, i
 		return err
 	}
 	display, rows, err := hgBuildStructuredVersion(d, template)
+	if err != nil {
+		return err
+	}
+	specValues, err := hgResolveSKUInstances(id, template, d.CustomSpecs, d.Presentation, rows)
 	if err != nil {
 		return err
 	}
@@ -508,12 +552,18 @@ func hgWriteStructuredVersion(ctx context.Context, tx *sql.Tx, user, merchant, i
 		if presentation.DefaultSKUID, err = hgValidatePresentationSpecs(&presentation, template, rows); err != nil {
 			return err
 		}
-		return hgWriteProductPresentation(ctx, tx, user, id, version, urls, &presentation)
+		if err = hgWriteProductPresentation(ctx, tx, user, id, version, urls, &presentation); err != nil {
+			return err
+		}
+	} else {
+		if err = hgBindVersionMedia(ctx, tx, user, id, d.ImageURLs); err != nil {
+			return err
+		}
+		if err = hgWriteSKURevisions(ctx, tx, id, version, rows); err != nil {
+			return err
+		}
 	}
-	if err = hgBindVersionMedia(ctx, tx, user, id, d.ImageURLs); err != nil {
-		return err
-	}
-	return hgWriteSKURevisions(ctx, tx, id, version, rows)
+	return hgWriteSKUInstanceSnapshots(ctx, tx, id, version, specValues, rows)
 }
 
 func hgEnsureSameSKUSet(ctx context.Context, tx *sql.Tx, product string, previous uint64, revisions []hgSKURevision) error {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"MLC_GO/internal/modules/commerce"
 	NotificationPackage "MLC_GO/internal/modules/notification"
 	ClickHouse "MLC_GO/internal/pkg/clickhouse"
 	ConfigPackage "MLC_GO/internal/pkg/config"
@@ -33,6 +34,10 @@ func main() {
 	configDir := flag.String("config-dir", "./config", "配置根目录")
 	check := flag.String("check", "", "只读检查：mysql、redis、clickhouse、migration-version、iam-scope-types、iam-role-template、notification-counter-ready、notification-send-schema、notification-send-kafka-schema 或 notification-send-kafka-queries；为空时只输出非敏感地址")
 	migrationsDir := flag.String("migrations-dir", "", "执行该目录中的 MySQL migrations；为空时不迁移")
+	hgBackfillSpecs := flag.Bool("backfill-commerce-spec-values", false, "写入一批历史商品规格实例及 SKU 关联")
+	hgSpecAfterProduct := flag.String("spec-after-product", "", "回填续跑：已处理的最后一个商品 ID")
+	hgSpecAfterVersion := flag.Uint64("spec-after-version", 0, "回填续跑：该商品已处理的最后一个内容版本")
+	hgSpecBatch := flag.Int("spec-batch", 20, "每次回填最多扫描的商品版本数，1–100")
 
 	// flag.Parse() 和 flag.String() 属于 Go 标准库 flag 包，主要作用是：解析命令行参数，让 Go 程序启动时可以通过命令行传入配置
 	flag.Parse()
@@ -50,6 +55,16 @@ func main() {
 	mysqlConfig, err := ConfigPackage.GetMySQLConfig()
 	if err != nil {
 		exitWithError(err)
+	}
+	if *hgBackfillSpecs {
+		if *migrationsDir != "" || *check != "" {
+			exitWithError(fmt.Errorf("历史规格回填不能与迁移或检查同时使用"))
+		}
+		hgAfter := commerce.HGSpecBackfillCursor{ProductID: *hgSpecAfterProduct, ContentVersion: *hgSpecAfterVersion}
+		if err = hgBackfillCommerceSpecs(mysqlConfig, hgAfter, *hgSpecBatch); err != nil {
+			exitWithError(err)
+		}
+		return
 	}
 	redisConfig, err := ConfigPackage.GetRedisConfig()
 	if err != nil {

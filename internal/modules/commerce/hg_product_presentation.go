@@ -241,9 +241,13 @@ func hgValidatePresentationSpecs(p *HGProductPresentation, t HGCategoryTemplate,
 	if p == nil {
 		return "", nil
 	}
+	definitions := make(map[string]HGAttributeDefinition, len(t.Attributes))
+	for _, attribute := range t.Attributes {
+		definitions[attribute.ID] = attribute
+	}
 	var defaultSKU string
 	if len(p.DefaultSpec) != 0 {
-		hash, err := HGGenerateSpecHash(p.DefaultSpec)
+		hash, err := hgDraftSpecHash(p.DefaultSpec, definitions)
 		if err != nil {
 			return "", err
 		}
@@ -254,23 +258,28 @@ func hgValidatePresentationSpecs(p *HGProductPresentation, t HGCategoryTemplate,
 		}
 		defaultSKU = rows[i].ID
 	}
-	allowed := make(map[string]bool, len(t.Attributes))
-	for _, attribute := range t.Attributes {
-		allowed[attribute.ID] = attribute.Kind == "sale" && attribute.ImageEnabled
-	}
 	pairs := make(map[HGSpecPair]bool)
 	for _, row := range rows {
 		for _, pair := range row.Pairs {
-			if allowed[pair.AttributeID] {
+			if attribute := definitions[pair.AttributeID]; attribute.Kind == "sale" && attribute.ImageEnabled {
+				pair.ValueID, _ = hgSpecInputIdentity(attribute, pair.ValueID)
 				pairs[pair] = true
 			}
 		}
 	}
 	for _, image := range p.SpecImages {
-		if !pairs[image.HGSpecPair] {
+		pair := image.HGSpecPair
+		attribute := definitions[pair.AttributeID]
+		if hgTypedSaleMeasurement(attribute) {
+			if _, valid := attribute.hgLabel(pair.ValueID); !valid {
+				return "", ErrHGAttributeInvalid
+			}
+		}
+		pair.ValueID, _ = hgSpecInputIdentity(attribute, pair.ValueID)
+		if !pairs[pair] {
 			return "", ErrHGAttributeInvalid
 		}
-		delete(pairs, image.HGSpecPair)
+		delete(pairs, pair)
 	}
 	return defaultSKU, nil
 }

@@ -268,8 +268,8 @@ func hgCheckTemplateAttributes(attributes []HGAttributeDefinition) error {
 			return hgTemplateIssue(a.ID, "skuDisplayStyle", "请核对规格展示样式和图片开关。")
 		}
 		ids[a.ID], names[name] = true, true
-		multi := a.InputType == "multi_select" || a.InputType == "color_select"
-		enum := multi || a.InputType == "select"
+		enum := slices.Contains([]string{"select", "multi_select", "color_select"}, a.InputType)
+		multi := a.InputType == "multi_select" || a.InputType == "color_select" || hgTypedSaleMeasurement(a)
 		switch a.Kind {
 		case "basic", "detail", "fulfillment", "compliance", "entitlement", "customization":
 		case "sale":
@@ -328,6 +328,9 @@ func hgCheckTemplateAttributes(attributes []HGAttributeDefinition) error {
 		for _, value := range a.DefaultValues {
 			label, valid := a.hgLabel(value)
 			key := strings.ToLower(label)
+			if hgTypedSaleMeasurement(a) {
+				key, _ = hgSpecInputIdentity(a, value)
+			}
 			if !valid || defaults[key] {
 				return hgTemplateIssue(a.ID, "hgDefaultsText", "默认值不匹配类型、数值边界或标准值范围，且不能重复。")
 			}

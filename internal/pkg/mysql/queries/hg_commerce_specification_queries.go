@@ -15,18 +15,30 @@ const (
 	// 商品内容版本按 (product_id,content_version) 点查；旧版本 category_id 为 NULL、template_version 为 0。
 	HGCommerceVersionTemplateSQL = `SELECT COALESCE(category_id,''),product_type,template_version FROM commerce_product_version
 		WHERE product_id=? AND content_version=?`
-	// JSON_TABLE 仅展开本次至多 500 条候选，按商品与编码或哈希的唯一键访问，不遍历该商品的历史版本。
-	HGCommerceSKUIdentityLookupSQL = `SELECT h.sku_id,h.sku_code,HEX(h.spec_hash)
-		FROM JSON_TABLE(?, '$[*]' COLUMNS(hash CHAR(64) PATH '$.hash',code VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin PATH '$.code')) j
-		JOIN commerce_sku_identity h ON h.product_id=? AND h.spec_hash=UNHEX(j.hash)
+	// 至多 500 条候选，分别按商品 + 实例哈希、旧哈希、编码的唯一键访问；旧哈希用于保留历史 SKU。
+	HGCommerceSKUIdentityLookupSQL = `WITH candidates AS (
+		SELECT j.* FROM JSON_TABLE(?, '$[*]' COLUMNS(
+			hash CHAR(64) PATH '$.hash', match_hash CHAR(64) PATH '$.matchHash',
+			code VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin PATH '$.code')) j
+		)
+		SELECT h.sku_id,h.sku_code,LOWER(HEX(h.spec_hash)),LOWER(HEX(h.spec_value_hash))
+		FROM candidates j JOIN commerce_sku_identity h ON h.product_id=? AND h.spec_value_hash=UNHEX(j.match_hash)
 		UNION DISTINCT
-		SELECT h.sku_id,h.sku_code,HEX(h.spec_hash)
-		FROM JSON_TABLE(?, '$[*]' COLUMNS(code VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin PATH '$.code')) j
-		JOIN commerce_sku_identity h ON h.product_id=? AND h.sku_code=j.code`
+		SELECT h.sku_id,h.sku_code,LOWER(HEX(h.spec_hash)),LOWER(HEX(h.spec_value_hash))
+		FROM candidates j JOIN commerce_sku_identity h ON h.product_id=? AND h.spec_hash=UNHEX(j.hash)
+		UNION DISTINCT
+		SELECT h.sku_id,h.sku_code,LOWER(HEX(h.spec_hash)),LOWER(HEX(h.spec_value_hash))
+		FROM candidates j JOIN commerce_sku_identity h ON h.product_id=? AND h.sku_code=j.code`
 	// JSON_TABLE 批量写最多 500 款，避免在商品事务中为每款执行一次数据库往返。
-	HGCommerceSKUIdentityInsertSQL = `INSERT INTO commerce_sku_identity(product_id,spec_hash,sku_id,sku_code)
-		SELECT ?,UNHEX(j.hash),j.id,j.code
-		FROM JSON_TABLE(?, '$[*]' COLUMNS(hash CHAR(64) PATH '$.hash',id VARCHAR(64) PATH '$.id',code VARCHAR(100) PATH '$.code')) j`
+	HGCommerceSKUIdentityInsertSQL = `INSERT INTO commerce_sku_identity(product_id,spec_hash,spec_value_hash,sku_id,sku_code)
+		SELECT ?,UNHEX(j.hash),UNHEX(j.match_hash),j.id,j.code
+		FROM JSON_TABLE(?, '$[*]' COLUMNS(hash CHAR(64) PATH '$.hash',match_hash CHAR(64) PATH '$.matchHash',
+			id VARCHAR(64) PATH '$.id',code VARCHAR(100) PATH '$.code')) j`
+	// 按 SKU ID 唯一键更新缺失的实例哈希，最多 500 条；既有实例哈希不覆盖。
+	HGCommerceSKUIdentityBindSpecValuesSQL = `UPDATE commerce_sku_identity h
+		JOIN JSON_TABLE(?, '$[*]' COLUMNS(id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin PATH '$.id',
+			match_hash CHAR(64) PATH '$.matchHash')) j ON h.sku_id=j.id
+		SET h.spec_value_hash=UNHEX(j.match_hash) WHERE h.product_id=? AND h.spec_value_hash IS NULL`
 	HGCommerceStructuredSKUsInsertSQL = `INSERT INTO commerce_sku
 		(sku_id,product_id,content_version,sku_code,specs_json,spec_hash,price_cent,initial_stock,spec_pairs_json,group_price_cent,image_url,membership_plan_id,membership_plan_version,filter_pairs_json)
 		SELECT j.id,?,?,j.code,j.specs,UNHEX(j.hash),j.price,j.stock,j.pairs,j.groupPrice,j.image,j.plan,j.planVersion,j.filterPairs
