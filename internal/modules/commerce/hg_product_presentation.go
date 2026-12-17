@@ -16,6 +16,7 @@ const (
 	hgPublishGalleryMax = 10        // 新工作台展示图上限；旧发布协议保持 5。
 	hgPublishAssetMax   = 100       // 一个版本中授权的不同商品图片总数。
 	hgPublishDocBytes   = 256 << 10 // 装修协议与资源元数据使用独立有界大小。
+	hgDetailImageAltMax = 500       // 单张详情图说明的 Unicode 字符上限。
 )
 
 // HGProductPresentation 是商品内容版本的结构化展示协议，非价格、库存或售后定价输入。
@@ -69,7 +70,7 @@ type HGProductBlockProps struct {
 	Level     int      `json:"level,omitempty"`     // 标题级别 2 或 3；0 为默认。
 	ImageURL  string   `json:"imageURL,omitempty"`  // 单图引用归属商品的资源地址。
 	ImageURLs []string `json:"imageURLs,omitempty"` // 图片组合每块 2–6 张。
-	Alt       string   `json:"alt,omitempty"`       // 图片无障碍名称，最长 120 字。
+	Alt       string   `json:"alt,omitempty"`       // 图片无障碍说明，可换行，最长 500 字。
 	Items     []string `json:"items,omitempty"`     // 卖点列表，最多 10 个。
 	Height    int      `json:"height,omitempty"`    // 留白高度，平台分档 8–32 像素。
 }
@@ -183,7 +184,7 @@ func hgCollectBlockImages(doc HGProductDocument, images map[string]struct{}) err
 	for _, block := range doc.Blocks {
 		p := block.Props
 		if !hgID(block.ID) || ids[block.ID] ||
-			!slices.Contains([]string{"", "left", "center", "right"}, p.Align) || !hgText(p.Alt, 120, false) ||
+			!slices.Contains([]string{"", "left", "center", "right"}, p.Align) || !hgLongText(p.Alt, hgDetailImageAltMax) ||
 			!hgLongText(p.Text, 2000) || !hgPresentationStrings(p.Items, 10, 80) {
 			return ErrHGInvalid
 		}

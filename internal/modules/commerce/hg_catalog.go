@@ -13,10 +13,12 @@ import (
 
 // HGSKUSelectionValue 是消费者选择器中的稳定选项；标签不会用于成交匹配。
 type HGSKUSelectionValue struct {
-	ID       string `json:"id"`                 // 在其所属维度内唯一的规格值 ID。
-	Label    string `json:"label"`              // 已审模板的显示值。
-	Hex      string `json:"hex,omitempty"`      // 已发布标准颜色；空使用文字样式。
-	ImageURL string `json:"imageURL,omitempty"` // 版本中该规格值实际绑定的展示图，可缺省。
+	ID               string `json:"id"`                         // 在其所属维度内唯一的规格值 ID。
+	Label            string `json:"label"`                      // 已审商品版本的实际展示名。
+	Hex              string `json:"hex,omitempty"`              // 已审核快照的标准色块；空使用文字样式。
+	ImageURL         string `json:"imageURL,omitempty"`         // 版本中该规格值实际绑定的展示图，可缺省。
+	StandardOptionID string `json:"standardOptionId,omitempty"` // 自定义值的标准分类，不参与选择身份和报价。
+	StandardLabel    string `json:"standardLabel,omitempty"`    // 发布快照中的标准分类名称；未映射时为空。
 }
 
 // HGSKUSelectionDimension 表示可选择的一组销售规格。
@@ -127,18 +129,27 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 	var template HGCategoryTemplate
 	var preferred string
 	specImages := map[HGSpecPair]string{}
+	var privateValues map[HGSpecPair]HGCustomSpecValue // 同一已发布版本中的实例，不读取商家草稿。
 	var imageMeta map[string]HGCommerceImageInfo
 	if version != 0 {
 		template, err = hgReadTemplate(ctx, tx, category, kind, version, false)
 		if err != nil {
 			return HGSKUOptions{}, err
 		}
-		if template.AllowCustomDimension {
-			custom, readErr := hgReadVersionCustomSpecs(ctx, tx, product, p.PublishedVersion)
-			if readErr != nil {
-				return HGSKUOptions{}, readErr
+		if template.AllowCustomDimension || slices.ContainsFunc(template.Attributes, func(a HGAttributeDefinition) bool {
+			return a.Kind == "sale" && a.hgCanCreateSpecValue()
+		}) {
+			var raw []byte
+			if err = tx.QueryRowContext(ctx, q.HGCommerceVersionCustomSpecsSQL, product, p.PublishedVersion).Scan(&raw); err != nil {
+				return HGSKUOptions{}, err
 			}
-			template.Attributes, _, err = hgProductCustomSpecs(template, custom)
+			var custom *HGCustomSpecConfig
+			if len(raw) != 0 {
+				if err = json.Unmarshal(raw, &custom); err != nil {
+					return HGSKUOptions{}, err
+				}
+			}
+			template.Attributes, privateValues, err = hgProductCustomSpecs(template, custom)
 			if err != nil {
 				return HGSKUOptions{}, err
 			}
@@ -174,16 +185,14 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 		result.ImageMedia = make(map[string]HGCommerceImageInfo)
 	}
 	byID := make(map[string]int, hgMaxSaleDimensions)
-	optionColors := make(map[HGSpecPair]string)
+	standardOptions := make(map[HGSpecPair]HGAttributeOption)
 	selectedValues := make(map[string]map[string]bool, hgMaxSaleDimensions)
 	for _, a := range template.Attributes {
 		if a.Kind == "sale" {
 			byID[a.ID] = len(result.Dimensions)
 			result.Dimensions = append(result.Dimensions, HGSKUSelectionDimension{ID: a.ID, Name: a.Name, Style: a.SKUStyle})
-			if a.SKUStyle == "color_swatch" {
-				for _, option := range a.Options {
-					optionColors[HGSpecPair{AttributeID: a.ID, ValueID: option.ID}] = option.Hex
-				}
+			for _, option := range a.Options {
+				standardOptions[HGSpecPair{AttributeID: a.ID, ValueID: option.ID}] = option
 			}
 		}
 	}
@@ -201,7 +210,14 @@ func (s *HGService) HGPublicSKUOptions(ctx context.Context, user, product string
 			selectedValues[attr][value] = true
 			dimension := &result.Dimensions[index]
 			option := HGSKUSelectionValue{ID: value, Label: label}
-			option.Hex = optionColors[pair]
+			standard := standardOptions[pair]
+			if custom := privateValues[pair]; custom.CanonicalID != "" {
+				standard = standardOptions[HGSpecPair{AttributeID: attr, ValueID: custom.CanonicalID}]
+				option.StandardOptionID, option.StandardLabel = standard.ID, standard.Label
+			}
+			if dimension.Style == "color_swatch" {
+				option.Hex = standard.Hex
+			}
 			if dimension.Style == "image" {
 				option.ImageURL = specImages[pair]
 				if meta, ok := imageMeta[option.ImageURL]; ok {

@@ -45,6 +45,7 @@ type HGAttributeLibraryItem struct {
 	Enabled        bool                        `json:"enabled"`                  // false 表示停用；保留历史用途。
 	SKUCapable     *bool                       `json:"skuCapable,omitempty"`     // 销售规格能力；旧请求未传时沿用现值或类型默认。
 	FilterCapable  *bool                       `json:"filterCapable,omitempty"`  // 公开搜索筛选能力；旧请求未传时沿用现值或类型默认。
+	ValuePolicy    *HGAttributeValuePolicy     `json:"valuePolicy,omitempty"`    // 允许的取值能力；旧客户端省略时保留现有设置。
 	Version        uint32                      `json:"version"`                  // 编辑或删除时匹配当前值；创建传 0 或省略。
 	OptionCount    int                         `json:"optionCount,omitempty"`    // 列表的启用标准值数，只读摘要。
 	ReferenceCount int                         `json:"referenceCount,omitempty"` // 列表直接引用类目数，只读；101 代表超过 100。
@@ -99,14 +100,19 @@ func (s *HGService) hgAttributeAccess(ctx context.Context, actor string, code p.
 
 func hgScanAttribute(row interface{ Scan(...any) error }, summary bool) (HGAttributeLibraryItem, error) {
 	var item HGAttributeLibraryItem
-	var defaults []byte
+	var defaults, valuePolicy []byte
 	fields := []any{&item.ID, &item.Code, &item.Name, &item.GroupCode, &item.DataType, &item.UnitDimension,
-		&item.DefaultUnit, &item.Description, &defaults, &item.Enabled, &item.Version, &item.SKUCapable, &item.FilterCapable}
+		&item.DefaultUnit, &item.Description, &defaults, &item.Enabled, &item.Version, &item.SKUCapable, &item.FilterCapable, &valuePolicy}
 	if summary {
 		fields = append(fields, &item.OptionCount, &item.ReferenceCount)
 	}
 	if err := row.Scan(fields...); err != nil {
 		return item, err
+	}
+	if len(valuePolicy) != 0 {
+		if err := json.Unmarshal(valuePolicy, &item.ValuePolicy); err != nil {
+			return item, err
+		}
 	}
 	item.hgResolveCapabilities()
 	return item, json.Unmarshal(defaults, &item.DefaultValues)
@@ -286,7 +292,8 @@ func hgValidLibraryItem(a HGAttributeLibraryItem) bool {
 		!hgText(a.Name, 32, true) || !hgLongText(a.Description, 512) || a.OptionCount != 0 || a.ReferenceCount != 0 ||
 		(a.SKUCapable != nil && *a.SKUCapable && !hgEnumAttribute(a.DataType)) ||
 		(a.FilterCapable != nil && *a.FilterCapable && a.DataType == "media") ||
-		len(a.Options) > hgMaxTemplateOptions || len(a.DefaultValues) > hgMaxTemplateValues {
+		len(a.Options) > hgMaxTemplateOptions || len(a.DefaultValues) > hgMaxTemplateValues ||
+		!hgValidValuePolicy(a.ValuePolicy, a.DataType, a.UnitDimension, a.DefaultUnit) {
 		return false
 	}
 	// 校验数据类型和计量单位
@@ -326,6 +333,10 @@ func hgValidLibraryItem(a HGAttributeLibraryItem) bool {
 		valid := options[value]
 		if !hgEnumAttribute(a.DataType) {
 			valid = hgTypedAttributeValue(a.DataType, a.UnitDimension, value, 512, true)
+			if a.ValuePolicy != nil && len(a.ValuePolicy.AllowedUnits) != 0 {
+				_, unit, _ := strings.Cut(value, " ")
+				valid = valid && slices.Contains(a.ValuePolicy.AllowedUnits, unit)
+			}
 		}
 		if !valid || defaults[value] {
 			return false
@@ -397,6 +408,9 @@ func (s *HGService) HGWriteAttributeLibrary(ctx context.Context, actor string, i
 		if input.FilterCapable == nil {
 			input.FilterCapable = before.FilterCapable
 		}
+		if input.ValuePolicy == nil {
+			input.ValuePolicy = before.ValuePolicy
+		}
 		seen := make(map[string]bool, len(input.Options))
 		for _, option := range input.Options {
 			seen[option.ID] = true
@@ -435,12 +449,16 @@ func (s *HGService) HGWriteAttributeLibrary(ctx context.Context, actor string, i
 		return HGAttributeLibraryItem{}, ErrHGAttributeInvalid
 	}
 	defaults, _ := json.Marshal(input.DefaultValues)
+	var valuePolicy any // SQL NULL 表示尚未配置新协议的旧字典项。
+	if input.ValuePolicy != nil {
+		valuePolicy, _ = json.Marshal(input.ValuePolicy)
+	}
 	if create {
 		_, err = tx.ExecContext(ctx, q.HGCommerceLibraryInsertSQL, input.ID, input.Code, input.Name, input.GroupCode, input.DataType,
-			input.UnitDimension, input.DefaultUnit, input.Description, defaults, input.Enabled, input.SKUCapable, input.FilterCapable)
+			input.UnitDimension, input.DefaultUnit, input.Description, defaults, input.Enabled, input.SKUCapable, input.FilterCapable, valuePolicy)
 	} else {
 		err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceLibraryUpdateSQL, input.Name, input.GroupCode, input.DefaultUnit,
-			input.Description, defaults, input.Enabled, input.SKUCapable, input.FilterCapable, input.ID, before.Version))
+			input.Description, defaults, input.Enabled, input.SKUCapable, input.FilterCapable, valuePolicy, input.ID, before.Version))
 	}
 	if err != nil {
 		return HGAttributeLibraryItem{}, hgDBError(err)

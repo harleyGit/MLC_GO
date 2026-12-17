@@ -61,7 +61,7 @@ const (
 			ORDER BY version DESC LIMIT 1) v ON TRUE
 		WHERE (? OR t.id<>?) ORDER BY t.depth`
 	// 最多 40 个库主键；每个字典最多 50 个选项，窗口汇总固定标准值顺序。
-	HGCommerceTemplateLibrarySQL = `SELECT a.attribute_id,a.code,a.name,a.data_type,a.unit_dimension,a.default_unit,a.default_values,a.sku_capable,a.filter_capable,
+	HGCommerceTemplateLibrarySQL = `SELECT a.attribute_id,a.code,a.name,a.data_type,a.unit_dimension,a.default_unit,a.default_values,a.sku_capable,a.filter_capable,a.value_policy,
 		COALESCE((SELECT JSON_ARRAYAGG(JSON_OBJECT('id',o.option_id,'label',o.label,'hex',o.hex_color))
 			OVER(ORDER BY o.sort_order,o.option_id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
 			FROM commerce_attribute_option o WHERE o.attribute_id=a.attribute_id AND o.enabled=1 LIMIT 1),JSON_ARRAY())
@@ -75,7 +75,7 @@ const (
 		FROM JSON_TABLE(?, '$[*]' COLUMNS(id VARCHAR(32) PATH '$.attributeId',kind VARCHAR(16) PATH '$.kind')) src
 		JOIN commerce_attribute a ON a.attribute_id=CONVERT(src.id USING ascii) COLLATE ascii_bin`
 	// 旧内联协议的独立属性继续可写；若使用已登记 ID，显式收回的能力不能借内联写入绕过。
-	HGCommerceTemplateInlineCapabilitiesSQL = `SELECT a.attribute_id,a.sku_capable,a.filter_capable
+	HGCommerceTemplateInlineCapabilitiesSQL = `SELECT a.attribute_id,a.sku_capable,a.filter_capable,a.value_policy IS NOT NULL
 		FROM JSON_TABLE(?, '$[*]' COLUMNS(id VARCHAR(32) PATH '$')) src JOIN commerce_attribute a
 		ON a.attribute_id=CONVERT(src.id USING ascii) COLLATE ascii_bin ORDER BY a.attribute_id`
 	HGCommerceTemplateInlineCapabilitiesWriteSQL = HGCommerceTemplateInlineCapabilitiesSQL + ` FOR SHARE OF a`

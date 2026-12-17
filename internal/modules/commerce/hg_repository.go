@@ -866,6 +866,21 @@ func (r *HGRepository) HGDetail(ctx context.Context, user, id, scope string) (HG
 			}
 		}
 	}
+	if scope == "review" && len(customSpecs) != 0 && p.TemplateVersion != 0 {
+		var custom *HGCustomSpecConfig
+		if err = json.Unmarshal(customSpecs, &custom); err != nil {
+			return HGProduct{}, err
+		}
+		if custom != nil && len(custom.Values) != 0 {
+			template, readErr := hgReadTemplate(ctx, r.db, p.CategoryID, p.ProductType, p.TemplateVersion, false)
+			if readErr != nil {
+				return HGProduct{}, readErr
+			}
+			if p.ReviewSpecValues, err = hgSpecValuesForReview(template, custom); err != nil {
+				return HGProduct{}, err
+			}
+		}
+	}
 	if err = json.Unmarshal([]byte(images), &p.ImageURLs); err != nil {
 		return HGProduct{}, err
 	}

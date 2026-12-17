@@ -1,9 +1,6 @@
 package commerce
 
 import (
-	q "MLC_GO/internal/pkg/mysql/queries"
-	"context"
-	"encoding/json"
 	"slices"
 	"strings"
 )
@@ -25,12 +22,41 @@ type HGCustomSpecDimension struct {
 	Name string `json:"name"`        // 商品内唯一显示名，1–32 字符。
 }
 
-// HGCustomSpecValue 保存同商品私有值和可选标准映射，不替代原 SKU 选择身份。
+// HGCustomSpecValue 是固定在商品内容版本中的规格值实例；映射和标签不参与 SKU 身份。
 type HGCustomSpecValue struct {
-	AttributeID string `json:"attributeId"`                 // 自定义维度或允许自定义值的已绑定销售维度。
-	ID          string `json:"id"`                          // cv_ 前缀稳定值 ID，最长32位安全 ASCII。
+	AttributeID string `json:"attributeId"`                 // 所属类目属性或本商品专属维度；同商品内与 ID 组成身份。
+	ID          string `json:"id"`                          // 独立值是稳定 cv_ ID；仅标准别名直接沿用标准选项 ID。
 	Label       string `json:"label"`                       // 仅本商品使用的显示值，最长64字符。
 	CanonicalID string `json:"canonicalOptionId,omitempty"` // 可选：本字段模板允许的标准值，搜索投影使用。
+}
+
+// HGSpecValueReview 是审核人员可见的快照，不向买家返回未审核的名称或归类。
+type HGSpecValueReview struct {
+	AttributeID   string `json:"attributeId"`             // 待审模板或商品自有属性 ID。
+	AttributeName string `json:"attributeName"`           // 同版本的属性名称。
+	ValueID       string `json:"valueId"`                 // 同属性下的稳定规格实例 ID。
+	Label         string `json:"label"`                   // 商家申请使用的实际展示名。
+	StandardLabel string `json:"standardLabel,omitempty"` // 映射的快照标准名；未映射为空。
+}
+
+func hgSpecValuesForReview(template HGCategoryTemplate, custom *HGCustomSpecConfig) ([]HGSpecValueReview, error) {
+	attributes, _, err := hgProductCustomSpecs(template, custom)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]HGAttributeDefinition, len(attributes))
+	for _, a := range attributes {
+		byID[a.ID] = a
+	}
+	result := make([]HGSpecValueReview, 0, len(custom.Values))
+	for _, v := range custom.Values {
+		a := byID[v.AttributeID]
+		standard, _ := a.hgLabel(v.CanonicalID)
+		result = append(result, HGSpecValueReview{
+			AttributeID: a.ID, AttributeName: a.Name, ValueID: v.ID, Label: v.Label, StandardLabel: standard,
+		})
+	}
+	return result, nil
 }
 
 func hgPrivateSpecID(id, prefix string) bool {
@@ -64,36 +90,53 @@ func hgProductCustomSpecs(template HGCategoryTemplate, custom *HGCustomSpecConfi
 	}
 	byPair := make(map[HGSpecPair]HGCustomSpecValue, len(custom.Values))
 	labels := make(map[HGSpecPair]bool, len(custom.Values))
+	mappings := make(map[HGSpecPair]bool, len(custom.Values)) // 仅按同一属性的标准映射去重，不用于 SKU 计算。
 	count := make(map[string]int)
 	for _, v := range custom.Values {
 		a := definitions[v.AttributeID]
 		key := HGSpecPair{AttributeID: v.AttributeID, ValueID: v.ID}
 		labelKey := HGSpecPair{AttributeID: v.AttributeID, ValueID: strings.ToLower(v.Label)}
-		if a.Kind != "sale" || !a.AllowCustom || !hgPrivateSpecID(v.ID, hgPrivateValuePrefix) ||
-			!hgText(v.Label, min(64, a.hgTextLimit()), true) || byPair[key].ID != "" || labels[labelKey] ||
-			slices.ContainsFunc(a.Options, func(opt HGAttributeOption) bool { return opt.ID == v.ID || strings.EqualFold(opt.Label, v.Label) }) ||
-			(v.CanonicalID != "" && !slices.ContainsFunc(a.Options, func(opt HGAttributeOption) bool { return opt.ID == v.CanonicalID })) {
-			return nil, nil, ErrHGAttributeInvalid
+		section := "attributes" // 商品发布工作台的错误锚点。
+		if a.Kind == "sale" {
+			section = "skus"
+		}
+		issue := func(message string) error {
+			return hgPublishIssue(section, "attributes."+v.AttributeID, message, ErrHGAttributeInvalid)
+		}
+		if !a.hgCanCreateSpecValue() || (a.Kind == "sale" && template.DisableSaleDimensions) {
+			return nil, nil, issue("该属性不开放商品自定义值。")
+		}
+		p := a.ValuePolicy
+		alias := p != nil && p.Mode == hgStandardAlias
+		limit := min(64, a.hgTextLimit())
+		if p != nil {
+			limit = min(limit, hgPolicyLimit(p.CustomLabelMaxLength, 32))
+		}
+		if (!alias && !hgPrivateSpecID(v.ID, hgPrivateValuePrefix)) ||
+			(alias && (v.ID == "" || v.ID != v.CanonicalID)) ||
+			!hgText(v.Label, limit, true) || byPair[key].ID != "" || labels[labelKey] ||
+			slices.ContainsFunc(a.Options, func(opt HGAttributeOption) bool {
+				return (!alias || opt.ID != v.ID) && (opt.ID == v.ID || strings.EqualFold(opt.Label, v.Label))
+			}) {
+			return nil, nil, issue("自定义值标识或名称无效、过长或重复。")
+		}
+		if (p != nil && p.hgNeedsMapping() && v.CanonicalID == "") ||
+			(v.CanonicalID != "" && !slices.ContainsFunc(a.Options, func(opt HGAttributeOption) bool { return opt.ID == v.CanonicalID })) ||
+			(p != nil && v.CanonicalID == hgOtherOptionID && !p.AllowOther) {
+			return nil, nil, issue("请选择本类目允许使用的标准值作为归类。")
+		}
+		if p != nil && v.CanonicalID != "" && !p.AllowMultiplePerStandard {
+			mapping := HGSpecPair{AttributeID: a.ID, ValueID: v.CanonicalID}
+			if mappings[mapping] {
+				return nil, nil, issue("本类目不允许多个自定义值归入同一标准值。")
+			}
+			mappings[mapping] = true
 		}
 		count[a.ID]++
-		if count[a.ID] > hgMaxTemplateValues {
-			return nil, nil, ErrHGAttributeInvalid
+		if count[a.ID] > hgMaxTemplateValues || (p != nil && count[a.ID] > hgPolicyLimit(p.MaxPublishValues, hgMaxTemplateValues)) {
+			return nil, nil, issue("该属性的自定义值数量超过上限。")
 		}
 		byPair[key], labels[labelKey] = v, true
 	}
 	return ordered, byPair, nil
-}
-
-func hgReadVersionCustomSpecs(ctx context.Context, db hgTemplateQuerier, product string, version uint64) (*HGCustomSpecConfig, error) {
-	var raw []byte
-	if err := db.QueryRowContext(ctx, q.HGCommerceVersionCustomSpecsSQL, product, version).Scan(&raw); err != nil {
-		return nil, err
-	}
-	var cfg *HGCustomSpecConfig
-	if raw != nil {
-		if err := json.Unmarshal(raw, &cfg); err != nil {
-			return nil, err
-		}
-	}
-	return cfg, nil
 }

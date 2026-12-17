@@ -46,32 +46,33 @@ type HGAttributeOption struct {
 
 // HGAttributeDefinition 是类目模板动态表单协议，销售规格独立于基础、履约参数。
 type HGAttributeDefinition struct {
-	ID            string                 `json:"attributeId"`               // 稳定属性 ID，最长 32 位安全 ASCII。
-	Name          string                 `json:"name"`                      // 展示名称，1-32 字符，同模板不能重复。
-	Kind          string                 `json:"kind"`                      // basic、sale、detail、fulfillment、compliance、entitlement、customization。
-	InputType     string                 `json:"inputType"`                 // 表单控件，须与库类型和类目角色兼容。
-	Required      bool                   `json:"required,omitempty"`        // 提交商品时是否必须有值。
-	Filterable    bool                   `json:"filterable,omitempty"`      // 是否可用于后续目录筛选。
-	AllowCustom   bool                   `json:"allowCustom,omitempty"`     // 多选或颜色选择是否允许自定义纯文本。
-	MaxValues     int                    `json:"maxValues,omitempty"`       // 多选上限 1-20；未指定为 1。
-	MaxLength     int                    `json:"maxLength,omitempty"`       // 文本字符上限 1-512；未指定为 64。
-	Min           *float64               `json:"min,omitempty"`             // 数值属性最小值；空表示无额外下界。
-	Max           *float64               `json:"max,omitempty"`             // 数值属性最大值；空表示无额外上界。
-	Unit          string                 `json:"unit,omitempty"`            // 参数展示单位；空表示无单位。
-	Options       []HGAttributeOption    `json:"options,omitempty"`         // 标准枚举，最多 50 项；非枚举不配置。
-	DefaultValues []string               `json:"defaultValues,omitempty"`   // 可编辑的默认值；枚举用选项 ID，空表示不预选。
-	Code          string                 `json:"code,omitempty"`            // 编译后的公共属性业务编码；旧内联定义为空。
-	DataType      string                 `json:"dataType,omitempty"`        // 公共属性数据语义；空为旧控件协议。
-	UnitDimension string                 `json:"unitDimension,omitempty"`   // 计量量纲；空表示非计量。
-	MinValues     int                    `json:"minValues,omitempty"`       // 有值时至少的选择数，0 无额外限制。
-	SortOrder     int                    `json:"sortOrder,omitempty"`       // 同类目显示次序，数字小优先。
-	DisplayGroup  string                 `json:"displayGroup,omitempty"`    // 买家参数分组名；空沿用历史无分组展示。
-	SKUStyle      string                 `json:"skuDisplayStyle,omitempty"` // 销售规格显示 text/color_swatch/image；空沿用文字。
-	Searchable    bool                   `json:"searchable,omitempty"`      // 允许进入公开搜索投影；与可筛选分别设置。
-	Hidden        bool                   `json:"hiddenInDetail,omitempty"`  // 不对买家展示实际值，商家编辑和平台校验仍可见。
-	ImageEnabled  bool                   `json:"imageEnabled,omitempty"`    // 该规格可用于商品展示图片；不影响现有 SKU 授权图。
-	Forced        bool                   `json:"forced,omitempty"`          // 平台锁定的必填合规项，后代不可覆盖或排除。
-	Conditions    *HGAttributeConditions `json:"conditions,omitempty"`      // 基于本商品值的有限声明式显隐/必填规则。
+	ID            string                  `json:"attributeId"`               // 稳定属性 ID，最长 32 位安全 ASCII。
+	Name          string                  `json:"name"`                      // 展示名称，1-32 字符，同模板不能重复。
+	Kind          string                  `json:"kind"`                      // basic、sale、detail、fulfillment、compliance、entitlement、customization。
+	InputType     string                  `json:"inputType"`                 // 表单控件，须与库类型和类目角色兼容。
+	Required      bool                    `json:"required,omitempty"`        // 提交商品时是否必须有值。
+	Filterable    bool                    `json:"filterable,omitempty"`      // 是否可用于后续目录筛选。
+	AllowCustom   bool                    `json:"allowCustom,omitempty"`     // 旧模板的自定义开关，与 valuePolicy 互斥。
+	MaxValues     int                     `json:"maxValues,omitempty"`       // 多选上限 1-20；未指定为 1。
+	MaxLength     int                     `json:"maxLength,omitempty"`       // 文本字符上限 1-512；未指定为 64。
+	Min           *float64                `json:"min,omitempty"`             // 数值属性最小值；空表示无额外下界。
+	Max           *float64                `json:"max,omitempty"`             // 数值属性最大值；空表示无额外上界。
+	Unit          string                  `json:"unit,omitempty"`            // 参数展示单位；空表示无单位。
+	Options       []HGAttributeOption     `json:"options,omitempty"`         // 标准枚举，最多 50 项；非枚举不配置。
+	DefaultValues []string                `json:"defaultValues,omitempty"`   // 可编辑的默认值；枚举用选项 ID，空表示不预选。
+	Code          string                  `json:"code,omitempty"`            // 编译后的公共属性业务编码；旧内联定义为空。
+	DataType      string                  `json:"dataType,omitempty"`        // 公共属性数据语义；空为旧控件协议。
+	UnitDimension string                  `json:"unitDimension,omitempty"`   // 计量量纲；空表示非计量。
+	MinValues     int                     `json:"minValues,omitempty"`       // 有值时至少的选择数，0 无额外限制。
+	SortOrder     int                     `json:"sortOrder,omitempty"`       // 同类目显示次序，数字小优先。
+	DisplayGroup  string                  `json:"displayGroup,omitempty"`    // 买家参数分组名；空沿用历史无分组展示。
+	SKUStyle      string                  `json:"skuDisplayStyle,omitempty"` // 销售规格显示 text/color_swatch/image；空沿用文字。
+	Searchable    bool                    `json:"searchable,omitempty"`      // 允许进入公开搜索投影；与可筛选分别设置。
+	Hidden        bool                    `json:"hiddenInDetail,omitempty"`  // 不对买家展示实际值，商家编辑和平台校验仍可见。
+	ImageEnabled  bool                    `json:"imageEnabled,omitempty"`    // 该规格可用于商品展示图片；不影响现有 SKU 授权图。
+	Forced        bool                    `json:"forced,omitempty"`          // 平台锁定的必填合规项，后代不可覆盖或排除。
+	Conditions    *HGAttributeConditions  `json:"conditions,omitempty"`      // 基于本商品值的有限声明式显隐/必填规则。
+	ValuePolicy   *HGAttributeValuePolicy `json:"valuePolicy,omitempty"`     // 编译后冻结的商品值策略；省略时保留旧模板解释。
 }
 
 // HGCategoryTemplate 是平台管理与商家读取共用的模板协议；已发布版本冻结，工作稿用 DraftRevision 锁定。
@@ -137,10 +138,11 @@ type HGAttributeDisplay struct {
 func hgProductType(kind string) bool { return kind == HGPhysical || kind == HGMembershipCard }
 
 func (a HGAttributeDefinition) hgValueLimit() int {
-	if a.MaxValues > 0 {
-		return a.MaxValues
+	limit := hgPolicyLimit(a.MaxValues, 1)
+	if a.ValuePolicy != nil && a.ValuePolicy.hgCustom() {
+		limit = min(limit, hgPolicyLimit(a.ValuePolicy.MaxPublishValues, hgMaxTemplateValues))
 	}
-	return 1
+	return limit
 }
 
 func (a HGAttributeDefinition) hgTextLimit() int {
@@ -160,6 +162,12 @@ func (a HGAttributeDefinition) hgLabel(value string) (string, bool) {
 	if a.DataType != "" && !hgEnumAttribute(a.DataType) && a.DataType != "boolean" {
 		if !hgTypedAttributeValue(a.DataType, a.UnitDimension, value, a.hgTextLimit(), false) {
 			return "", false
+		}
+		if a.ValuePolicy != nil && len(a.ValuePolicy.AllowedUnits) != 0 {
+			_, unit, _ := strings.Cut(value, " ")
+			if !slices.Contains(a.ValuePolicy.AllowedUnits, unit) {
+				return "", false
+			}
 		}
 		if number, numeric := hgConditionNumber(a, value); numeric {
 			if a.Min != nil {
@@ -282,10 +290,13 @@ func hgCheckTemplateAttributes(attributes []HGAttributeDefinition) error {
 			}
 			return hgTemplateIssue(a.ID, field, "控件或单位与字典类型不兼容。")
 		}
+		if err := hgCheckDefinitionValuePolicy(a); err != nil {
+			return err
+		}
 		switch {
 		case !multi && a.MaxValues > 1:
 			return hgTemplateIssue(a.ID, "maxValues", "单值控件最多只能选择一项。")
-		case !enum && (len(a.Options) != 0 || a.AllowCustom), enum && len(a.Options) == 0 && !a.AllowCustom:
+		case !enum && (len(a.Options) != 0 || a.AllowCustom), enum && len(a.Options) == 0 && !a.AllowCustom && !a.hgCanCreateSpecValue():
 			return hgTemplateIssue(a.ID, "optionPolicy", "请核对该控件允许使用的标准值或自定义值。")
 		case a.DataType == "reference" && a.AllowCustom:
 			return hgTemplateIssue(a.ID, "allowCustom", "标准引用不接受自定义值。")
@@ -675,7 +686,7 @@ func hgCompileTemplateWrite(ctx context.Context, db hgAttributeQuerier, input HG
 		return nil, hgTemplateIssue("", "excludeIds", "当前类目有上级模板，请先转换为公共属性绑定。")
 	}
 	for _, a := range input.Attributes {
-		if a.DataType != "" || a.Code != "" || a.Forced {
+		if a.DataType != "" || a.Code != "" || a.Forced || a.ValuePolicy != nil {
 			return nil, hgTemplateIssue(a.ID, "attributeId", "内联模板不能声明公共属性身份或强制合规规则。")
 		}
 	}

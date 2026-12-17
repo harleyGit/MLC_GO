@@ -119,10 +119,15 @@ func hgReadBindingLibrary(ctx context.Context, db hgAttributeQuerier, ids []stri
 	defer rows.Close()
 	for rows.Next() {
 		var item HGAttributeLibraryItem
-		var defaults, options []byte
+		var defaults, options, valuePolicy []byte
 		if err = rows.Scan(&item.ID, &item.Code, &item.Name, &item.DataType, &item.UnitDimension, &item.DefaultUnit, &defaults,
-			&item.SKUCapable, &item.FilterCapable, &options); err != nil {
+			&item.SKUCapable, &item.FilterCapable, &valuePolicy, &options); err != nil {
 			return nil, err
+		}
+		if len(valuePolicy) != 0 {
+			if err = json.Unmarshal(valuePolicy, &item.ValuePolicy); err != nil {
+				return nil, err
+			}
 		}
 		if err = json.Unmarshal(defaults, &item.DefaultValues); err != nil {
 			return nil, err
@@ -186,7 +191,10 @@ func hgCompileBinding(b HGTemplateBinding, lib HGAttributeLibraryItem) (HGAttrib
 	if policy == "whitelist" && len(a.Options) != len(b.OptionIDs) {
 		return a, hgTemplateIssue(a.ID, "hgOptionsText", "白名单存在重复、已停用或不属于当前属性的选项。")
 	}
-	if hgEnumAttribute(lib.DataType) && len(a.Options) < max(a.MinValues, 1) && !a.AllowCustom {
+	if err := hgCompileValuePolicy(&a, lib.ValuePolicy); err != nil {
+		return a, err
+	}
+	if hgEnumAttribute(lib.DataType) && len(a.Options) < max(a.MinValues, 1) && !a.AllowCustom && !a.hgCanCreateSpecValue() {
 		return a, hgTemplateIssue(a.ID, "optionPolicy", "允许的标准值不足，无法满足该属性的最少选值要求。")
 	}
 	if b.Defaults != nil {

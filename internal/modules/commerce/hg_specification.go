@@ -17,10 +17,10 @@ import (
 
 const hgMaxSKUs = 500 // 单商品结构化 SKU 上限；旧协议仍限制为 200。
 
-// HGSpecPair 是 SKU 规格哈希及商品选择协议；标准值 ID 不随展示名称变化。
+// HGSpecPair 是 SKU 规格哈希及商品选择协议；属性与商品规格值 ID 不随文案和标准映射变化。
 type HGSpecPair struct {
 	AttributeID string `json:"attributeId"` // 对应模板的销售属性 ID。
-	ValueID     string `json:"valueId"`     // 标准选项 ID；custom: 开头为商家自定义标签。
+	ValueID     string `json:"valueId"`     // 标准/别名使用标准 ID，独立实例使用 cv_ ID；custom: 为旧协议。
 }
 
 // HGGenerateSpecHash 只对规范化 ID 排序计算哈希，不依赖展示名或输入顺序。
@@ -142,7 +142,8 @@ func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttribu
 	if t.MaxSKUCount != 0 && len(d.SKUs) > t.MaxSKUCount {
 		return nil, nil, ErrHGAttributeInvalid
 	}
-	if t.DisableSaleDimensions && (len(d.SKUs) != 1 || len(d.SKUs[0].SpecPairs) != 0 || d.CustomSpecs != nil) {
+	if t.DisableSaleDimensions && (len(d.SKUs) != 1 || len(d.SKUs[0].SpecPairs) != 0 ||
+		(d.CustomSpecs != nil && len(d.CustomSpecs.Dimensions) != 0)) {
 		return nil, nil, hgPublishIssue("skus", "skus", "类目已关闭销售规格，只允许一个默认 SKU。", ErrHGAttributeInvalid)
 	}
 	ordered, privateValues, err := hgProductCustomSpecs(t, d.CustomSpecs)
@@ -169,6 +170,9 @@ func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttribu
 		labels := make([]string, 0, len(attr.Values))
 		for _, value := range attr.Values {
 			label, valid := a.hgLabel(value)
+			if custom, ok := privateValues[HGSpecPair{AttributeID: a.ID, ValueID: value}]; ok {
+				label, valid = custom.Label, true
+			}
 			if !valid || (a.DataType == "media" && !slices.Contains(d.ImageURLs, value)) ||
 				slices.ContainsFunc(labels, func(existing string) bool { return strings.EqualFold(existing, label) }) {
 				hgMessage := "请核对属性取值或格式：" + a.Name
@@ -197,7 +201,20 @@ func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttribu
 			}
 		}
 	}
-	active := hgAttributesActive(definitions, rawValues)
+	// 新策略按已校验标准映射求值；原始实例 ID 留给显示、规格校验与成交哈希。
+	hgConditionValues := make(map[string][]string, len(rawValues))
+	for id, values := range rawValues {
+		hgConditionValues[id] = values
+		if definitions[id].ValuePolicy != nil {
+			hgConditionValues[id] = slices.Clone(values)
+			for i, value := range values {
+				if canonical := privateValues[HGSpecPair{AttributeID: id, ValueID: value}].CanonicalID; canonical != "" {
+					hgConditionValues[id][i] = canonical
+				}
+			}
+		}
+	}
+	active := hgAttributesActive(definitions, hgConditionValues)
 	display := make([]HGAttributeDisplay, 0, len(attributes))
 	dimensions := make([]HGAttributeDefinition, 0, hgMaxSaleDimensions)
 	for _, a := range ordered {
@@ -254,7 +271,7 @@ func hgBuildStructuredVersion(d HGDraftInput, t HGCategoryTemplate) ([]HGAttribu
 			label, valid := a.hgLabel(value)
 			if private {
 				label, valid = custom.Label, true
-				if custom.CanonicalID != "" {
+				if custom.CanonicalID != "" && custom.CanonicalID != value {
 					row.FilterPairs = append(row.FilterPairs, HGSpecPair{AttributeID: a.ID, ValueID: custom.CanonicalID})
 				}
 			}
@@ -446,11 +463,27 @@ func hgWriteStructuredVersion(ctx context.Context, tx *sql.Tx, user, merchant, i
 		}
 	}
 	var projected []HGSpecPair
+	filterPairs := make(map[HGSpecPair]bool) // 多个私有值可以映射到同一公开筛选项。
+	canonical := make(map[HGSpecPair]string) // 仅投影通过模板校验且参与筛选的标准值；不索引未映射的私有标识。
+	if d.CustomSpecs != nil {
+		for _, value := range d.CustomSpecs.Values {
+			if filterable[value.AttributeID] {
+				canonical[HGSpecPair{AttributeID: value.AttributeID, ValueID: value.ID}] = value.CanonicalID
+			}
+		}
+	}
 	for _, a := range d.Attributes {
 		if filterable[a.AttributeID] {
 			for _, value := range a.Values {
+				if standard, custom := canonical[HGSpecPair{AttributeID: a.AttributeID, ValueID: value}]; custom {
+					value = standard
+				}
 				if hgID(value) {
-					projected = append(projected, HGSpecPair{AttributeID: a.AttributeID, ValueID: value})
+					pair := HGSpecPair{AttributeID: a.AttributeID, ValueID: value}
+					if !filterPairs[pair] {
+						projected = append(projected, pair)
+						filterPairs[pair] = true
+					}
 				}
 			}
 		}

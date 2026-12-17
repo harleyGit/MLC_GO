@@ -62,10 +62,14 @@ func hgValidateInlineCapabilities(ctx context.Context, db hgAttributeQuerier, at
 	for rows.Next() {
 		var id string
 		var sku, filter sql.NullBool
-		if err := rows.Scan(&id, &sku, &filter); err != nil {
+		var hasValuePolicy bool
+		if err := rows.Scan(&id, &sku, &filter, &hasValuePolicy); err != nil {
 			return err
 		}
 		rule := byID[id]
+		if hasValuePolicy && rule.AllowCustom {
+			return hgTemplateIssue(id, "valuePolicy", "该属性已设置字典值策略，请转换为公共属性绑定后配置。")
+		}
 		if (rule.Kind == "sale" && sku.Valid && !sku.Bool) || ((rule.Filterable || rule.Searchable) && filter.Valid && !filter.Bool) {
 			return ErrHGTemplateInvalid
 		}

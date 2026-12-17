@@ -130,6 +130,7 @@ type HGProduct struct {
 	TemplateVersion  uint32                 `json:"templateVersion,omitempty"`   // 本版本固定模板；0 为旧稿。
 	Attributes       []HGAttributeValue     `json:"attributes,omitempty"`        // 商家编辑所需原始参数，公开接口不返回。
 	CustomSpecs      *HGCustomSpecConfig    `json:"customSpecs,omitempty"`       // 商家回填本商品的私有规格；公开详情不返回管理配置。
+	ReviewSpecValues []HGSpecValueReview    `json:"reviewSpecValues,omitempty"`  // 仅返回给已授权审核员，采用待审版本的名称与标准映射。
 	AttributeDisplay []HGAttributeDisplay   `json:"attributeDisplay,omitempty"`  // 已确认版本可展示参数。
 	ShopName         string                 `json:"shopName,omitempty"`          // 消费者可见店铺名称；内部审核视图可缺省。
 	MaxPriceCent     int64                  `json:"maxPriceCent,omitempty"`      // 已启用 SKU 最高卖价，人民币分；未投影时为 0。
