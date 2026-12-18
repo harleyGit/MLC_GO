@@ -2,8 +2,10 @@
 package visionwire
 
 const (
-	HGPipeline       = "scan-v1"      // 前后端约定的云端配方编号。
+	HGPipeline       = "scan-v1"      // 原有配方及检查/转换命令。
+	HGCVPipeline     = "scan-cv-v1"   // 版本化 OpenCV 增强，仅用于 render。
 	HGOpenCVVersion  = "4.12.0"       // Web WASM 和 GoCV 使用相同 OpenCV 主版本和次版本。
+	HGGoCVVersion    = "0.42.0"       // 独立引擎采用与 OpenCV 对应的 GoCV 锁定版本。
 	HGMaxInputBytes  = 40 << 20       // 单原件字节。
 	HGMaxInputBatch  = 150 << 20      // 单批去重后的原件字节。
 	HGMaxResultBytes = 150 << 20      // 单结果最大字节。
@@ -19,16 +21,73 @@ const (
 
 // HGScanPage 是 Render 请求的不可变页配方；宽高在 EXIF/容器旋转之后、校正之前。
 type HGScanPage struct {
-	InputID        string      `json:"inputId"`        // 当前请求批准的原件 UUID。
-	SourcePage     int         `json:"sourcePage"`     // 输入的页次，从 1 起计。
-	Revision       int32       `json:"revision"`       // 客户端正整数修订。
-	OrientedWidth  int         `json:"orientedWidth"`  // 归一方向后的源像素宽度。
-	OrientedHeight int         `json:"orientedHeight"` // 归一方向后的源像素高度。
-	Corners        [][]float64 `json:"corners"`        // 左上起顺时针四角，归一像素中心。
-	Rotation       *int        `json:"rotation"`       // 透视校正后顺时针 0/90/180/270 度。
-	Mode           string      `json:"mode"`           // original/document/exam/photo/gray/bw。
-	Strength       *float64    `json:"strength"`       // [0,1]；original 为 0。
-	Paper          string      `json:"paper"`          // A3/A4/Letter/source，source 为原比例。
+	InputID        string             `json:"inputId"`               // 当前请求批准的原件 UUID。
+	SourcePage     int                `json:"sourcePage"`            // 输入的页次，从 1 起计。
+	Revision       int32              `json:"revision"`              // 客户端正整数修订。
+	OrientedWidth  int                `json:"orientedWidth"`         // 归一方向后的源像素宽度。
+	OrientedHeight int                `json:"orientedHeight"`        // 归一方向后的源像素高度。
+	Corners        [][]float64        `json:"corners"`               // 左上起顺时针四角，归一像素中心。
+	Rotation       *int               `json:"rotation"`              // 透视校正后顺时针 0/90/180/270 度。
+	Mode           string             `json:"mode"`                  // original/document/exam/photo/gray/bw。
+	Strength       *float64           `json:"strength"`              // [0,1]；original 为 0。
+	Paper          string             `json:"paper"`                 // A3/A4/Letter/source，source 为原比例。
+	PaperMM        []float64          `json:"paperMm,omitempty"`     // 新配方的 custom 纸型宽、高（mm），方向按输入顺序。
+	Enhancement    *HGScanEnhancement `json:"enhancement,omitempty"` // 仅 scan-cv-v1：已规范化的像素增强参数。
+}
+
+// HGScanEnhancement 是 Scan CV 渲染协议的可选配置；缺省值按模式补齐并参与请求摘要。
+type HGScanEnhancement struct {
+	Sharpen    *float64 `json:"sharpen,omitempty"` // [0,1]，nil 使用模式清晰度；黑白/原貌为 0。
+	Brightness float64  `json:"brightness"`        // [-1,1]，0 表示不额外调整亮度。
+	Contrast   float64  `json:"contrast"`          // [-1,1]，0 表示不额外调整对比度。
+	Profile    string   `json:"profile"`           // standard 或 professional；专业光照场仅用于纸张模式。
+}
+
+// HGResolveScanEnhancement 返回 scan-cv-v1 的有效参数；与 Web hg_scan_recipes.js 使用同一范围和默认值。
+func HGResolveScanEnhancement(mode string, input *HGScanEnhancement) (HGScanEnhancement, bool) {
+	var result HGScanEnhancement
+	if input != nil {
+		result = *input
+	}
+	if result.Profile == "" {
+		result.Profile = "standard"
+	}
+	if result.Profile != "standard" && (result.Profile != "professional" || !HGScanPaperMode(mode)) {
+		return result, false
+	}
+	var sharpen float64
+	switch mode {
+	case "document":
+		sharpen = .25
+	case "exam":
+		sharpen = .2
+	case "photo":
+		sharpen = .1
+	case "gray":
+		sharpen = .16
+	case "bw", "original":
+	default:
+		return result, false
+	}
+	if result.Sharpen != nil {
+		sharpen = *result.Sharpen
+	}
+	if !(sharpen >= 0 && sharpen <= 1 && result.Brightness >= -1 && result.Brightness <= 1 &&
+		result.Contrast >= -1 && result.Contrast <= 1) ||
+		(mode == "original" && (sharpen != 0 || result.Brightness != 0 || result.Contrast != 0)) ||
+		(mode == "bw" && sharpen != 0) {
+		return result, false
+	}
+	sharpen += 0
+	result.Sharpen = &sharpen
+	result.Brightness += 0
+	result.Contrast += 0
+	return result, true
+}
+
+// HGScanPaperMode 报告是否估计纸面光照及使用白底；photo/original 保留透明背景。
+func HGScanPaperMode(mode string) bool {
+	return mode == "document" || mode == "exam" || mode == "gray" || mode == "bw"
 }
 
 // HGScanOutput 是 Render 的不可变产物规格。OCR 只有 PDF 可使用。
@@ -41,7 +100,7 @@ type HGScanOutput struct {
 // HGScanJobSpec 是 Scan API 入队的已规范化参数快照。
 type HGScanJobSpec struct {
 	Operation  string        `json:"operation"`            // inspect/convert/render。
-	Pipeline   string        `json:"pipeline"`             // scan-v1。
+	Pipeline   string        `json:"pipeline"`             // scan-v1 或仅 render 的 scan-cv-v1。
 	InputID    string        `json:"inputId,omitempty"`    // inspect/convert 的原件 UUID。
 	SourcePage int           `json:"sourcePage,omitempty"` // convert 页次，从 1 起计。
 	Pages      []HGScanPage  `json:"pages,omitempty"`      // render 输出的不可变顺序。
@@ -63,10 +122,12 @@ type HGSource struct {
 
 // HGCapabilities 是隔离引擎启动自检回执，仅发布版本和允许排队的类型。
 type HGCapabilities struct {
-	Pipeline string   `json:"pipeline"` // 可执行的同版本命令。
-	OpenCV   string   `json:"opencv"`   // 来自链接的运行时库。
-	MIMEs    []string `json:"mimes"`    // 已加载的图像与格式转换组件。
-	OCR      bool     `json:"ocr"`      // 同时具备英文、简中与 PDF 合并命令时为 true。
+	Pipeline       string   `json:"pipeline"`                 // 兼容的基础命令版本。
+	RenderPipeline string   `json:"renderPipeline,omitempty"` // 可执行的新渲染配方；旧镜像不发布。
+	OpenCV         string   `json:"opencv"`                   // 来自链接的运行时库。
+	GoCV           string   `json:"gocv,omitempty"`           // 原生 Worker 编译时的 GoCV 版本。
+	MIMEs          []string `json:"mimes"`                    // 已加载的图像与格式转换组件。
+	OCR            bool     `json:"ocr"`                      // 同时具备英文、简中与 PDF 合并命令时为 true。
 }
 
 // HGInspection 与 Scan inspect 的输出契约对应；原件 EXIF 和容器元数据绝不返回。

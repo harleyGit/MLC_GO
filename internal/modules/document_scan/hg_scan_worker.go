@@ -27,6 +27,11 @@ type HGScanLease struct {
 
 // HGClaimScanJob 以短事务领取单件。如队列为空返回 (nil,nil)；计算和下载在事务外。
 func (s *HGScanService) HGClaimScanJob(ctx context.Context) (*HGScanLease, error) {
+	return s.hgClaimScanJob(ctx, wire.HGCVPipeline)
+}
+
+// hgClaimScanJob 让基础镜像继续处理旧作业；只有同进程通过新配方探测才可领取新版。
+func (s *HGScanService) hgClaimScanJob(ctx context.Context, renderPipeline string) (*HGScanLease, error) {
 	tx, err := s.repo.hgBegin(ctx)
 	if err != nil {
 		return nil, err
@@ -34,7 +39,7 @@ func (s *HGScanService) HGClaimScanJob(ctx context.Context) (*HGScanLease, error
 	defer tx.Rollback()
 	var snapshot []byte
 	lease := &HGScanLease{Token: uuid.NewString()}
-	err = tx.QueryRowContext(ctx, SQL.HGScanClaimJobSQL).Scan(&lease.JobID, &snapshot, &lease.Attempt, &lease.ExpiresAt)
+	err = tx.QueryRowContext(ctx, SQL.HGScanClaimJobSQL, wire.HGPipeline, renderPipeline).Scan(&lease.JobID, &snapshot, &lease.Attempt, &lease.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

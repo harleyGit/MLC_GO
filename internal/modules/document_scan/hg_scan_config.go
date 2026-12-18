@@ -29,6 +29,7 @@ func HGNewConfiguredScanService(db *sql.DB) (*HGScanService, error) {
 		return nil, err
 	}
 	accepting := os.Getenv("MLC_SCAN_ACCEPTING") == "true"
+	cv := os.Getenv("MLC_SCAN_CV") == "true"
 	ocr := os.Getenv("MLC_SCAN_OCR") == "true"
 	optionalFormats := map[string]bool{
 		"image/heic": os.Getenv("MLC_SCAN_HEIF") == "true",
@@ -42,12 +43,22 @@ func HGNewConfiguredScanService(db *sql.DB) (*HGScanService, error) {
 		if enabled, optional := optionalFormats[mime]; optional && !enabled {
 			return hgerrors.HGMediaTypeUnsupported
 		}
+		renderPipeline := ""
+		if job != nil && job.Pipeline == wire.HGCVPipeline {
+			if !cv {
+				return hgerrors.HGCommonUnavailable
+			}
+			renderPipeline = job.Pipeline
+		}
 		var status []byte
-		if err := db.QueryRowContext(ctx, SQL.HGScanWorkerAliveSQL, wire.HGPipeline).Scan(&status); err != nil {
+		if err := db.QueryRowContext(ctx, SQL.HGScanWorkerAliveSQL, wire.HGPipeline, renderPipeline, renderPipeline).Scan(&status); err != nil {
 			return hgerrors.Wrap(hgerrors.HGCommonUnavailable, err)
 		}
 		var caps wire.HGCapabilities
 		if json.Unmarshal(status, &caps) != nil || caps.OpenCV != wire.HGOpenCVVersion || caps.Pipeline != wire.HGPipeline {
+			return hgerrors.HGCommonUnavailable
+		}
+		if renderPipeline != "" && caps.RenderPipeline != renderPipeline {
 			return hgerrors.HGCommonUnavailable
 		}
 		if mime != "" && !slices.Contains(caps.MIMEs, mime) {

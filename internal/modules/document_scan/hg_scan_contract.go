@@ -74,7 +74,9 @@ func hgDecodeScanJob(body []byte) (HGScanJobSpec, error) {
 	if err := decoder.Decode(&spec); err != nil {
 		return spec, hgerrors.Wrap(hgerrors.HGCommonInvalidParam, err)
 	}
-	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF || spec.Pipeline != hgScanPipeline {
+	cv := spec.Pipeline == visionwire.HGCVPipeline
+	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF ||
+		(spec.Pipeline != hgScanPipeline && !(cv && spec.Operation == "render")) {
 		return spec, hgerrors.HGCommonInvalidParam
 	}
 	var fields map[string]json.RawMessage
@@ -115,10 +117,13 @@ func hgDecodeScanJob(body []byte) (HGScanJobSpec, error) {
 		var pixels int64
 		for idx := range spec.Pages {
 			page := &spec.Pages[idx]
+			if !cv && (pageFields[idx]["enhancement"] != nil || pageFields[idx]["paperMm"] != nil) {
+				return spec, hgerrors.HGCommonInvalidParam
+			}
 			if raw := pageFields[idx]["corners"]; raw != nil && !hgCheckScanCornerEncoding(raw) {
 				return spec, hgerrors.HGCommonUnprocessable
 			}
-			if err := hgNormalizeScanPage(page); err != nil {
+			if err := hgNormalizeScanPage(page, cv); err != nil {
 				return spec, err
 			}
 			pixels += int64(page.OrientedWidth) * int64(page.OrientedHeight)
@@ -146,7 +151,7 @@ func hgCheckScanCornerEncoding(raw json.RawMessage) bool {
 	return true
 }
 
-func hgNormalizeScanPage(page *HGScanPage) error {
+func hgNormalizeScanPage(page *HGScanPage, cv bool) error {
 	id, ok := hgScanUUID(page.InputID)
 	if !ok || page.SourcePage < 1 || page.SourcePage > 10000 || page.Revision < 1 ||
 		page.OrientedWidth < 2 || page.OrientedHeight < 2 || page.OrientedWidth > hgMaxScanDimension || page.OrientedHeight > hgMaxScanDimension ||
@@ -172,8 +177,26 @@ func hgNormalizeScanPage(page *HGScanPage) error {
 	}
 	switch page.Paper {
 	case "source", "A4", "A3", "Letter":
+	case "A5", "B5", "JIS B5", "custom":
+		if !cv {
+			return hgerrors.HGCommonInvalidParam
+		}
 	default:
 		return hgerrors.HGCommonInvalidParam
+	}
+	if page.Paper == "custom" {
+		if len(page.PaperMM) != 2 || !hgScanPaperMM(page.PaperMM[0]) || !hgScanPaperMM(page.PaperMM[1]) {
+			return hgerrors.HGCommonInvalidParam
+		}
+	} else if page.PaperMM != nil {
+		return hgerrors.HGCommonInvalidParam
+	}
+	if cv {
+		settings, ok := visionwire.HGResolveScanEnhancement(page.Mode, page.Enhancement)
+		if !ok || (page.Mode == "photo" && *page.Strength != 0) {
+			return hgerrors.HGCommonInvalidParam
+		}
+		page.Enhancement = &settings
 	}
 	if page.Corners == nil {
 		page.Corners = [][]float64{{0, 0}, {1, 0}, {1, 1}, {0, 1}}
@@ -214,6 +237,8 @@ func hgValidScanCorners(points [][]float64) bool {
 }
 
 func hgScanUnit(value float64) bool { return value >= 0 && value <= 1 }
+
+func hgScanPaperMM(value float64) bool { return value >= 25 && value <= 650 }
 
 // hgScanSnapshot 固定字段顺序、保留选页顺序，并单独计算锁序使用的输入去重列表。
 func hgScanSnapshot(spec HGScanJobSpec) ([]byte, [32]byte, []string, error) {

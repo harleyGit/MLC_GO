@@ -27,23 +27,78 @@ type hgVisionOutputPage struct {
 	ph   float64 // PDF 页高，单位 pt。
 }
 
-// hgOpenCVSelfCheck 验证已链接的真实透视和 JPEG 编码能力，避免仅检查二进制存在就放行。
+// hgOpenCVSelfCheck 用四个颜色区验证透视后的方向，再实际执行灰度/二值化和 JPEG 编码。
 func hgOpenCVSelfCheck() bool {
-	img := gocv.NewMatWithSizeFromScalar(gocv.NewScalar(40, 160, 220, 0), 32, 24, gocv.MatTypeCV8UC3)
+	img := gocv.NewMatWithSize(64, 64, gocv.MatTypeCV8UC3)
 	defer img.Close()
+	input, err := img.DataPtrUint8()
+	if err != nil {
+		return false
+	}
+	colors := [4][3]byte{{20, 30, 230}, {50, 210, 25}, {220, 50, 80}, {40, 210, 230}}
+	for y := range 64 {
+		for x := range 64 {
+			quadrant := 0
+			if y >= 32 {
+				quadrant = 3
+			}
+			if x >= 32 {
+				if y < 32 {
+					quadrant++
+				} else {
+					quadrant--
+				}
+			}
+			copy(input[(y*64+x)*3:], colors[quadrant][:])
+		}
+	}
 	rotation := 90
-	page := wire.HGScanPage{Rotation: &rotation, Corners: [][]float64{{.1, .1}, {.9, .05}, {.93, .92}, {.08, .9}}}
-	transformed, err := hgCorrectVision(img, page, 18, 14)
+	strength := 0.0
+	page := wire.HGScanPage{Rotation: &rotation, Strength: &strength, Corners: [][]float64{{.12, .1}, {.9, .14}, {.85, .9}, {.08, .88}}}
+	transformed, err := hgCorrectVision(img, page, 42, 48)
 	if err != nil {
 		return false
 	}
 	defer transformed.Close()
+	if transformed.Cols() != 42 || transformed.Rows() != 48 {
+		return false
+	}
+	for i, point := range []image.Point{{0, 0}, {41, 0}, {41, 47}, {0, 47}} {
+		pixel := transformed.GetVecbAt(point.Y, point.X)
+		if [3]byte{pixel[0], pixel[1], pixel[2]} != colors[(i+3)%4] {
+			return false
+		}
+	}
+	page.Mode = "gray"
+	if hgApplyCVVisionRecipe(&transformed, page, false) != nil {
+		return false
+	}
+	gray := transformed.GetVecbAt(0, 0)
+	if gray[0] != gray[2] || gray[0] == colors[3][0] {
+		return false
+	}
+	page.Mode = "bw"
+	if hgApplyCVVisionRecipe(&transformed, page, false) != nil {
+		return false
+	}
+	binary, err := transformed.DataPtrUint8()
+	if err != nil {
+		return false
+	}
+	var white, black bool
+	for i := 0; i < len(binary); i += 3 {
+		if binary[i] != 0 && binary[i] != 255 {
+			return false
+		}
+		black = black || binary[i] == 0
+		white = white || binary[i] == 255
+	}
 	out, err := gocv.IMEncode(gocv.JPEGFileExt, transformed)
 	if err != nil {
 		return false
 	}
 	defer out.Close()
-	return transformed.Cols() == 18 && transformed.Rows() == 14 && out.Len() > 8
+	return white && black && out.Len() > 8
 }
 
 func hgRenderVision(spec wire.HGScanJobSpec, sources map[string]wire.HGSource, caps wire.HGCapabilities, result string) (string, uint8) {
@@ -78,7 +133,7 @@ func hgRenderVision(spec wire.HGScanJobSpec, sources map[string]wire.HGSource, c
 		if format == "pdf" {
 			destination = filepath.Join(dir, fmt.Sprintf("page-%02d", i+1))
 		}
-		out, key := hgRenderVisionPage(sources[page.InputID], page, *spec.Output, destination)
+		out, key := hgRenderVisionPage(sources[page.InputID], page, *spec.Output, spec.Pipeline, destination)
 		if key != "" {
 			return key, uint8(i + 1)
 		}
@@ -110,7 +165,7 @@ func hgRenderVision(spec wire.HGScanJobSpec, sources map[string]wire.HGSource, c
 }
 
 // hgRenderVisionPage 在单页函数内释放所有 Mat；几何不匹配时不按旧角点截取。
-func hgRenderVisionPage(source wire.HGSource, page wire.HGScanPage, output wire.HGScanOutput, path string) (hgVisionOutputPage, string) {
+func hgRenderVisionPage(source wire.HGSource, page wire.HGScanPage, output wire.HGScanOutput, pipeline, path string) (hgVisionOutputPage, string) {
 	var out hgVisionOutputPage
 	src, err := hgLoadSource(source, page.SourcePage)
 	if err != nil {
@@ -125,18 +180,40 @@ func hgRenderVisionPage(source wire.HGSource, page wire.HGScanPage, output wire.
 		return out, "geometry_mismatch"
 	}
 	out.pw, out.ph = hgVisionPaper(page.Paper, width, height)
+	if page.Paper == "custom" && pipeline == wire.HGCVPipeline {
+		if len(page.PaperMM) != 2 || !(page.PaperMM[0] >= 25 && page.PaperMM[0] <= 650 && page.PaperMM[1] >= 25 && page.PaperMM[1] <= 650) {
+			return out, "geometry_mismatch"
+		}
+		out.pw, out.ph = page.PaperMM[0]*72/25.4, page.PaperMM[1]*72/25.4
+	}
 	ratio := 1.0
 	if page.Paper != "source" {
 		ratio = min(1.0, out.pw*float64(output.PPI)/72/float64(width), out.ph*float64(output.PPI)/72/float64(height))
 	}
 	ratio = min(ratio, math.Sqrt(float64(wire.HGMaxPagePixels)/float64(int64(width)*int64(height))))
 	out.w, out.h = max(2, int(math.Round(float64(width)*ratio))), max(2, int(math.Round(float64(height)*ratio)))
+	premultiply := pipeline == wire.HGCVPipeline && src.Channels() == 4 && (ratio < 1 || !hgVisionFullQuad(page.Corners))
+	if premultiply {
+		if err := hgVisionAlpha(&src, false); err != nil {
+			return out, "resource_exhausted"
+		}
+	}
 	mat, err := hgCorrectVision(src, page, out.w, out.h)
 	if err != nil {
 		return out, "geometry_mismatch"
 	}
 	defer mat.Close()
-	if err := hgApplyVisionRecipe(&mat, page.Mode, *page.Strength, output.Format != "png"); err != nil {
+	if premultiply {
+		if err := hgVisionAlpha(&mat, true); err != nil {
+			return out, "resource_exhausted"
+		}
+	}
+	if pipeline == wire.HGCVPipeline {
+		err = hgApplyCVVisionRecipe(&mat, page, output.Format != "png")
+	} else {
+		err = hgApplyVisionRecipe(&mat, page.Mode, *page.Strength, output.Format != "png")
+	}
+	if err != nil {
 		return out, "resource_exhausted"
 	}
 	if *output.OCR {
@@ -191,6 +268,12 @@ func hgVisionDimensions(page wire.HGScanPage) (int, int, bool) {
 
 func hgUnitVision(v float64) bool { return v >= 0 && v <= 1 }
 
+// hgVisionFullQuad 只在四角已通过尺寸和凸性校验后调用。原像素直采时无需预乘再舍入颜色。
+func hgVisionFullQuad(points [][]float64) bool {
+	return points[0][0] == 0 && points[0][1] == 0 && points[1][0] == 1 && points[1][1] == 0 &&
+		points[2][0] == 1 && points[2][1] == 1 && points[3][0] == 0 && points[3][1] == 1
+}
+
 func hgVisionPaper(kind string, width, height int) (float64, float64) {
 	var w, h float64
 	switch kind {
@@ -198,6 +281,12 @@ func hgVisionPaper(kind string, width, height int) (float64, float64) {
 		w, h = 210, 297
 	case "A3":
 		w, h = 297, 420
+	case "A5":
+		w, h = 148, 210
+	case "B5":
+		w, h = 176, 250
+	case "JIS B5":
+		w, h = 182, 257
 	case "Letter":
 		w, h = 215.9, 279.4
 	default:
@@ -238,12 +327,11 @@ func hgCorrectVision(src gocv.Mat, page wire.HGScanPage, width, height int) (goc
 	return dest, nil
 }
 
-// hgApplyVisionRecipe 在颜色和暗部保护下对照明场做限定增益；不执行字迹抹除、生成或锐化。
-func hgApplyVisionRecipe(mat *gocv.Mat, mode string, strength float64, flatten bool) error {
-	width, height := mat.Cols(), mat.Rows()
+// hgVisionPixels 统一解码后的 8 位 BGR(A)；data 的生命周期受 Mat 约束。
+func hgVisionPixels(mat *gocv.Mat) ([]byte, int, error) {
 	if mat.Channels() == 1 {
 		if err := gocv.CvtColor(*mat, mat, gocv.ColorGrayToBGR); err != nil {
-			return err
+			return nil, 0, err
 		}
 	}
 	channels := mat.Channels()
@@ -253,12 +341,43 @@ func hgApplyVisionRecipe(mat *gocv.Mat, mode string, strength float64, flatten b
 			target = gocv.MatTypeCV8UC4
 		}
 		if err := mat.ConvertToWithParams(mat, target, 1.0/257, 0); err != nil {
-			return err
+			return nil, 0, err
 		}
 	}
 	imageBytes, err := mat.DataPtrUint8()
 	if err != nil || (channels != 3 && channels != 4) {
+		return nil, 0, hgErrDecode
+	}
+	return imageBytes, channels, nil
+}
+
+// hgVisionAlpha 在重采样前预乘 Alpha，之后恢复普通 BGRA，避免透明边缘串色。
+func hgVisionAlpha(mat *gocv.Mat, restore bool) error {
+	data, channels, err := hgVisionPixels(mat)
+	if err != nil || channels != 4 {
 		return hgErrDecode
+	}
+	for i := 0; i < len(data); i += 4 {
+		alpha := float64(data[i+3]) / 255
+		if alpha == 1 || (alpha == 0 && restore) {
+			continue
+		}
+		scale := alpha
+		if restore {
+			scale = 1 / alpha
+		}
+		data[i], data[i+1], data[i+2] = hgByte(float64(data[i])*scale), hgByte(float64(data[i+1])*scale),
+			hgByte(float64(data[i+2])*scale)
+	}
+	return nil
+}
+
+// hgApplyVisionRecipe 保留 scan-v1 的原照明增益、颜色与灰度处理。
+func hgApplyVisionRecipe(mat *gocv.Mat, mode string, strength float64, flatten bool) error {
+	width, height := mat.Cols(), mat.Rows()
+	imageBytes, channels, err := hgVisionPixels(mat)
+	if err != nil {
+		return err
 	}
 	paper := mode == "document" || mode == "exam" || mode == "gray" || mode == "bw"
 	var field [64]float64

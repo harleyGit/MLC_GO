@@ -26,7 +26,7 @@ var hgInputName = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}
 
 func main() {
 	gocv.SetNumThreads(1)
-	if len(os.Args) != 2 || gocv.OpenCVVersion() != wire.HGOpenCVVersion {
+	if len(os.Args) != 2 || gocv.OpenCVVersion() != wire.HGOpenCVVersion || gocv.Version() != wire.HGGoCVVersion {
 		os.Exit(1)
 	}
 	capabilities := hgEngineCapabilities()
@@ -80,7 +80,8 @@ func hgEngineCapabilities() wire.HGCapabilities {
 			ocr = slices.Contains(items, "chi_sim") && slices.Contains(items, "eng")
 		}
 	}
-	return wire.HGCapabilities{Pipeline: wire.HGPipeline, OpenCV: gocv.OpenCVVersion(), MIMEs: mimes, OCR: ocr}
+	return wire.HGCapabilities{Pipeline: wire.HGPipeline, RenderPipeline: wire.HGCVPipeline,
+		OpenCV: gocv.OpenCVVersion(), GoCV: gocv.Version(), MIMEs: mimes, OCR: ocr}
 }
 
 // 新版 libheif 将 heif-convert 改名为 heif-dec，两者本地文件参数一致。
@@ -112,8 +113,12 @@ func hgReadVisionRequest(capabilities wire.HGCapabilities) (wire.HGRequest, map[
 	defer config.Close()
 	in := json.NewDecoder(io.LimitReader(config, 128<<10))
 	in.DisallowUnknownFields()
-	if in.Decode(&request) != nil || in.Decode(new(json.RawMessage)) != io.EOF || request.Spec.Pipeline != wire.HGPipeline ||
+	if in.Decode(&request) != nil || in.Decode(new(json.RawMessage)) != io.EOF ||
 		len(request.Sources) == 0 || len(request.Sources) > wire.HGMaxPages {
+		return request, nil, false
+	}
+	if request.Spec.Pipeline != capabilities.Pipeline &&
+		!(request.Spec.Operation == "render" && request.Spec.Pipeline == capabilities.RenderPipeline) {
 		return request, nil, false
 	}
 	sources := make(map[string]wire.HGSource, len(request.Sources))

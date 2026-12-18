@@ -42,10 +42,12 @@ WHERE owner_id=? AND job_id=?`
 	HGScanCommitObjectSQL = `DELETE FROM scan_cleanup WHERE asset_id=? AND purpose=? AND reason='staging' AND state='waiting' AND available_at>UTC_TIMESTAMP(3)`
 	HGScanRevokeObjectSQL = `INSERT INTO scan_cleanup (asset_id,purpose,reason,state,available_at) VALUES (?,?,'revoked','waiting',UTC_TIMESTAMP(3))`
 
-	// Worker 每次按队列索引领取一项，计算和对象下载在事务外。回收过期租约也按索引限制为固定批次。
+	// Worker 在状态/时间队列索引的有界接收队列领取一项，只领取隔离镜像已自检的配方。
+	// 计算和对象下载在事务外。回收过期租约也按索引限制为固定批次。
 	HGScanClaimJobSQL = `SELECT job_id,spec_json,attempt,expires_at FROM scan_jobs
-WHERE state='queued' AND available_at<=UTC_TIMESTAMP(3) AND expires_at>UTC_TIMESTAMP(3) AND attempt<3
-ORDER BY available_at,job_id LIMIT 1 FOR UPDATE SKIP LOCKED`
+ WHERE state='queued' AND available_at<=UTC_TIMESTAMP(3) AND expires_at>UTC_TIMESTAMP(3) AND attempt<3
+ AND pipeline IN (?,?)
+ ORDER BY available_at,job_id LIMIT 1 FOR UPDATE SKIP LOCKED`
 	HGScanSetLeaseSQL = `UPDATE scan_jobs SET state='running',lease_token=?,lease_until=LEAST(?,expires_at),
 attempt=attempt+1,progress=0,updated_at=UTC_TIMESTAMP(3) WHERE job_id=? AND state='queued' AND expires_at>UTC_TIMESTAMP(3)`
 	HGScanWorkerInputSQL = `SELECT i.input_id,i.asset_id,i.sha256,i.mime,i.bytes,i.state,i.expires_at
@@ -92,9 +94,10 @@ WHERE state='deleted' AND expires_at<=? AND NOT EXISTS
 (SELECT 1 FROM scan_job_inputs AS ref WHERE ref.owner_id=scan_inputs.owner_id AND ref.input_id=scan_inputs.input_id)
 ORDER BY expires_at,owner_id,input_id LIMIT 8`
 
-	// 就绪回执只读取本配方最近仍有效的一个自检结果，过期行按索引小批回收。
+	// 按基础配方/有效期索引读取最新自检，新增配方只接受声明该能力的 Worker；过期行小批回收。
 	HGScanWorkerAliveSQL = `SELECT capabilities FROM scan_workers WHERE pipeline=? AND expires_at>UTC_TIMESTAMP(3)
-ORDER BY expires_at DESC,worker_id DESC LIMIT 1`
+ AND (?='' OR JSON_UNQUOTE(JSON_EXTRACT(capabilities,'$.renderPipeline'))=?)
+ ORDER BY expires_at DESC,worker_id DESC LIMIT 1`
 	HGScanWorkerReadySQL = `INSERT INTO scan_workers (worker_id,pipeline,capabilities,expires_at)
 VALUES (?,?,?,UTC_TIMESTAMP(3)+INTERVAL 45 SECOND)
 ON DUPLICATE KEY UPDATE capabilities=?,expires_at=UTC_TIMESTAMP(3)+INTERVAL 45 SECOND`

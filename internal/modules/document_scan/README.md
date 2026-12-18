@@ -44,7 +44,7 @@ Web 样本在 32 GiB 的 Apple Silicon Mac（Mac14,9、macOS 14.4.1）上，用�
 | A08 照片及颜色 | 合成含 GPS 的照片 JPEG 离线导出保持原尺寸，ImageIO 验证定位元数据已移除；原貌 PNG 导出保留透明像素和对应色块 RGB。 | 广色域/HDR、相纸与肤色的代表性样本。 |
 | A09 批量导入、键盘 | Chrome 拖入 20 项，保留 18 项（含重复页），损坏、超尺寸分别提示；验证自然排序、方向键按 1 源像素微调、JPEG/PNG 文件名及尺寸。 | USB 摄像头实拍。 |
 | A10 原生、扫描及复杂 PDF | 离线保留原生文字，选择第 2 页转图，混排 12 页；正确和错误口令、签名、表单附件、损坏文件均已实测。Poppler 核验合成文件的签名有效，浏览器原件导出逐字节一致。 | 业务复杂 PDF 样本。 |
-| A11 草稿与升级失败 | 注入 `QuotaExceededError`、跨标签冲突、换账号、校验错误更新、旧引擎稿拒绝或另存均已复验。 | 系统强退、实际配额耗尽。 |
+| A11 草稿与升级失败 | 注入 `QuotaExceededError`、跨标签冲突、换账号、校验错误更新、旧引擎稿拒绝或另存均已复验。另在 iPhone 模拟器复现 WebKit 重开后原件索引读取为零字节，改为同一事务按主键读取后可恢复并导出五页。 | 真机系统强退、实际配额耗尽。 |
 | A12 导出版本与纸型 | Chrome 连续改变滤镜 5 次只显示新预览；导出中重排取消旧结果，撤销/重做有效；20 轮五页 A4 实际导出，验证 `841.89 × 595.28 pt`，另验证 JPEG/PNG 字节。 | 目标设备上的 12 MP 资源峰值和实际低内存分卷。 |
 | A13 幂等与租约 | 同键同参复用、异参 409；真实 MySQL 并发领取只有一人成功，租约过期后更换、旧心跳拒绝、删除后的迟到提交拒绝。单独终止转换容器后无容器遗留。 | 目标平台下的长时间故障演练。 |
 | A14 账号与回收 | JWT、IAM、跨账号输入及作业访问、撤销和真实 S3 物理删除已实测；独立桶匿名拒绝。 | 实际生产逆向代理、对象生命周期和备份配置。 |
@@ -65,12 +65,44 @@ macOS Safari 17.4.1 因系统未启用远程自动化，未能创建 WebDriver �
 3. `docker build -f deployments/scan/Dockerfile -t mlc-scan-vision:local .`，再以 `docker run --rm --network=none --read-only --cap-drop=ALL mlc-scan-vision:local probe` 核对版本与实际编解码/OCR 声明。保留镜像摘要与依赖清单，调度器只接受本地已就绪的 OCI 摘要。在隔离库回环网关上使用程序生成的文档，按 `PUT → POST → GET → GET result → DELETE` 验证字节和摘要、对照第二账号与无权限账号。删除原件后关联任务不能下载；另查独立测试桶确认物理删除。
 4. 真机验收需连上目标设备：从主屏幕入口准备后进入飞行模式，拍摄五页、排序、关页重开并导出 A4 PDF。取消后再分享；本人分别在「照片」核对像素与方向、在获准收件账号核对收到的是可打开的 PDF 文件。记录设备、版本、构建、是否冷启动和样本类别。
 
+## OpenCV 增量：CV01–CV08
+
+按 `docs/29_1文件扫描.md` 第十二节及 `MLC-Scan-OpenCV-Integration-TechSpec.md` 实施。两端继续使用已验证的 OpenCV `4.12.0` 配对，既有六条路由、私有桶、事务与租约机制均复用。
+
+| 原有调用链 | 当前实现 |
+| --- | --- |
+| 取景 → 检测 → 画框 | `MLC_React/src/components/hg_scan/hg_scan_capture.jsx` 采长边 ≤800 px 的取景帧，通过 transfer list 发送 RGBA；`hg_scan_opencv.js` 在 Worker 内做双阈 Canny、闭运算、轮廓拟合和四边内外证据评分。候选会合并和检查歧义；正文清晰度、反光、距离和 650 ms 稳定窗口仅决定提示及可选自动快门。 |
+| 静态照片 → 四角 → 裁切 | 导入对经浏览器方向归一的原件独立检测（长边 ≤1400 px）。重新识别只给候选；四角、源像素方向键、放大镜及双指缩放复用原来的归一坐标。OpenCV 将透视和旋转合为一次重采样；无法初始化时提供明确的基础模式。 |
+| 滤镜 → 预览/对照 | `hg_scan_enhance.js` 根据实际像素估计有限光照增益，保护彩色及暗色笔迹；提供单独的清晰度、亮度和对比度，灰度及黑白用 OpenCV 真实处理。预览按修订合并，滑动时使用较小预览，结束后重做；矫正原貌和增强共享几何，“拍摄原图”另行查看。 |
+| 导出 → 实际像素 | `hg_scan_page.jsx` 锁定页序、修订和原件，逐页重采样；标准纸型按 PPI 等比封顶，不放大或拉伸小票。PDF 原生页仍按原规则保留。桌面可生成 JPEG 批量 ZIP，移动端保留相册、系统分享和长按预览。 |
+| Go job → 隔离 OpenCV → 私有结果 | API 规范化配方后用原有作业 JSON 和请求摘要入队。`cmd/hg_scan_vision/hg_scan_enhance.go` 标准配方与 Web 对齐；专业模式在更高分辨率和两种尺度估计背景。可信调度器按实测能力领取并验证结果，原有隔离、取消、到期及回收逻辑仍生效。 |
+
+| 任务 | 本轮证据 |
+| --- | --- |
+| CV01 固定工件与自检 | Chrome 159 与原生 arm64 验证四个色标的透视旋转、灰阶和实际二值像素。标准发布清单 `02773ef1bebbecdf7129` 含 216 项、17,577,812 字节，逐项核对长度与 SHA-256，未含可选编解码包。Worker SHA-256 `757cb869d07c30bd33f47a90a5c7b9eb9841f9ca85ffa1a455e8e51c2dbb65e0`，内嵌 OpenCV WASM SHA-256 `8e7b0a2f1fa7e2c319b249ccc121a69bf0cd5e415b7927abca0e961ccd5f4000`。Go 的运行时 `probe` 实际报告 GoCV `0.42.0`、OpenCV `4.12.0`、两种配方。 |
+| CV02 检测与取景 | 合成暗底和浅底纸在 WASM 上检测，左上角与真值误差 ≤1 px，平亮背景与闭合页内表格均无候选。Chrome 验证重新识别、显式应用、方向键和模拟相机静态重检。隔离打开自动快门开关后，离线合成视频验证控件默认关闭、纸张移动时不触发、稳定至少 650 ms 后只拍一页；真实反光、超广角、遮挡和自动快门仍需机型标定。 |
+| CV03 几何与纸型 | Web/原生色标验证旋转顺序；Chrome 与原生实际输出 PDF 的 A4 横页 `841.89 × 595.28 pt`，支持 A5、B5、Letter、原比例与自定义纸型。 |
+| CV04 配方及像素 | WASM/GoCV 的合成试卷保留红笔点与阴影中的 1 px 铅笔线。另用 1200×800 同一无损合成页、标准文档配方复验：原样张与处理结果有 13,150 个像素变化；Web 与 GoCV 的 960,000 个 RGB 像素全相同（MAE 0、整幅亮度 SSIM 1.0）。该结果仅覆盖这张样张；真实公式、铅笔、肤色和复杂阴影未取得代表性样本。 |
+| CV05 离线、编辑与导出 | Chrome 冷开恢复五页并导出、20 项混合拖入、同坐标对比、按选页应用、拖动排序和三张 JPEG ZIP（`unzip -t`）。注入 Worker 不可用时，基础裁剪仍能导出，滤镜不产出假结果。iPhone 15 模拟器的 Safari/iOS 17.4 顶层页用五张合成图验证 OpenCV、裁剪/增强、阻断静态资源后重开、恢复草稿和实际五页 PDF，无业务请求；为此修复了 WebKit 索引返回零字节 File 的恢复问题。该验证不覆盖真机相机、主屏幕入口或系统分享。 |
+| CV06 云端合约 | Linux arm64 以新版二进制和现有隔离运行层构建临时镜像 `sha256:4ca59e63ea90bf518b84306a034792149b8e5bf7fb3af497cb3821acdd2d47ed`。通过六个签名路由、MySQL 8.0.44、Redis 会话、IAM 和 TLS SeaweedFS 4.51 验证旧镜像单独就绪仍拒绝新版、两种镜像并行领取、标准/专业配方实际改变像素、同键重放和异参冲突、跨账号、摘要、撤销及清理。复验租约更换、旧心跳拒绝、撤销后的迟到结果禁止发布。 |
+| CV07 候选对比与回退 | Chrome → 签名 Go API → 隔离 GoCV 实测：用户确认前无上传、专业候选与提交时的本机结果共用坐标、断网重联不再上传、迟到候选不改草稿、显式清除可在重联后续行。小图 A4 OCR 失败后，经本人点击复用副本生成普通 PDF，期间无新的 PUT。 |
+| CV08 性能与发布 | 4032×3024 合成试卷、20 轮 × 5 页 A4：Chrome P50 2.088 s、P95 2.525 s，改单页 12 MP JPEG P95 545 ms（8 次）；原生 P50 1.492 s、P95 1.723 s，容器峰值 141 MiB（含容器启动）。本轮增加像素处理，五页 P95 高于上表旧配方基线。隔离超限和中止回收通过；目标设备、真实样本和正式灰度仍是发布门槛。 |
+
+### 新配方的 API 兼容与回退
+
+- `inspect`、`convert` 继续使用 `scan-v1`。`render` 可显式传 `pipeline: "scan-cv-v1"`；可选 `pages[].enhancement` 包含 `sharpen` `[0,1]`、`brightness` 和 `contrast` `[-1,1]`，`profile` 省略时为 `"standard"`。`"professional"` 仅允许纸张滤镜。`original` 不能带非零增强，`bw` 不额外锐化，`photo` 去阴影强度须为 0。
+- 新配方增加 `A5`、`B5`、`JIS B5` 和 `custom`；`custom` 时必填 `paperMm: [宽, 高]`，两边均为 `25–650` mm。固定纸型根据矫正后内容决定横纵。云端 PDF 保持原有 150/200/300 PPI；本机 PDF 另可指定 600 PPI，实际像素仍受源图及预算限制。
+- 旧 `scan-web-v2` 草稿按旧滤镜编辑；“升级本页滤镜”写入新修订，可撤销。`scan-web-v1` 仍先由本人确认另存旧兼容版，历史和原件保留。需要回退静态页面时先用兼容构建导出已采用新配方的草稿，旧客户端会拒绝打开未知配方。
+- Web `VITE_SCAN_CLOUD_CV` 和 API `MLC_SCAN_CV` 缺省关闭。先更新可信调度器再打开新版入队：旧调度器二进制不认识新配方；更新后的调度器可与旧镜像共存，仅领取其已经自检的配方。回退先关新版接收，保留已有作业的查询、撤销与同键回执；再排空或撤销新版队列，方可回到旧调度器。隔离验收镜像沿用已知待审查的 Debian 解码运行层，不能作为云端/OCR 发布批准。
+- 本轮可直接复验：Web 在 `MLC_React` 运行 `node --test src/modules/pages/personal_center/hg_scan/hg_scan_{core,cv}.test.js src/api/hg_api_url.test.js`（14 项）、扫描目录 ESLint、`npm run build:release` 或 `npm run build:pre`。配置扩展包的隔离 `pre` 构建中断网复验 HEIC、AVIF 和十页 TIFF 仅转所选两页。Go 在 `MLC_GO` 运行 `go test -race ./internal/modules/document_scan/...`。原生测试在 `scan_opencv` 标签下构建测试二进制，用含匹配 OpenCV 动态库的隔离运行层运行 `TestHGScanCVNativeExamPreservesInk`。不要用主机上未匹配的 OpenCV 替代容器验证。
+
 ## 启用、私有存储与回退
 
 | 开关 / 参数 | 行为 |
 | --- | --- |
 | `VITE_SCAN_LOCAL`、`VITE_SCAN_AUTO_CAPTURE` | `VITE_SCAN_LOCAL=false` 隐藏新入口并停止生成新扫描 SW；已有离线版仍可导出。自动拍摄默认关闭。 |
 | `VITE_SCAN_CLOUD`、`VITE_SCAN_OCR`、`VITE_SCAN_CODEC_HEIF`、`VITE_SCAN_CODEC_TIFF` | 缺省关闭。分别控制 Web 云端面板、OCR 选项和两个扩展包发布；扩展单独下载，文档留在本机。 |
+| `VITE_SCAN_CLOUD_CV`、`MLC_SCAN_CV` | 缺省关闭。独立控制 Web 使用 `scan-cv-v1` 和 API 接收该配方；只在通过新版原生能力探测时开放排队。 |
 | `MLC_SCAN_ENABLED`、`MLC_SCAN_ACCEPTING` | 均默认关闭。前者挂载鉴权路由，要求 Gateway、MySQL 迁移、IAM 目录和私有对象配置；后者允许新输入和任务，并依赖隔离 Worker 的有效自检心跳。关闭接收后保留查询、下载、删除和既有幂等回执。 |
 | `MLC_SCAN_OCR`、`MLC_SCAN_HEIF`、`MLC_SCAN_AVIF`、`MLC_SCAN_TIFF` | 分别开放特定云端能力，须同时满足已验证引擎能力；默认关闭。 |
 | `MLC_SCAN_S3_ENDPOINT`、`MLC_SCAN_S3_REGION`、`MLC_SCAN_S3_BUCKET`、`MLC_SCAN_S3_CA_FILE` | 服务端配置独立 HTTPS 桶；私有 CA 可选。为 `WRITE`、`READ`、`DELETE` 注入各自的 `MLC_SCAN_S3_<动作>_KEY`、`MLC_SCAN_S3_<动作>_SECRET`。检查写入身份不能删除或读取、清理身份不能写入或读取、读取身份不能列表，外部不得绕过 S3 访问 filer/volume。SeaweedFS 简单 `Write` 同时允许 PUT 和 DELETE，必须用实际 IAM/桶策略限制动作并复验。 |

@@ -40,7 +40,8 @@ func (s *HGScanService) HGRunScanDispatcher(ctx context.Context, sandbox HGScanS
 		s.hgDispatchMaintenance(ctx)
 		return nil
 	}
-	if err := s.hgProbeScanReady(ctx, sandbox, workerID, 30*time.Second); err != nil {
+	renderPipeline, err := s.hgProbeScanReady(ctx, sandbox, workerID, 30*time.Second)
+	if err != nil {
 		return err
 	}
 	maintenance := make(chan struct{})
@@ -53,7 +54,7 @@ func (s *HGScanService) HGRunScanDispatcher(ctx context.Context, sandbox HGScanS
 	readiness := make(chan struct{})
 	go func() {
 		defer close(readiness)
-		s.hgMaintainScanReadiness(ctx, sandbox, workerID, &ready)
+		s.hgMaintainScanReadiness(ctx, sandbox, workerID, renderPipeline, &ready)
 	}()
 	defer func() {
 		<-maintenance
@@ -67,7 +68,7 @@ func (s *HGScanService) HGRunScanDispatcher(ctx context.Context, sandbox HGScanS
 	for ctx.Err() == nil {
 		if ready.Load() {
 			query, cancel := context.WithTimeout(ctx, 4*time.Second)
-			lease, err := s.HGClaimScanJob(query)
+			lease, err := s.hgClaimScanJob(query, renderPipeline)
 			cancel()
 			if err == nil && lease != nil {
 				s.hgDispatchLease(ctx, sandbox, *lease, abs)
@@ -86,25 +87,25 @@ func (s *HGScanService) HGRunScanDispatcher(ctx context.Context, sandbox HGScanS
 }
 
 // hgProbeScanReady 仅在隔离运行时实际可执行自检时续发能力回执。
-func (s *HGScanService) hgProbeScanReady(ctx context.Context, sandbox HGScanSandbox, id string, timeout time.Duration) error {
+func (s *HGScanService) hgProbeScanReady(ctx context.Context, sandbox HGScanSandbox, id string, timeout time.Duration) (string, error) {
 	probe, stop := context.WithTimeout(ctx, timeout)
 	caps, err := sandbox.HGProbe(probe)
 	stop()
-	if err != nil {
-		return errors.New("扫描隔离引擎自检未通过")
+	if err != nil || (caps.RenderPipeline != "" && caps.RenderPipeline != wire.HGCVPipeline) {
+		return "", errors.New("扫描隔离引擎自检未通过")
 	}
 	snapshot, err := json.Marshal(caps)
 	if err != nil {
-		return err
+		return "", err
 	}
 	query, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	_, err = s.repo.db.ExecContext(query, SQL.HGScanWorkerReadySQL, id, wire.HGPipeline, snapshot, snapshot)
-	return hgScanDBError(err)
+	return caps.RenderPipeline, hgScanDBError(err)
 }
 
 // hgMaintainScanReadiness 独立于清理与任务解码，在运行时故障后停止领取和宣告就绪。
-func (s *HGScanService) hgMaintainScanReadiness(ctx context.Context, sandbox HGScanSandbox, id string, ready *atomic.Bool) {
+func (s *HGScanService) hgMaintainScanReadiness(ctx context.Context, sandbox HGScanSandbox, id, renderPipeline string, ready *atomic.Bool) {
 	tick := time.NewTicker(18 * time.Second)
 	defer tick.Stop()
 	for {
@@ -112,17 +113,18 @@ func (s *HGScanService) hgMaintainScanReadiness(ctx context.Context, sandbox HGS
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			err := s.hgProbeScanReady(ctx, sandbox, id, 8*time.Second)
-			previous := ready.Swap(err == nil)
-			if err != nil && ctx.Err() == nil {
+			current, err := s.hgProbeScanReady(ctx, sandbox, id, 8*time.Second)
+			healthy := err == nil && current == renderPipeline // 固定镜像不应在同一进程中改变能力。
+			previous := ready.Swap(healthy)
+			if !healthy && ctx.Err() == nil {
 				query, cancel := context.WithTimeout(ctx, 3*time.Second)
 				_, _ = s.repo.db.ExecContext(query, SQL.HGScanWorkerUnreadySQL, id)
 				cancel()
 				if previous {
 					logHG.ErrFInfo("扫描引擎已暂停：runtime_unavailable")
 				}
-			} else if !previous && err == nil {
-				logHG.DebugFInfo("扫描隔离引擎恢复就绪：opencv=%s pipeline=%s", wire.HGOpenCVVersion, wire.HGPipeline)
+			} else if !previous && healthy {
+				logHG.DebugFInfo("扫描隔离引擎恢复就绪：opencv=%s pipeline=%s render_pipeline=%s", wire.HGOpenCVVersion, wire.HGPipeline, renderPipeline)
 			}
 		}
 	}
@@ -207,7 +209,7 @@ func (s *HGScanService) hgDispatchLease(parent context.Context, sandbox HGScanSa
 	cancel(nil)
 	<-heartbeat
 	if err == nil && failure.Key == "" {
-		logHG.DebugFInfo("扫描作业完成：operation=%s attempt=%d elapsed_ms=%d", lease.Spec.Operation, lease.Attempt, time.Since(started).Milliseconds())
+		logHG.DebugFInfo("扫描作业完成：operation=%s pipeline=%s attempt=%d elapsed_ms=%d", lease.Spec.Operation, lease.Spec.Pipeline, lease.Attempt, time.Since(started).Milliseconds())
 		return
 	}
 	if parent.Err() != nil || errors.Is(cause, hgerrors.HGCommonConflict) || errors.Is(err, hgerrors.HGCommonConflict) {
