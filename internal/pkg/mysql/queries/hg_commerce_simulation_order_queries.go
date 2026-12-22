@@ -22,11 +22,12 @@ const (
 	HGSimOrderLockSQL = `SELECT user_id FROM commerce_order WHERE trade_order_id=? AND checkout_mode=2 FOR UPDATE`
 	hgSimOrderColumns = `o.id,s.order_id,s.payment_id,o.user_id,o.merchant_id,o.product_id,o.sku_id,o.sku_code,o.title,
 		o.specs_json,o.quantity,o.total_cent,s.state,p.payment_status,s.version,s.close_reason,o.created_at,o.expire_at,UTC_TIMESTAMP(3),
-		COALESCE(f.state,''),COALESCE(f.active_shipment_id,''),COALESCE(f.refund_blocked,FALSE)`
+		COALESCE(f.state,''),COALESCE(f.active_shipment_id,''),COALESCE(f.refund_blocked,FALSE),COALESCE(z.status,'NOT_ELIGIBLE')`
 	hgSimOrderJoin = ` FROM commerce_order o JOIN commerce_sim_order s ON s.order_id=o.trade_order_id
 		JOIN payment_order p ON p.payment_id=s.payment_id AND p.trade_order_id=o.trade_order_id AND BINARY p.user_id=BINARY o.user_id
 		AND p.payment_type='VIRTUAL_CARD' AND p.channel='MLC_VIRTUAL_BANK' AND p.amount=o.total_cent AND p.currency='CNY'
-		LEFT JOIN commerce_sim_fulfillment f ON f.order_id=s.order_id AND f.merchant_id=o.merchant_id`
+		LEFT JOIN commerce_sim_fulfillment f ON f.order_id=s.order_id AND f.merchant_id=o.merchant_id
+		LEFT JOIN commerce_sim_settlement z ON z.order_id=s.order_id AND z.merchant_id=o.merchant_id`
 	HGSimOrderDetailSQL = `SELECT ` + hgSimOrderColumns + hgSimOrderJoin + `
 		WHERE o.checkout_mode=2 AND o.trade_order_id=?`
 	HGSimOwnerOrderSQL = HGSimOrderDetailSQL + ` AND o.user_id=? AND BINARY o.user_id=?`
@@ -39,6 +40,7 @@ const (
 		JOIN payment_order p ON p.payment_id=s.payment_id AND p.trade_order_id=s.order_id AND BINARY p.user_id=BINARY o.user_id
 			AND p.payment_type='VIRTUAL_CARD' AND p.channel='MLC_VIRTUAL_BANK' AND p.amount=o.total_cent AND p.currency='CNY'
 		LEFT JOIN commerce_sim_fulfillment f ON f.order_id=s.order_id AND f.merchant_id=o.merchant_id
+		LEFT JOIN commerce_sim_settlement z ON z.order_id=s.order_id AND z.merchant_id=o.merchant_id
 		ORDER BY o.id DESC LIMIT 51`
 	HGSimAddressBoxSQL = `SELECT s.address_box FROM commerce_sim_order s JOIN commerce_order o ON o.trade_order_id=s.order_id
 		WHERE s.order_id=? AND o.checkout_mode=2 AND o.user_id=? AND BINARY o.user_id=?`

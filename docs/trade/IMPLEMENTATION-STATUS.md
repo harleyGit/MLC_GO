@@ -1,6 +1,6 @@
 # MLC 商城交易履约 · 实施状态
 
-更新日期：2026-12-22。当前 **T00–T08 `DONE`，T09 `TODO`**。依据和计划见 [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md)，已实现接口见 [API.md](API.md)。
+更新日期：2026-12-22。当前 **T00–T09 `DONE`，T10 `TODO`**。依据和计划见 [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md)，已实现接口见 [API.md](API.md)。
 
 ## 续作坐标
 
@@ -56,8 +56,8 @@ node --test src/api/hg_sign_path.test.js src/modules/pages/user/address/hg_addre
 | T05 订单报价、SKU 库存 | DONE | `TestHGSimQuoteReplayCancelMySQL`、`TestHGSimInventoryConcurrencyMySQL` 在 MySQL 8.4 `-race` 通过：改价和地址变化拒绝、同报价/同请求幂等、旧模式及其他买家隔离、取消只释放一次。1000 请求竞争 100 件库存：100 成功、900 售罄、库存 `0/100/0`（可售/预占/成交）。 |
 | T06 支付、关单原子仲裁 | DONE | `000125` 在隔离 MySQL clean。`TestHGSimPaymentAtomicMySQL -race` 通过 100 次原尝试单扣、599900 分扣后余额 4400100、两条分录和零、跨订单余额不足、支付/关单竞态、提交前回滚、原尝试结果查询及过期释放。提交响应丢失的实际网络注入留待 T14/T15。生产标签构建，钱包、旧 CNY 与正式适配器回归通过。 |
 | T07 订单与实时投影 | DONE `078ba5d` | `000126` 隔离 MySQL `126 dirty=false`；`TestHGSimBuyerOrderPagesMySQL -race` 验证 52 单分两页、稀疏筛选、他人搜索和游标拒绝；`TestHGSimProjectionKafkaMySQL -race` 使用事务 Outbox 字节、真实 Kafka 及 Centrifugo v6.2.4，断言未处理不提交位点、同组接管从位点 1 推进到 5、乱序不回退、重复不重发、本人私有提示及断线后主库/通知补读。周期 dispatcher 基线见 T00；此处未拉起主 HTTP 服务或验证浏览器连接代理。生产标签构建、Kafka/通知/Router/响应及旧付款回归通过。 |
-| T08 商家履约和物流适配 | DONE | `000127` 隔离 MySQL `127 dirty=false`。`TestHGSim(FulfillmentAndTrackingMySQL\|LogisticsSignature) -race` 使用真实 MySQL/Redis 验证实际付款后本店权限、未付及跨店拒绝、地址审计解封、重复预约、适配器超时、两工作者单次认领、取消换单、运单号唯一、旧单迟到、乱序、轨迹去重与可信签收。验签的原始正文和时间窗口由单测覆盖；整条签名 HTTP 链路留 T15。Go 生产标签构建、迁移静态和旧商城回归通过。店铺沿用现有已审核店主作用域，未扩展代管店员授权。 |
-| T09 确认收货与结算 | TODO | 等待 T08。 |
+| T08 商家履约和物流适配 | DONE `cea3a80` | `000127` 隔离 MySQL `127 dirty=false`。`TestHGSim(FulfillmentAndTrackingMySQL\|LogisticsSignature) -race` 使用真实 MySQL/Redis 验证实际付款后本店权限、未付及跨店拒绝、地址审计解封、重复预约、适配器超时、两工作者单次认领、取消换单、运单号唯一、旧单迟到、乱序、轨迹去重与可信签收。验签的原始正文和时间窗口由单测覆盖；整条签名 HTTP 链路留 T15。Go 生产标签构建、迁移静态和旧商城回归通过。店铺沿用现有已审核店主作用域，未扩展代管店员授权。 |
+| T09 确认收货与结算 | DONE | `000128` 已验证 `128 dirty=false`。`TestHGSimReceiptAndSettlementMySQL -race` 验证未签收、他人、未到期及冻结时拒绝；30 路买家/自动确认只完成一次，30 路并发结算仅一组分录。实付 599900 分，担保余额 0，店铺子账户增加 599900 分，两条分录净额 0。`TestHGSimReceiptPolicy` 及 T06–T08、旧商城与正式适配器回归通过。 |
 | T10 退款与售后基础 | TODO | 等待 T06、T08、T09，且已确认退款规则。 |
 | T11 银行运营监管 | TODO | 等待 T03、T04、T07；按任务编号顺序排在 T10 后。 |
 | T12 React 买家闭环 | TODO | 等待 T05–T10；按任务编号顺序排在 T11 后。 |
@@ -72,4 +72,5 @@ node --test src/api/hg_sign_path.test.js src/modules/pages/user/address/hg_addre
 2. T00 真集成命令使用 `SERVER_ENV=debug MLC_COMMERCE_INTEGRATION=1 MLC_COMMERCE_TEST_CONFIG_DIR=<隔离目录>/config`，附 `MLC_COMMERCE_TEST_REDIS_ADDR=127.0.0.1:46379` 跑 `TestHG(CommerceDebugLifecycle|FormalCheckoutMySQL|MemberCartAndPaidEntitlement|CommerceAttributeHTTPMySQL|PublishedTemplateCacheRedisMySQL)`，附 `MLC_COMMERCE_TEST_KAFKA_ADDR=127.0.0.1:49092` 跑 `TestHGGovernanceOutboxInboxMySQL`。旧 CNY 用例在版本 62 时从隔离目录的镜像包路径执行编译好的测试二进制；其硬编码相对配置只解析到临时目录。
 3. T07 集成复用第 2 步变量，追加 `MLC_COMMERCE_TEST_CENTRIFUGO_ADDR=127.0.0.1:48480`，由一次性网关配置注入 `CENTRIFUGO_HTTP_API_KEY`、`CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY`，执行 `go test -race -tags production -count=1 -v -run '^TestHG(SimProjectionKafkaMySQL|SimBuyerOrderPagesMySQL|SimCursorScopes|SimPaymentAtomicMySQL|CommerceDebugLifecycle|FormalCheckoutMySQL)$' ./internal/modules/commerce`。
 4. T08 复用第 2 步隔离变量和 Redis，执行 `go test -race -tags production -count=1 -v -run '^TestHG(SimFulfillmentAndTrackingMySQL|SimLogisticsSignature|SimBuyerOrderPagesMySQL|SimPaymentAtomicMySQL|CommerceDebugLifecycle|FormalCheckoutMySQL)$' ./internal/modules/commerce`。回滚仅适用于尚未写入模拟运单及审计的库；有历史改用前向修复。
-5. 继续 T09：以当前有效签收作为确认前置、加入自动确认与结算账本，验证重复和竞态，冻结期间拒绝确认与结算。
+5. T09 使用第 3 步 Kafka/Centrifugo 及 Redis 变量，执行 `go test -race -tags production -count=1 -v -run '^TestHG(SimReceiptAndSettlementMySQL|SimReceiptPolicy|SimFulfillmentAndTrackingMySQL|SimProjectionKafkaMySQL|SimPaymentAtomicMySQL|CommerceDebugLifecycle|FormalCheckoutMySQL)$' ./internal/modules/commerce`。生产标签构建与 Commerce、Router、响应、迁移包通过。
+6. 继续 T10：以原支付账户和担保余额为退款权威；同一订单锁保护售后、库存回补及结算，已揽收需核验退货凭证，已结算进入人工异常。

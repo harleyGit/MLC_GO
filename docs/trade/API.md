@@ -43,3 +43,12 @@
 | `POST /ops/logistics/events`、`POST /integrations/logistics/events` | `eventId`、`shipmentId`、`carrierCode`、`waybillNo`、`type`、`occurredAt` | 两者均要求 `mall:sim_logistics:write`；渠道回调另要求独立签名。支持揽收、运输、派送、签收。重复事件同内容幂等；旧代次迟到只留审计，不推进当前包裹。 |
 
 物流渠道只在独立部署下响应签名有效的请求。`MLC_TRADE_LOGISTICS_KEY_HEX` 是专用 32 字节密钥。`X-MLC-Logistics-Timestamp` 为十进制 Unix 秒，服务端接受前后 300 秒；`X-MLC-Logistics-Signature` 为 HMAC-SHA256 十六进制，签名数据为 `MLC_SIM_LOGISTICS_V1`、换行、时间头、换行、原始 JSON 字节。原始签名、地址、快递动作凭证不写入事件或日志。当前仅支持内部模拟承运商和手工登记，不连接实际承运商。
+
+## 确认收货与店铺结算
+
+| 方法与路径 | 输入 | 结果与边界 |
+| --- | --- | --- |
+| `POST /orders/confirm-receipt` | `orderId`、`version` | 本人当前运单可信签收、且无售后门禁时确认收货。重复确认返回同一终态，过期版本在首次确认前返回冲突。订单 `COMPLETED` 时结算可仍为 `ELIGIBLE`。 |
+| `GET /merchant/settlements` | `shopId`、可选 `cursor` | 本店最多 50 条结算流水，金额为分；`SETTLED` 才表示店铺收到模拟款项。 |
+
+`MLC_TRADE_AUTO_CONFIRM_SECONDS` 默认 `604800`（七天），`MLC_TRADE_SETTLEMENT_DELAY_SECONDS` 默认 `0`，分别在可信签收、实际确认时冻结。后台与买家共用同一确认命令，按有界索引处理到期任务。担保原始付款与余额核对通过、且售后未冻结时，以独立复式交易将净款拨入该店铺的模拟子账户；按订单散列到 64 个子账户，避免一个公共担保或商家行串行化。

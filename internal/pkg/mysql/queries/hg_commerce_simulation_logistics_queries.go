@@ -15,9 +15,10 @@ const (
 		JOIN payment_order p ON p.payment_id=s.payment_id AND p.trade_order_id=s.order_id AND BINARY p.user_id=BINARY o.user_id
 			AND p.payment_type='VIRTUAL_CARD' AND p.channel='MLC_VIRTUAL_BANK' AND p.amount=o.total_cent AND p.currency='CNY' AND p.payment_status=2
 		JOIN commerce_sim_fulfillment f ON f.order_id=s.order_id AND f.merchant_id=o.merchant_id
+		LEFT JOIN commerce_sim_settlement z ON z.order_id=s.order_id AND z.merchant_id=o.merchant_id
 		ORDER BY page.order_id DESC`
 	HGSimMerchantOrdersSQL = `WITH page AS (` + HGSimMerchantOrderIDsSQL + `) SELECT ` + hgSimOrderColumns + hgSimMerchantPageJoin
-	HGSimFulfillmentSQL    = `SELECT state,active_shipment_id,refund_blocked,ship_deadline,delivered_at FROM commerce_sim_fulfillment WHERE order_id=? AND merchant_id=?`
+	HGSimFulfillmentSQL    = `SELECT state,active_shipment_id,refund_blocked,ship_deadline,delivered_at,receipt_due_at FROM commerce_sim_fulfillment WHERE order_id=? AND merchant_id=?`
 	// 船运、退款和确认收货先锁定 commerce_order；履约行和运单只能随后读写。
 	HGSimFulfillmentUpdateSQL = `UPDATE commerce_sim_fulfillment SET state=?,active_shipment_id=?,delivered_at=?
 		WHERE order_id=? AND state=? AND active_shipment_id=?`

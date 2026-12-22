@@ -255,9 +255,8 @@ func hgSimScanOrder(row interface{ Scan(...any) error }) (hgSimOrderRow, error) 
 	var specs []byte
 	err := row.Scan(&v.id, &v.OrderID, &v.PaymentID, &v.owner, &v.ShopID, &v.ProductID, &v.SKUID, &v.skuCode, &v.Title,
 		&specs, &v.Quantity, &v.AmountMinor, &v.Status, &v.paymentStatus, &v.Version, &v.CloseReason, &v.CreatedAt, &v.PayDeadline, &v.ServerNow,
-		&v.FulfillmentStatus, &v.shipment, &v.refundBlocked)
+		&v.FulfillmentStatus, &v.shipment, &v.refundBlocked, &v.SettlementStatus)
 	v.Specs, v.Currency, v.Simulation = specs, trade.HGSimCurrency, true
-	v.SettlementStatus = trade.HGSimNotEligible
 	v.AllowedActions = []string{}
 	switch v.paymentStatus {
 	case 1:
@@ -280,6 +279,9 @@ func (s *HGSimTradeStore) hgSimBuyerView(row hgSimOrderRow) trade.HGSimOrderView
 	}
 	if row.shipment != "" && row.PaymentStatus == trade.HGSimPaid {
 		row.AllowedActions = append(row.AllowedActions, "logistics")
+	}
+	if trade.HGSimMayConfirmReceipt(row.Status, row.FulfillmentStatus, row.refundBlocked) && row.shipment != "" {
+		row.AllowedActions = append(row.AllowedActions, "confirmReceipt")
 	}
 	return row.HGSimOrderView
 }

@@ -189,6 +189,11 @@ func (s *HGSimTradeStore) hgSimAdvanceShipment(ctx context.Context, tx *sql.Tx, 
 			row.OrderID, row.FulfillmentStatus, item.id)); err != nil {
 			return err
 		}
+		if delivered.Valid {
+			if err := hgExactlyOne(tx.ExecContext(ctx, q.HGSimReceiptScheduleSQL, delivered.Time.Add(s.receiptAfter), row.OrderID)); err != nil {
+				return err
+			}
+		}
 	}
 	return s.hgSimTouchOrder(ctx, tx, row, next, actor, event, kind)
 }

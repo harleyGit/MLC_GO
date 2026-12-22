@@ -24,11 +24,12 @@ const (
 )
 
 type hgSimFulfillment struct {
-	state     trade.HGTradeState // 当前独立履约状态；初始 WAIT_PACK。
-	shipment  string             // 当前有效包裹 ID；无包裹为空。
-	blocked   bool               // 该订单当前的售后发货门禁。
-	deadline  time.Time          // 预计最迟发货时间，UTC 毫秒。
-	delivered sql.NullTime       // 权威签收业务时间，签收前为空。
+	state      trade.HGTradeState // 当前独立履约状态；初始 WAIT_PACK。
+	shipment   string             // 当前有效包裹 ID；无包裹为空。
+	blocked    bool               // 该订单当前的售后发货门禁。
+	deadline   time.Time          // 预计最迟发货时间，UTC 毫秒。
+	delivered  sql.NullTime       // 权威签收业务时间，签收前为空。
+	receiptDue sql.NullTime       // 自动确认可执行时间；签收前、确认后和冻结时为空。
 }
 
 type hgSimFulfillmentInput struct {
@@ -63,7 +64,7 @@ func hgSimRequireShop(ctx context.Context, db hgTemplateQuerier, actor, shop str
 func hgSimLoadFulfillment(ctx context.Context, db hgTemplateQuerier, row hgSimOrderRow) (hgSimFulfillment, error) {
 	var f hgSimFulfillment
 	err := db.QueryRowContext(ctx, q.HGSimFulfillmentSQL, row.OrderID, row.ShopID).
-		Scan(&f.state, &f.shipment, &f.blocked, &f.deadline, &f.delivered)
+		Scan(&f.state, &f.shipment, &f.blocked, &f.deadline, &f.delivered, &f.receiptDue)
 	return f, err
 }
 

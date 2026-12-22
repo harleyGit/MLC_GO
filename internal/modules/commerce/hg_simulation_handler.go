@@ -226,6 +226,39 @@ func (h *HGHandler) HGSimCancelOrder(w http.ResponseWriter, r *http.Request) {
 	hgCheckoutResult(w, r, view, err)
 }
 
+// HGSimConfirmReceipt 接受本人对有效签收的确认；结算状态由权威订单响应独立展示。
+func (h *HGHandler) HGSimConfirmReceipt(w http.ResponseWriter, r *http.Request) {
+	buyer, ok := h.hgSimUser(w, r)
+	var input struct {
+		OrderID string `json:"orderId"`        // 本人虚拟卡订单。
+		Version uint64 `json:"version,string"` // 买家确认弹窗使用的订单权威版本。
+	}
+	if !ok || !hgDecodeLimit(w, r, &input, 1024) {
+		return
+	}
+	ctx, cancel := hgContext(r)
+	defer cancel()
+	if err := h.simulation.hgSimConfirmReceipt(ctx, buyer, input.OrderID, input.Version, false); err != nil {
+		hgError(w, r, err)
+		return
+	}
+	view, err := h.simulation.HGSimOrder(ctx, buyer, input.OrderID)
+	hgCheckoutResult(w, r, view, err)
+}
+
+// HGSimMerchantSettlements 只向已授权店主提供当前店铺真实结算流水。
+func (h *HGHandler) HGSimMerchantSettlements(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.hgSimUser(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := hgContext(r)
+	defer cancel()
+	params := r.URL.Query()
+	view, err := h.simulation.hgSimMerchantSettlements(ctx, actor, params.Get("shopId"), params.Get("cursor"))
+	hgCheckoutResult(w, r, view, err)
+}
+
 // HGSimCashier 返回当前买家支付事实、卡状态和所需认证，无支付副作用。
 func (h *HGHandler) HGSimCashier(w http.ResponseWriter, r *http.Request) {
 	buyer, ok := h.hgSimUser(w, r)

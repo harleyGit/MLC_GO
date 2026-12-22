@@ -13,6 +13,7 @@ func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
 	var pin, enrollPIN, resetPIN, challenge http.HandlerFunc
 	var quote, create, orders, detail, byRequest, cancel http.HandlerFunc
 	var cashier, payment, attempt, confirm http.HandlerFunc
+	var receipt, settlements http.HandlerFunc
 	if h != nil {
 		if !h.HGHasSimTrade() {
 			return nil
@@ -22,6 +23,7 @@ func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
 		quote, create, orders, detail, byRequest, cancel = h.HGSimQuoteOrder, h.HGSimCreateOrder, h.HGSimOrders,
 			h.HGSimOrderDetail, h.HGSimOrderRequest, h.HGSimCancelOrder
 		cashier, payment, attempt, confirm = h.HGSimCashier, h.HGSimPaymentStatus, h.HGSimPaymentAttempt, h.HGSimConfirmPayment
+		receipt, settlements = h.HGSimConfirmReceipt, h.HGSimMerchantSettlements
 	} else {
 		cfg, err := config.HGLoadTradeSimulationConfig()
 		if err != nil || !cfg.Isolated() {
@@ -47,6 +49,8 @@ func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/payments/detail", true, "本人权威支付状态", payment),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/payments/attempts", true, "本人原尝试结果", attempt),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/payments/confirm", true, "消费本人挑战并原子确认付款", confirm),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/orders/confirm-receipt", true, "确认本人已由可信物流签收的模拟订单", receipt),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/merchant/settlements", true, "本店模拟结算流水", settlements, permission.HGMallOrderRead),
 	}
 	return append(routes, hgSimFulfillmentRoutes(h)...)
 }
