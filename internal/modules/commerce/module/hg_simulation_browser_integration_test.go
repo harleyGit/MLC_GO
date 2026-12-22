@@ -1,4 +1,4 @@
-package HGRouterPackage
+package module
 
 import (
 	"context"
@@ -17,17 +17,22 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"MLC_GO/internal/modules/commerce"
 	"MLC_GO/internal/modules/iam"
+	mall "MLC_GO/internal/modules/product"
 	userhandler "MLC_GO/internal/modules/user/handler"
+	userjwt "MLC_GO/internal/modules/user/middleware"
 	userrepo "MLC_GO/internal/modules/user/repository"
 	user "MLC_GO/internal/modules/user/service"
 	config "MLC_GO/internal/pkg/config"
+	router "MLC_GO/internal/pkg/hg_router"
 	q "MLC_GO/internal/pkg/mysql/queries"
+	"MLC_GO/internal/pkg/permission"
 	hgredis "MLC_GO/internal/pkg/redis"
 	util "MLC_GO/internal/pkg/utils"
 
@@ -38,6 +43,16 @@ import (
 // TestHGSimBuyerBrowserHTTPMySQL 用 React 预发布构建、真实签名/JWT、MySQL 和 Redis 验证买家交易。
 // 仅允许已授权的独占库；支付分录与关联夹具留作隔离库对账，不删除已提交的账本。
 func TestHGSimBuyerBrowserHTTPMySQL(t *testing.T) {
+	hgSimBrowserHTTPMySQL(t, false)
+}
+
+// TestHGSimStaffBrowserHTTPMySQL 使用真实店铺授权、MFA、运单、售后与结算任务验证运营页面。
+func TestHGSimStaffBrowserHTTPMySQL(t *testing.T) {
+	hgSimBrowserHTTPMySQL(t, true)
+}
+
+func hgSimBrowserHTTPMySQL(t *testing.T, staff bool) {
+	t.Helper()
 	hgConfig := os.Getenv("MLC_COMMERCE_TEST_CONFIG_DIR")
 	hgScript, hgBuild := os.Getenv("MLC_SIM_TRADE_BROWSER_TEST"), os.Getenv("MLC_SIM_TRADE_BROWSER_BUILD")
 	hgSigning := os.Getenv("VITE_SIGN_SECRET")
@@ -62,9 +77,9 @@ func TestHGSimBuyerBrowserHTTPMySQL(t *testing.T) {
 	if err != nil {
 		t.Fatal("隔离 MySQL 不可用")
 	}
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 	db.SetMaxOpenConns(12)
-	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
 	defer cancel()
 	client := redis.NewClient(&redis.Options{Addr: hgRedisAddr, DB: 9})
 	defer client.Close()
@@ -149,14 +164,22 @@ func TestHGSimBuyerBrowserHTTPMySQL(t *testing.T) {
 	}
 
 	authorizer := iam.NewHGAssetAuthorizer(authority)
+	hgCommerceAuth := hgCommerceAuthorizer{db: db, iam: authority, platform: authorizer}
 	service := commerce.HGNewService(commerce.HGNewRepository(db), authorizer)
 	commerceHandler := commerce.HGNewHandler(service, commerce.HGNewMediaStore(db, nil)).HGWithSimTrade(store)
 	profileHandler := userhandler.NewUserHandler(userhandler.HGUserHandlerDeps{
 		HGAddressService: user.HGNewAddressService(userrepo.HGNewAddressRepository(db)),
 	})
 	mux := http.NewServeMux()
-	mux.Handle(HGCommerceBasePath+"/", http.StripPrefix(HGCommerceBasePath, HGNewCommerceRouteGroup(commerceHandler, authorizer)))
-	mux.Handle(UserProfileModuleBasePath+"/addresses", http.StripPrefix(UserProfileModuleBasePath, NewUserRouteGroup(profileHandler, authorizer)))
+	mux.Handle(router.HGCommerceBasePath+"/", http.StripPrefix(router.HGCommerceBasePath, router.HGNewCommerceRouteGroup(commerceHandler, hgCommerceAuth)))
+	mux.Handle(router.UserProfileModuleBasePath+"/addresses", http.StripPrefix(router.UserProfileModuleBasePath, router.NewUserRouteGroup(profileHandler, authorizer)))
+	const hgIAMBase = "/api/v1/iam"
+	hgIAM := iam.NewHGHandler(authority)
+	mux.Handle(hgIAMBase+"/", http.StripPrefix(hgIAMBase, router.NewRouteGroup(
+		router.RouteGroupConfig{BasePath: hgIAMBase, Authorizer: authorizer, AuthMiddleware: userjwt.AuthMiddleware},
+		[]router.RouteSpec{router.NewRouteSpec("iam", http.MethodGet, hgIAMBase, "/me/access", true, "获取本人授权快照", hgIAM.HGMeAccess)})))
+	hgMall := mall.HGNewHandler(mall.HGNewService(mall.HGNewRepository(db), nil))
+	mux.Handle(router.HGMallModuleBasePath+"/merchant", http.StripPrefix(router.HGMallModuleBasePath, router.HGNewMallRouteGroup(hgMall, hgCommerceAuth)))
 	mux.Handle("/api/", http.NotFoundHandler())
 	hgStatic := http.FileServer(http.Dir(hgBuild))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -167,7 +190,7 @@ func TestHGSimBuyerBrowserHTTPMySQL(t *testing.T) {
 		http.ServeFile(w, r, filepath.Join(hgBuild, "index.html"))
 	})
 
-	const hgPrefix = HGCommerceBasePath + "/simulation"
+	const hgPrefix = router.HGCommerceBasePath + "/simulation"
 	var hgHoldReads atomic.Bool
 	var hgCreated, hgConfirmations atomic.Int32
 	var hgLostPayment atomic.Pointer[string]
@@ -230,8 +253,17 @@ func TestHGSimBuyerBrowserHTTPMySQL(t *testing.T) {
 	}))
 	defer hgServer.Close()
 
-	hgScenario, err := json.Marshal(map[string]string{"origin": hgServer.URL, "product": product, "sku": sku,
-		"token": session.AccessToken, "password": password, "mfa": hgBrowserTOTP(hgSecret, time.Now().Unix()/30), "pin": "314159"})
+	hgInputs := map[string]any{"origin": hgServer.URL, "product": product, "sku": sku, "buyer": buyer,
+		"token": session.AccessToken, "password": password, "mfa": hgBrowserTOTP(hgSecret, time.Now().Unix()/30), "pin": "314159"}
+	hgTicket := util.GenerateBusinessID("SIMWEBTICKET")
+	if staff {
+		hgInputs["staff"] = hgBrowserStaffFixture(t, ctx, db, client, authority, seller, shop)
+		hgInputs["ticket"] = hgTicket
+		hgPickup, hgSettle := commerce.HGStartSimPickupWorker(store), commerce.HGStartSimSettlementWorker(store)
+		defer hgPickup.Close()
+		defer hgSettle.Close()
+	}
+	hgScenario, err := json.Marshal(hgInputs)
 	if err != nil {
 		t.Fatal("无法传递本次隔离浏览器上下文")
 	}
@@ -248,7 +280,11 @@ func TestHGSimBuyerBrowserHTTPMySQL(t *testing.T) {
 		t.Fatalf("应有一次建单、一次错误 PIN 和一次成功付款：建单 %d，付款确认 %d", hgCreated.Load(), hgConfirmations.Load())
 	}
 	card, err := store.HGSimCard(ctx, buyer)
-	if err != nil || card.BalanceMinor != 4400100 {
+	hgBalance := int64(4400100)
+	if staff {
+		hgBalance += 1000 // 唯一独立审批完成的模拟增量。
+	}
+	if err != nil || card.BalanceMinor != hgBalance {
 		t.Fatalf("扣款后余额不符：%v，%d 分", err, card.BalanceMinor)
 	}
 	var count, total, available, reserved, sold int64
@@ -258,6 +294,117 @@ func TestHGSimBuyerBrowserHTTPMySQL(t *testing.T) {
 	if err = db.QueryRowContext(ctx, q.HGCommerceFixtureStockReadSQL, product).Scan(&available, &reserved, &sold); err != nil ||
 		available != 9 || reserved != 0 || sold != 1 {
 		t.Fatalf("成交库存不符：%d/%d/%d，%v", available, reserved, sold, err)
+	}
+	if staff {
+		hgVerifyBrowserSettlement(t, ctx, db, *hgPayment, buyer)
+	}
+}
+
+// hgBrowserStaffFixture 注册活动的店主和不同的运营账号，模拟资金操作仍走实际 IAM 与当前 TOTP。
+func hgBrowserStaffFixture(t *testing.T, ctx context.Context, db *sql.DB, client *redis.Client, authority *iam.HGService, seller, shop string) map[string]any {
+	t.Helper()
+	hgWrite := func(query string, args ...any) sql.Result {
+		t.Helper()
+		result, err := db.ExecContext(ctx, query, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	hgBind := func(actor, scope, resource string, codes ...permission.HGPermission) {
+		t.Helper()
+		role := strings.ToLower(util.GenerateBusinessID("sim_web_role"))
+		created := hgWrite(q.HGSimFixtureBankRoleSQL, role)
+		id, err := created.LastInsertId()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, code := range codes {
+			hgWrite(q.HGInsertIAMRolePermission, id, code)
+		}
+		hgWrite(q.HGInsertIAMBinding, actor, id, scope, resource, nil, role)
+		t.Cleanup(func() {
+			clean, stop := context.WithTimeout(context.Background(), 3*time.Second)
+			defer stop()
+			if _, err := db.ExecContext(clean, q.HGCommerceFixtureRemoveAdminGrantSQL, actor, role); err != nil {
+				t.Error(err)
+			}
+			if _, err := db.ExecContext(clean, q.HGDeleteIAMRolePermissions, id); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	// 用真实 shop 授权验证前端没有把店铺权限错当成必须全局授权。
+	hgBind(seller, "shop", shop, permission.HGMallOrderRead, permission.HGMallOrderShip, permission.HGSimTradeAfterSaleReview)
+	hgIssue := func(actor string) string {
+		t.Helper()
+		session, err := user.GenerateTokens(ctx, client, actor, "", "user")
+		if err != nil {
+			t.Fatal("隔离员工会话无法签发")
+		}
+		return session.AccessToken
+	}
+	hgAdmin := func(super bool, codes ...permission.HGPermission) map[string]string {
+		t.Helper()
+		actor, password, salt := util.GenerateBusinessID("SIMWEBOPS"), rand.Text(), rand.Text()
+		mobile := "SWB" + actor[len(actor)-8:] // 仅本次隔离管理员记录用的唯一占位。
+		hgWrite(q.HGCommerceFixtureUserSQL, actor, actor, util.HashPassword(password, salt), salt)
+		hgWrite(q.HGCommerceFixtureAdminSQL, actor, mobile)
+		t.Cleanup(func() {
+			clean, stop := context.WithTimeout(context.Background(), 3*time.Second)
+			defer stop()
+			if _, err := db.ExecContext(clean, q.HGCommerceFixtureRemoveAdminGrantSQL, actor, actor); err != nil {
+				t.Error(err)
+			}
+			if _, err := db.ExecContext(clean, q.HGCommerceFixtureRemoveAdminSQL, actor, mobile); err != nil {
+				t.Error(err)
+			}
+		})
+		hgBind(actor, "global", "", codes...)
+		if super {
+			hgWrite(q.HGCommerceFixtureAdminGrantSQL, actor, actor)
+		}
+		factor, _, err := authority.HGEnrollOwnMFA(ctx, actor, password)
+		if err != nil {
+			t.Fatal("隔离运营无法启用 MFA")
+		}
+		seed, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(factor)
+		if err != nil || authority.HGConfirmOwnMFA(ctx, actor, hgBrowserTOTP(seed, time.Now().Unix()/30-1)) != nil {
+			t.Fatal("隔离运营 MFA 无法确认")
+		}
+		return map[string]string{"token": hgIssue(actor), "password": password, "seed": hex.EncodeToString(seed)}
+	}
+	return map[string]any{"seller": hgIssue(seller),
+		"requester": hgAdmin(true, permission.HGSimBankRead, permission.HGSimBankAdjustRequest, permission.HGSimBankAdjustApprove,
+			permission.HGSimTradeCarrierWrite),
+		"approver": hgAdmin(true, permission.HGSimBankRead, permission.HGSimBankAdjustApprove)}
+}
+
+// hgVerifyBrowserSettlement 从支付对应订单点查结算分录及账户，不以内存页面状态代替守恒校验。
+func hgVerifyBrowserSettlement(t *testing.T, ctx context.Context, db *sql.DB, payment, buyer string) {
+	t.Helper()
+	var order, currency string
+	var version uint64
+	var amount int64
+	var status uint8
+	var expires, now time.Time
+	if err := db.QueryRowContext(ctx, q.HGSimPaymentReadSQL, payment, buyer, buyer).
+		Scan(&order, &version, &amount, &currency, &status, &expires, &now); err != nil {
+		t.Fatal(err)
+	}
+	var settlement, shop, phase string
+	var gross, refund, net int64
+	var due time.Time
+	var settled sql.NullTime
+	if err := db.QueryRowContext(ctx, q.HGSimSettlementReadSQL, order).
+		Scan(&settlement, &order, &shop, &gross, &refund, &net, &phase, &due, &settled); err != nil || phase != "SETTLED" || !settled.Valid {
+		t.Fatalf("已确认订单没有权威结算：%s %v", phase, err)
+	}
+	var escrow, balance, transferred, entries, sum int64
+	if err := db.QueryRowContext(ctx, q.HGSimFixtureSettlementLedgerSQL, settlement).
+		Scan(&escrow, &balance, &transferred, &entries, &sum); err != nil ||
+		escrow != 0 || balance != 599900 || transferred != 599900 || entries != 2 || sum != 0 {
+		t.Fatalf("结算担保/店铺/金额/分录数/分录净额 %d/%d/%d/%d/%d：%v", escrow, balance, transferred, entries, sum, err)
 	}
 }
 
