@@ -3,6 +3,7 @@ package HGRouterPackage
 import (
 	"MLC_GO/internal/modules/commerce"
 	config "MLC_GO/internal/pkg/config"
+	"MLC_GO/internal/pkg/permission"
 	"net/http"
 )
 
@@ -27,7 +28,7 @@ func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
 			return nil
 		}
 	}
-	return []RouteSpec{
+	routes := []RouteSpec{
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/capabilities", true, "隔离模拟交易服务能力", capabilities),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/bank/card/activate", true, "幂等激活本人虚拟银行卡", activate),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/bank/card", true, "读取本人模拟卡及余额", card),
@@ -46,5 +47,34 @@ func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/payments/detail", true, "本人权威支付状态", payment),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/payments/attempts", true, "本人原尝试结果", attempt),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/payments/confirm", true, "消费本人挑战并原子确认付款", confirm),
+	}
+	return append(routes, hgSimFulfillmentRoutes(h)...)
+}
+
+func hgSimFulfillmentRoutes(h *commerce.HGHandler) []RouteSpec {
+	var orders, detail, point, receiver, pack, pickup, cancel, waybill http.HandlerFunc
+	var buyerTracking, merchantTracking, opsTracking, reportTracking, callback http.HandlerFunc
+	if h != nil {
+		orders, detail, point, receiver = h.HGSimMerchantOrders, h.HGSimMerchantOrderDetail, h.HGSimPickupPoint, h.HGSimMerchantReceiver
+		pack, pickup = h.HGSimFulfillmentAction("pack"), h.HGSimFulfillmentAction("pickup")
+		cancel, waybill = h.HGSimFulfillmentAction("cancel"), h.HGSimFulfillmentAction("waybill")
+		buyerTracking, merchantTracking, opsTracking = h.HGSimLogisticsHandler("buyer"), h.HGSimLogisticsHandler("merchant"), h.HGSimLogisticsHandler("carrier")
+		reportTracking, callback = h.HGSimTrackingHandler(false), h.HGSimTrackingHandler(true)
+	}
+	return []RouteSpec{
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/merchant/orders", true, "本店已付模拟订单列表", orders, permission.HGMallOrderRead),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/merchant/orders/detail", true, "本店已付模拟订单详情", detail, permission.HGMallOrderRead),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/merchant/pickup-point", true, "查询本店模拟取件点", point, permission.HGMallOrderRead),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/merchant/pickup-point", true, "维护本店模拟取件点", point, permission.HGMallOrderShip),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/merchant/fulfillment/receiver", true, "审计解封本店未揽收订单收货信息", receiver, permission.HGMallOrderShip),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/merchant/fulfillment/pack", true, "确认本店模拟订单打包", pack, permission.HGMallOrderShip),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/merchant/fulfillment/pickups", true, "受理本店模拟快递预约", pickup, permission.HGMallOrderShip),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/merchant/fulfillment/pickups/cancel", true, "撤销本店未揽收模拟运单", cancel, permission.HGMallOrderShip),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/merchant/fulfillment/waybills", true, "手工登记本店模拟运单待揽收", waybill, permission.HGMallOrderShip),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/orders/logistics", true, "本人模拟订单可信物流", buyerTracking),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/merchant/orders/logistics", true, "本店模拟订单可信物流", merchantTracking, permission.HGMallOrderRead),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/ops/logistics", true, "授权模拟承运商查验运单", opsTracking, permission.HGSimTradeCarrierWrite),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/ops/logistics/events", true, "授权模拟身份登记物流轨迹", reportTracking, permission.HGSimTradeCarrierWrite),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/integrations/logistics/events", true, "独立签名的模拟渠道物流回调", callback, permission.HGSimTradeCarrierWrite),
 	}
 }

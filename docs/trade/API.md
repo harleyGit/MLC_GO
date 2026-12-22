@@ -28,3 +28,18 @@
 隔离实例的 `kafka.business.consumers.commerce_simulation` 可显式设置 `enabled: true` 和独立的 `group_id`，省略 `topics` 时复用 `kafka.business.topics` 的首项。事务 Outbox 中 `mall.sim_trade.changed` 按 `orderId` 路由，消费者从主库读取当前事实，Inbox 去重并只提高投影版本。两个写入阶段可重放：先按事件、本人和类别幂等入现有站内信，再持久化消费 Inbox 和版本投影。
 
 站内信 `category=trade`，`targetType=sim_trade`，`targetId` 为订单 ID。Centrifugo 复用既有私有用户频道，`notification.inbox.updated.v1` 只含事件类别，无订单号、状态值或正文。客户端收到提示、断线重连或返回可见页时重查本人权威接口；收件箱偏好或网关故障不影响订单事实。
+
+## 模拟履约
+
+商家接口沿用 `mall:order:read` / `mall:order:ship` 和现有活动店主资格；所有查询和命令绑定实际店铺。普通详情只返回订单摘要。需要收货原文时单独授权并审计，范围仅限已付款、未揽收、未冻结的本店订单。
+
+| 方法与路径 | 输入 | 结果与边界 |
+| --- | --- | --- |
+| `GET /merchant/orders`、`GET /merchant/orders/detail` | `shopId`、可选 `cursor`、履约 `status` 或 `orderId` | 本店已付订单；详情需 `orderId`。列表游标绑定店主、店铺和筛选，空页可能仍可续读。无支付凭证及收货原文。 |
+| `GET/POST /merchant/pickup-point` | GET `shopId`；POST `shopId`、`label` | 读取或保存本店唯一模拟取件点；仅模拟仓库标签。 |
+| `POST /merchant/fulfillment/receiver` | `shopId`、`orderId` | 按履约权限限时解封冻结收货信息，MySQL 记录访问审计。 |
+| `POST /merchant/fulfillment/pack`、`/pickups`、`/pickups/cancel`、`/waybills` | `shopId`、`orderId`、`version`、`requestId`；预约另传 `windowStart`、`windowEnd`，撤销传 `shipmentId`，手工传 `waybillNo` | 预约先持久化 `PICKUP_REQUESTED`，后台写入 `WAIT_PICKUP` 或 `PICKUP_FAILED`。录单只到 `WAIT_PICKUP`。原命令重放返回原运单代次；撤销保留历史及原运单号，不可重新认领号码。 |
+| `GET /orders/logistics`、`GET /merchant/orders/logistics`、`GET /ops/logistics` | `orderId`、可选 `cursor`；商家加 `shopId` | 买家本人、本店和授权模拟承运商分别查询。返回有效运单和有界倒序轨迹，未预约时 `shipment=null`。 |
+| `POST /ops/logistics/events`、`POST /integrations/logistics/events` | `eventId`、`shipmentId`、`carrierCode`、`waybillNo`、`type`、`occurredAt` | 两者均要求 `mall:sim_logistics:write`；渠道回调另要求独立签名。支持揽收、运输、派送、签收。重复事件同内容幂等；旧代次迟到只留审计，不推进当前包裹。 |
+
+物流渠道只在独立部署下响应签名有效的请求。`MLC_TRADE_LOGISTICS_KEY_HEX` 是专用 32 字节密钥。`X-MLC-Logistics-Timestamp` 为十进制 Unix 秒，服务端接受前后 300 秒；`X-MLC-Logistics-Signature` 为 HMAC-SHA256 十六进制，签名数据为 `MLC_SIM_LOGISTICS_V1`、换行、时间头、换行、原始 JSON 字节。原始签名、地址、快递动作凭证不写入事件或日志。当前仅支持内部模拟承运商和手工登记，不连接实际承运商。

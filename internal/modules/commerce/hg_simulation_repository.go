@@ -12,6 +12,7 @@ import (
 
 	"MLC_GO/internal/events"
 	event "MLC_GO/internal/events/order"
+	"MLC_GO/internal/modules/iam"
 	"MLC_GO/internal/modules/trade"
 	"MLC_GO/internal/outbox"
 	config "MLC_GO/internal/pkg/config"
@@ -23,15 +24,18 @@ import (
 
 // HGSimTradeStore 编排独占 MySQL 上的人民币虚拟卡交易，复用既有库存和 Outbox。
 type HGSimTradeStore struct {
-	db         *sql.DB            // 已验证部署登记的同实例主库，仅经事务写权威事实。
-	outbox     *outbox.Repository // 复用事务 Outbox，topic 由隔离部署装配。
-	acceptNew  bool               // 启动期接收新承诺开关；维护模式仍处理已有交易。
-	pin        *hgSimPINSecurity  // 启动时装配的 PIN、IAM 和限流，缺失时拒绝授权。
-	addressBox cipher.AEAD        // 加密服务端已核对的订单地址和配送备注。
-	addressKey []byte             // 对报价中的地址身份做带密钥校验；不写入数据库。
+	db           *sql.DB            // 已验证部署登记的同实例主库，仅经事务写权威事实。
+	outbox       *outbox.Repository // 复用事务 Outbox，topic 由隔离部署装配。
+	acceptNew    bool               // 启动期接收新承诺开关；维护模式仍处理已有交易。
+	pin          *hgSimPINSecurity  // 启动时装配的 PIN、IAM 和限流，缺失时拒绝授权。
+	addressBox   cipher.AEAD        // 加密服务端已核对的订单地址和配送备注。
+	addressKey   []byte             // 对报价中的地址身份做带密钥校验；不写入数据库。
+	pickup       hgSimPickupAdapter // 已装配的模拟预约适配器，事务外调用。
+	logisticsKey []byte             // 可选的独立物流验签密钥；缺失时拒绝渠道回调。
+	shopIAM      *iam.HGService     // 现有 IAM 权威，用于计算店主可执行权限。
 }
 
-const hgSimSchemaVersion = 126 // 装配已实现模拟入口所需的数据版本。
+const hgSimSchemaVersion = 127 // 装配已实现模拟入口所需的数据版本。
 
 // HGNewSimTradeStore 在独立声明、迁移与本库部署登记均有效时构建服务。
 // 默认启动返回 nil；显式隔离部署登记不符返回错误，不注册面向用户的入口。
@@ -51,7 +55,8 @@ func HGNewSimTradeStore(ctx context.Context, db *sql.DB, topic string, cfg confi
 	if err := db.QueryRowContext(ctx, q.HGSimDeploymentSQL, cfg.DeploymentID, cfg.Environment).Scan(&found); err != nil || found != 1 {
 		return nil, errors.New("目标库未登记当前隔离模拟部署及阶段")
 	}
-	return &HGSimTradeStore{db: db, outbox: outbox.NewRepository(db, topic), acceptNew: cfg.AcceptNew}, nil
+	return &HGSimTradeStore{db: db, outbox: outbox.NewRepository(db, topic), acceptNew: cfg.AcceptNew, pickup: hgSimDemoPickup{},
+		shopIAM: iam.NewHGService(iam.NewHGRepository(db))}, nil
 }
 
 // hgTransact 仅对已确认回滚的死锁/锁超时重试整个短事务；提交错误原样返回供权威查询确认。

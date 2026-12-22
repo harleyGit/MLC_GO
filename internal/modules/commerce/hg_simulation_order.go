@@ -246,6 +246,8 @@ type hgSimOrderRow struct {
 	owner                string // 订单权威买家业务 ID。
 	skuCode              string // 成交库存行的稳定编码。
 	paymentStatus        uint8  // 统一 payment_order 当前状态。
+	shipment             string // 当前有效模拟包裹 ID，未创建或已取消为空。
+	refundBlocked        bool   // 售后冻结履约与确认收货的权威标志。
 }
 
 func hgSimScanOrder(row interface{ Scan(...any) error }) (hgSimOrderRow, error) {
@@ -253,7 +255,7 @@ func hgSimScanOrder(row interface{ Scan(...any) error }) (hgSimOrderRow, error) 
 	var specs []byte
 	err := row.Scan(&v.id, &v.OrderID, &v.PaymentID, &v.owner, &v.ShopID, &v.ProductID, &v.SKUID, &v.skuCode, &v.Title,
 		&specs, &v.Quantity, &v.AmountMinor, &v.Status, &v.paymentStatus, &v.Version, &v.CloseReason, &v.CreatedAt, &v.PayDeadline, &v.ServerNow,
-		&v.FulfillmentStatus)
+		&v.FulfillmentStatus, &v.shipment, &v.refundBlocked)
 	v.Specs, v.Currency, v.Simulation = specs, trade.HGSimCurrency, true
 	v.SettlementStatus = trade.HGSimNotEligible
 	v.AllowedActions = []string{}
@@ -275,6 +277,9 @@ func (s *HGSimTradeStore) hgSimBuyerView(row hgSimOrderRow) trade.HGSimOrderView
 		if s.acceptNew && row.PayDeadline.After(row.ServerNow) {
 			row.AllowedActions = append(row.AllowedActions, "pay")
 		}
+	}
+	if row.shipment != "" && row.PaymentStatus == trade.HGSimPaid {
+		row.AllowedActions = append(row.AllowedActions, "logistics")
 	}
 	return row.HGSimOrderView
 }
@@ -373,22 +378,33 @@ func (s *HGSimTradeStore) hgSimOrders(ctx context.Context, buyer, status, cursor
 }
 
 func (s *HGSimTradeStore) hgSignSimCursor(scope string, number uint64) string {
-	value := strconv.FormatUint(number, 10)
+	return s.hgSimSignedCursor(scope, strconv.FormatUint(number, 10))
+}
+
+func (s *HGSimTradeStore) hgSimSignedCursor(scope, value string) string {
 	digest := s.hgSimPrivacyDigest("order-cursor", []byte(scope+"\x00"+value))
 	return value + "." + hex.EncodeToString(digest[:16])
 }
 
+func (s *HGSimTradeStore) hgSimCursorValue(scope, cursor string) (string, error) {
+	value, _, ok := strings.Cut(cursor, ".")
+	if !ok || value == "" || len(cursor) > 100 || len(s.addressKey) != 32 ||
+		!hmac.Equal([]byte(cursor), []byte(s.hgSimSignedCursor(scope, value))) {
+		return "", hgerrors.New(hgerrors.HGCommonInvalidParam)
+	}
+	return value, nil
+}
+
 func (s *HGSimTradeStore) hgSimCursor(scope, cursor string) (uint64, error) {
-	limit := uint64(math.MaxUint64)
 	if cursor == "" {
-		return limit, nil
+		return math.MaxUint64, nil
 	}
-	if len(cursor) > 53 || len(s.addressKey) != 32 {
-		return 0, hgerrors.New(hgerrors.HGCommonInvalidParam)
+	value, err := s.hgSimCursorValue(scope, cursor)
+	if err != nil {
+		return 0, err
 	}
-	value, _, _ := strings.Cut(cursor, ".")
 	limit, err := strconv.ParseUint(value, 10, 64)
-	if err != nil || limit == 0 || !hmac.Equal([]byte(cursor), []byte(s.hgSignSimCursor(scope, limit))) {
+	if err != nil || limit == 0 {
 		return 0, hgerrors.New(hgerrors.HGCommonInvalidParam)
 	}
 	return limit, nil
@@ -415,6 +431,10 @@ func (s *HGSimTradeStore) hgSimReadAddress(ctx context.Context, buyer, id string
 		}
 		return hgSimAddress{}, err
 	}
+	return s.hgSimOpenAddress(id, box)
+}
+
+func (s *HGSimTradeStore) hgSimOpenAddress(id string, box []byte) (hgSimAddress, error) {
 	if s.addressBox == nil || len(box) < 2 || box[0] != 1 {
 		return hgSimAddress{}, hgerrors.New(hgerrors.HGCommonUnavailable)
 	}
