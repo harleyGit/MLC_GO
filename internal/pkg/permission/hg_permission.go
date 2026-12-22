@@ -37,6 +37,12 @@ const (
 	HGMallTemplateRestore         HGPermission = "mall:template:restore"         // 与草稿编辑权限一起复制历史规则为新草稿。
 	HGMallOrderRead               HGPermission = "mall:order:read"               // 读取本人店铺订单；不能跨店读取订单或买家隐私。
 	HGMallOrderShip               HGPermission = "mall:order:ship"               // 为本人店铺订单填写物流并发货；要求订单状态允许发货。
+	HGSimTradeAfterSaleReview     HGPermission = "mall:after_sale:review"        // 处理有效店铺作用域内的售后，不授予调账能力。
+	HGSimTradeOpsRead             HGPermission = "mall:sim_trade:read"           // 运营只读模拟订单对账和异常。
+	HGSimTradeCarrierWrite        HGPermission = "mall:sim_logistics:write"      // 隔离承运商模拟身份仅登记模拟轨迹。
+	HGSimBankRead                 HGPermission = "mall:sim_bank:read"            // 查看模拟卡和账本；不授予真实资产或调账权限。
+	HGSimBankAdjustRequest        HGPermission = "mall:sim_bank:request"         // 发起调账、冻结或初始化策略申请，须复核本人 MFA。
+	HGSimBankAdjustApprove        HGPermission = "mall:sim_bank:approve"         // 独立审批另一人的模拟资金申请，须复核本人 MFA。
 	HGCrawlerTaskRead             HGPermission = "crawler:task:read"             // 读取持久化采集任务及关联内容。
 	HGCrawlerTaskWrite            HGPermission = "crawler:task:write"            // 创建或保存采集任务；不单独授予运行能力。
 	HGCrawlerTaskRun              HGPermission = "crawler:task:run"              // 调试采集请求或运行任务；保存并运行还需 HGCrawlerTaskWrite。
@@ -108,6 +114,12 @@ var hgPermissions = [...]HGPermission{
 	HGMallTemplateRestore,
 	HGMallOrderRead,
 	HGMallOrderShip,
+	HGSimTradeAfterSaleReview,
+	HGSimTradeOpsRead,
+	HGSimTradeCarrierWrite,
+	HGSimBankRead,
+	HGSimBankAdjustRequest,
+	HGSimBankAdjustApprove,
 	HGCrawlerTaskRead,
 	HGCrawlerTaskWrite,
 	HGCrawlerTaskRun,

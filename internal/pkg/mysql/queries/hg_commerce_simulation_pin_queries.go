@@ -1,0 +1,27 @@
+package SQLQueriesPackage
+
+const (
+	// PIN 凭证按本人唯一键查询；耗时验证在事务外，消费挑战时锁定并复核版本。
+	HGSimPINReadSQL           = `SELECT salt,pin_hash,pepper_version,version,failed_count,locked_until FROM commerce_sim_pin WHERE user_id=? AND BINARY user_id=?`
+	HGSimPINLockSQL           = HGSimPINReadSQL + ` FOR UPDATE`
+	HGSimPINInsertSQL         = `INSERT INTO commerce_sim_pin(user_id,salt,pin_hash,pepper_version) VALUES (?,?,?,1)`
+	HGSimPINResetSQL          = `UPDATE commerce_sim_pin SET salt=?,pin_hash=?,pepper_version=1,version=version+1,failed_count=0,locked_until=NULL WHERE user_id=? AND version=?`
+	HGSimPINUpdateFailuresSQL = `UPDATE commerce_sim_pin SET failed_count=?,locked_until=? WHERE user_id=? AND version=?`
+
+	// 通过一对一绑定及权威支付类型查验本人的当前付款；所有命令先锁 commerce_order 再锁支付。
+	HGSimPaymentReadSQL = `SELECT s.order_id,s.version,p.amount,p.currency,p.payment_status,p.expire_at,UTC_TIMESTAMP(3)
+		FROM commerce_sim_order s JOIN commerce_order o ON o.trade_order_id=s.order_id AND o.checkout_mode=2
+		JOIN payment_order p ON p.payment_id=s.payment_id AND p.trade_order_id=s.order_id
+		AND p.user_id=o.user_id AND p.payment_type='VIRTUAL_CARD' AND p.channel='MLC_VIRTUAL_BANK'
+		WHERE s.payment_id=? AND o.user_id=? AND BINARY o.user_id=?`
+	HGSimChallengeInsertSQL = `INSERT INTO commerce_sim_payment_challenge(challenge_id,payment_id,user_id,session_digest,card_id,amount_minor,currency,order_version,pin_version,expires_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`
+	HGSimChallengeReadSQL = `SELECT session_digest,card_id,amount_minor,currency,order_version,pin_version,expires_at,used_at
+		FROM commerce_sim_payment_challenge WHERE challenge_id=? AND payment_id=? AND user_id=?`
+	HGSimChallengeLockSQL    = HGSimChallengeReadSQL + ` FOR UPDATE`
+	HGSimChallengeConsumeSQL = `UPDATE commerce_sim_payment_challenge SET used_at=UTC_TIMESTAMP(3)
+		WHERE challenge_id=? AND used_at IS NULL AND expires_at>UTC_TIMESTAMP(3)`
+	HGSimAttemptReadSQL = `SELECT challenge_id,card_id,result_code FROM commerce_sim_payment_attempt
+		WHERE payment_id=? AND attempt_id=? AND user_id=?`
+	HGSimAttemptInsertSQL = `INSERT INTO commerce_sim_payment_attempt(payment_id,attempt_id,challenge_id,user_id,card_id,result_code) VALUES(?,?,?,?,?,?)`
+)

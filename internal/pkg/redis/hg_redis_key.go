@@ -38,6 +38,7 @@ const (
 	HGUserDeleteFenceKeyPrefix              = "user:delete:fence:"
 	hgCommerceSummaryKeyPrefix              = "commerce:public:summary:v2:" // 新摘要包含类目文案和可响应尺寸的媒体元数据。
 	hgCommerceTemplateKeyPrefix             = "commerce:category:template:v1:"
+	hgSimPINRateKeyPrefix                   = "commerce:sim:pin:rate:v1:"
 )
 
 // HGCommerceSummaryKey 仅按公开商品与权威版本存储展示摘要；不同版本永不混用。
@@ -63,6 +64,11 @@ func GetIAMPermissionKey(revision uint64, userID, permission, scopeType, scopeID
 // GetIAMMFAAttemptKey 以摘要隔离管理员验证码失败计数。
 func GetIAMMFAAttemptKey(userID string) string {
 	return IAMMFAAttemptKeyPrefix + hgRedisKeyDigest(userID)
+}
+
+// HGSimPINRateKey 分隔模拟支付限流维度，不在 Redis key 中暴露设备或会话标识。
+func HGSimPINRateKey(scope, identity string) string {
+	return hgSimPINRateKeyPrefix + scope + ":" + hgRedisKeyDigest(identity)
 }
 
 // GetAPIGatewayIPRateKey 返回不暴露原始来源 IP 的模块级限流 key。

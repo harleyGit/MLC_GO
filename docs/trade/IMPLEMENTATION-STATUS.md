@@ -1,0 +1,73 @@
+# MLC 商城交易履约 · 实施状态
+
+更新日期：2026-12-22。当前 **T00–T04 `DONE`，T05 `TODO`**。依据和计划见 [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md)，已实现接口见 [API.md](API.md)。
+
+## 续作坐标
+
+- MLC_GO：`/Users/ganghuang/HGFiles/GitHub/GoProject/src/MLC_GO`，`develop`，审计基线 `4016544`。T00 变更为本目录两份文档及 `internal/modules/wallet/{repository,service}/hg_wallet_test.go`，未提交。
+- MLC_React：`/Users/ganghuang/HGFiles/GitHub/MLC_React`，`master`，审计基线 `5f6f63f`。未改动。
+- 输入：`/Users/ganghuang/Downloads/MLC-Trade-AI-Implementation-Tasks.md`、`/Users/ganghuang/Downloads/MLC-Trade-Fulfillment-TechSpec.md`、`/Users/ganghuang/Downloads/MLC-Trade-PC-Prototype.html`。先读两仓库 `AGENTS.md` 与本记录，然后核对两仓库 `git status --short --branch`、`git diff` 和 `git diff --cached`。未跟踪的两份文档也需核对。
+- T00 无新增 migration、API、权限或上线变更。已有 `000001`–`000119` 仅应用于一次性本机隔离库，已验证 `119 dirty=false`。
+- T01 加入 `trade/hg_simulation*.go`、配置声明、版本化交易事件与权限/错误字典。`000120`、`000121` 仅应用本机隔离库，复核 `121 dirty=false`、6 项权限零默认授权与 10 个业务码；此阶段尚未注册业务路由。
+- T02 的 `000122_trade_simulation_foundation` 仅应用一次性隔离库，`122 dirty=false`。`TestHGSimTradeRepositoryMySQL` 验证部署/阶段证明、事务回滚后原键可提交、异参冲突、Outbox 同提交、Inbox 回滚与重放；Commerce 旧 debug、正式适配器和真实 Kafka 回归通过。空基线 `EXPLAIN` 识别买家/店铺新索引为候选，优化器仍选已有索引且排序，后续按代表性数据复验；不据此推断高负载。
+- T03 的 `000123_trade_simulation_bank` 仅应用隔离库。真实 MySQL `-race` 测试各发起 100/1000 个并发激活：各一张卡、5,000,000 分及两条对冲分录；验证跨用户流水拒绝、纯领域冻结/余额下限。第一次 1000 请求因夹具连接池未限制触发本机 TCP 错误；按现有隔离交易测试口径改为 12 条池连接，保持 1000 并发请求后通过。旧商城、钱包、权限、根入口和真实 IAM/Redis/Commerce 回归通过。
+- T04 的 `000124_trade_simulation_payment_authorization` 隔离库为 `124 dirty=false`。`-race` 验证挑战会话/卡/金额/版本/过期门禁、MySQL 失败次数和重置、真实 Redis 限流及断开后拒绝；既有真实商城与 IAM 路由重跑通过。`BenchmarkHGSimPINArgon2` 在本机 M2 Pro 3 次均值约 129.6 ms、64 MiB/次；不等同支付端到端延迟。新增 MFA 入账命令贯通留待 T06/T15；生产标签构建已通过。
+
+## T00 实际验证
+
+环境：macOS arm64，Go `1.26.4`，Node `24.7.0`（清单指定 `20.19.0` 的 `.nvm` 路径不可用）。使用已有依赖和测试，未安装依赖或启动业务服务。Go 命令使用 `GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off GOFLAGS=-mod=readonly`，显式令涉及写服务或连接真实依赖的集成测试开关为 `0`。
+
+| 范围 | 状态 | 证据 |
+| --- | --- | --- |
+| Go Commerce、旧商城、迁移静态检查、地址、IAM、通知、Router、响应、Outbox | PASS | 定向包通过。Router 含 `TestHGCommerceCatalogGuardAndRootPrefix`、`TestHGCommerceFormalCheckoutOnlyInMatchedPreOrProd` 和 `TestHGCommercePaymentCallbackJWTGuardAndIAM`（`httptest` 与替身，验证根入口装配/签名/权限和环境限制）。`commerce/module`、`consumer/commerce_catalog` 无独立测试文件。 |
+| Go 根入口和环境门禁、消息基建、错误码 | PASS | 根包回环绑定、配置三条件、`internal/events` 和 Kafka 定向包通过；`hg_error_catalog` 历史字典兼容检查退出 0。Go 根包只运行了交易环境相关测试。 |
+| Go M 币钱包既有回归 | PASS（修正后） | 初次 `wallet/repository` 和 `wallet/service` 失败：夹具按人民币分和 M 币 1:1，违反[现有实现](../../internal/modules/recharge/hg_recharge_rate.go) 的 1 元 = 1 币规则。获准后更新新档位夹具，保留历史快照按原值重放和金额边界断言。`MLC_WALLET_DEBUG_PAYMENT_ENABLED=false go test -tags production -count=1 -timeout=45s ./internal/modules/wallet/... ./internal/modules/recharge/...` 通过；Web 钱包/签名另复跑 54/54。 |
+| React 商城、钱包、地址、IAM、请求签名和消息接入回归 | PASS | 两组 Node 测试 119/119、39/39；含 SKU、报价、原请求重试、订单分页、钱包丢响应恢复、地址旧响应、会话续签/多 Tab、权限及账号级实时事件。使用 Node/SWC 的进程内测试，未运行真实浏览器 E2E。 |
+| 真实 MySQL、Redis、Kafka 基线 | PASS | MySQL 8.4.0 走 `hg_config_check` 迁移至 `62`，执行 `TestHGCNYSandboxLifecycle` 后迁移至 `119`；权威表为 InnoDB、会话时区 UTC。现有 Commerce 的模拟交易、正式结算（测试适配器）、会员、真实 JWT/API Guard/IAM/Redis/MySQL 路由及 Redis 故障后回源用例通过。共享 Outbox 在 producer 缺失时保留，接入一次性 Kafka 3.7.1 后三条事件成功投递并从新组重放 Inbox。 |
+| 新卡闭环、真实 Centrifugo、浏览器 E2E、容量与对账 | NOT_RUN | T00 的集成只验证已有链路及基础设施；Centrifugo 与新模式 A01–A20 按对应任务实施。 |
+
+### 已执行命令
+
+Go 工作目录为 MLC_GO。第一条特意关闭所有用例的真实依赖开关，包含既有钱包失败；其余三条退出 0。
+
+```text
+MLC_COMMERCE_INTEGRATION=0 MLC_MALL_CNY_INTEGRATION=0 MLC_MALL_IMAGE_INTEGRATION=0 MLC_MFA_RECOVERY_MYSQL_INTEGRATION=0 MLC_BUSINESS_SCOPE_READONLY=0 MLC_AUTH_SESSION_REDIS_INTEGRATION=0 MLC_IAM_TEMPLATE_PUBLISH_INTEGRATION=0 MLC_NOTIFICATION_KAFKA_INTEGRATION=0 go test -tags production -count=1 -timeout=45s ./migrations ./internal/modules/commerce/... ./internal/modules/product ./internal/modules/mallcny ./internal/modules/wallet/... ./internal/modules/user/... ./internal/modules/iam/... ./internal/modules/notification/... ./internal/pkg/hg_router ./internal/response/... ./internal/outbox ./internal/consumer/commerce_catalog
+go test -tags production -count=1 -timeout=30s -run '^TestHGCommerceDebugTrading(OnlyBindsLoopback|RequiresThreeGates)$' . ./internal/pkg/config
+MLC_KAFKA_INTEGRATION=0 go test -tags production -count=1 -timeout=45s ./internal/events/... ./internal/infrastructure/kafka ./internal/pkg/kafka
+go run ./cmd/hg_error_catalog -baseline docs/error-codes.v1.json > /dev/null
+```
+
+React 工作目录为 MLC_React。以下两条退出 0。
+
+```text
+node --test src/api/hg_api_url.test.js src/modules/auth/hg_auth_guard.test.js src/modules/iam/hg_access_evaluator.test.js src/modules/iam/hg_business_realtime.test.js src/modules/pages/mall/*.test.js src/modules/pages/mall/hg_commerce_category_template/hg_commerce_template_model.test.js src/modules/pages/mall/hg_merchant_publish/hg_publish_contract.test.js src/modules/pages/user/wallet/*.test.js
+node --test src/api/hg_sign_path.test.js src/modules/pages/user/address/hg_address_book_page.test.js src/modules/pages/user/user_center/hg_security_center/hg_security_center_page.test.js src/modules/pages/user/user_center/hg_security_center/hg_security_recovery.test.js src/modules/pages/operation_management/role_permission/hg_role_permission_vm.test.js src/modules/pages/operation_management/notify_channel/hg_notify_channel_vm.test.js
+```
+
+## 任务依赖状态
+
+| 任务 | 状态 | 门禁/验证记录 |
+| --- | --- | --- |
+| T00 工程审计 | DONE | 钱包夹具修正后回归通过；真实 MySQL/Redis/Kafka 基线通过，未经提交。 |
+| T01 契约与状态机 | DONE | 金额、溢出、状态、归属、签收及 `debug/pre/prod` 隔离模式表驱动测试通过。权限迁移与线上字典兼容检查通过，真实 MySQL/Redis 的既有 Commerce 与入口回归通过。 |
+| T02 迁移、仓储、幂等、Outbox | DONE | 隔离 schema、MySQL 回滚、命令重放、事务 Outbox/Inbox、历史链路回归已测试。 |
+| T03 虚拟银行和复式账本 | DONE | 已实现隔离卡、账户、复式分录、本人流水及通常入口；真实并发发放及回归通过。 |
+| T04 PIN 与交易挑战 | DONE | PIN、IAM 强验证、挑战签发及事务内复核已实现；单测和真实 MySQL/Redis 定向验收通过。 |
+| T05 订单报价、SKU 库存 | TODO | 依赖就绪。 |
+| T06 支付、关单原子仲裁 | TODO | 等待 T03、T04、T05。 |
+| T07 订单与实时投影 | TODO | 等待 T02、T06。 |
+| T08 商家履约和物流适配 | TODO | 等待 T06、T07。 |
+| T09 确认收货与结算 | TODO | 等待 T08。 |
+| T10 退款与售后基础 | TODO | 等待 T06、T08、T09，且已确认退款规则。 |
+| T11 银行运营监管 | TODO | 等待 T03、T04、T07；按任务编号顺序排在 T10 后。 |
+| T12 React 买家闭环 | TODO | 等待 T05–T10；按任务编号顺序排在 T11 后。 |
+| T13 React 商家与运营闭环 | TODO | 等待 T08–T11；按任务编号顺序排在 T12 后。 |
+| T14 可靠性、可观测、对账 | TODO | 等待 T02–T13。 |
+| T15 端到端与容量基线 | TODO | 等待 T00–T14。 |
+| T16 交付与灰度 | TODO | 等待 T15。 |
+
+## 下一步与恢复
+
+1. T00 基线使用当前会话新建的 `mlc-trade.bpKsiz` 临时环境：MySQL `127.0.0.1:43376`、Redis `127.0.0.1:46379`、Kafka `127.0.0.1:49092`（`mlc-trade-kafka-bpksiz`）。后续先验证实际监听及迁移版本再复用，仅通过本次隔离配置；连接配置及日志留系统临时目录。
+2. T00 真集成命令使用 `SERVER_ENV=debug MLC_COMMERCE_INTEGRATION=1 MLC_COMMERCE_TEST_CONFIG_DIR=<隔离目录>/config`，附 `MLC_COMMERCE_TEST_REDIS_ADDR=127.0.0.1:46379` 跑 `TestHG(CommerceDebugLifecycle|FormalCheckoutMySQL|MemberCartAndPaidEntitlement|CommerceAttributeHTTPMySQL|PublishedTemplateCacheRedisMySQL)`，附 `MLC_COMMERCE_TEST_KAFKA_ADDR=127.0.0.1:49092` 跑 `TestHGGovernanceOutboxInboxMySQL`。旧 CNY 用例在版本 62 时从隔离目录的镜像包路径执行编译好的测试二进制；其硬编码相对配置只解析到临时目录。
+3. 继续 T05：使用既有商品/地址、统一订单、库存与支付单，增加持久化报价、同事务预占、加密快照和本人查询；真实验证改价/越权、同报价/同请求重放及库存并发。

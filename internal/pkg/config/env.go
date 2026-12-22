@@ -159,10 +159,11 @@ func IsCommerceDebugTradingEnabled() bool {
 	return os.Getenv("SERVER_ENV") == string(EnvDebug) && viper.GetString(hgLoadedEnvKey) == string(EnvDebug) && os.Getenv("MLC_COMMERCE_DEBUG_TRADING") == "true"
 }
 
-// IsCommerceFormalEnvironment 正式结算只允许显式指定且已加载相同配置的 pre 或 prod；不依赖默认环境或构建 tag。
+// IsCommerceFormalEnvironment 正式结算只允许匹配配置的非模拟 pre 或 prod；不依赖默认环境或构建 tag。
 func IsCommerceFormalEnvironment() bool {
 	env := os.Getenv("SERVER_ENV")
-	return (env == string(EnvPre) || env == string(EnvProd)) && viper.GetString(hgLoadedEnvKey) == env
+	return os.Getenv("MLC_TRADE_SIMULATION_DEPLOYMENT") != "isolated" &&
+		(env == string(EnvPre) || env == string(EnvProd)) && viper.GetString(hgLoadedEnvKey) == env
 }
 
 func IsPre() bool {

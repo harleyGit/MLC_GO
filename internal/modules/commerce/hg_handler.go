@@ -17,10 +17,11 @@ import (
 
 // HGHandler 实现商品发布及隔离的正式、模拟订单，正式渠道未装配时拒绝结算。
 type HGHandler struct {
-	service *HGService        // 发布、审核与归属校验入口。
-	media   *HGMediaStore     // 独立生产 CNY 图片资产管理入口。
-	orders  *HGOrderStore     // 与商品、统一订单共用的 MySQL 池；nil 表示交易入口不可用。
-	formal  *HGFormalCheckout // 正式渠道适配；未装配或 debug 时不可用。
+	service    *HGService        // 发布、审核与归属校验入口。
+	media      *HGMediaStore     // 独立生产 CNY 图片资产管理入口。
+	orders     *HGOrderStore     // 与商品、统一订单共用的 MySQL 池；nil 表示交易入口不可用。
+	formal     *HGFormalCheckout // 正式渠道适配；未装配或 debug 时不可用。
+	simulation *HGSimTradeStore  // 经隔离环境和数据库登记验证的模拟交易；普通实例为 nil。
 }
 
 // HGNewHandler 装配商品和媒体入口，不访问外部服务。

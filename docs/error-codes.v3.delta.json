@@ -1,0 +1,72 @@
+[
+  {
+    "code": 1403005,
+    "error_key": "MALL_QUOTE_EXPIRED",
+    "message": "报价已过期，请重新确认订单",
+    "http_status": 409,
+    "retryable": false
+  },
+  {
+    "code": 1403006,
+    "error_key": "MALL_QUOTE_CHANGED",
+    "message": "商品价格或地址已变化，请核对最新报价",
+    "http_status": 409,
+    "retryable": false
+  },
+  {
+    "code": 1403007,
+    "error_key": "MALL_ORDER_NOT_DELIVERED",
+    "message": "订单尚未可信签收",
+    "http_status": 409,
+    "retryable": false
+  },
+  {
+    "code": 1403008,
+    "error_key": "MALL_AFTER_SALE_BLOCKED",
+    "message": "售后处理期间暂不可执行此操作",
+    "http_status": 409,
+    "retryable": false
+  },
+  {
+    "code": 1503004,
+    "error_key": "PAYMENT_PIN_REQUIRED",
+    "message": "请先设置独立的模拟支付密码",
+    "http_status": 409,
+    "retryable": false
+  },
+  {
+    "code": 1503005,
+    "error_key": "PAYMENT_PIN_INVALID",
+    "message": "模拟支付密码错误",
+    "http_status": 403,
+    "retryable": false
+  },
+  {
+    "code": 1503006,
+    "error_key": "PAYMENT_PIN_LOCKED",
+    "message": "尝试次数过多，请稍后再试",
+    "http_status": 429,
+    "retryable": true
+  },
+  {
+    "code": 1503007,
+    "error_key": "PAYMENT_CHALLENGE_INVALID",
+    "message": "支付授权已失效，请重新核对收银台",
+    "http_status": 409,
+    "retryable": false
+  },
+  {
+    "code": 1503008,
+    "error_key": "PAYMENT_BALANCE_INSUFFICIENT",
+    "message": "模拟银行卡可用余额不足",
+    "http_status": 409,
+    "retryable": false
+  },
+  {
+    "code": 1503009,
+    "error_key": "PAYMENT_CARD_FROZEN",
+    "message": "模拟银行卡已冻结",
+    "http_status": 409,
+    "retryable": false
+  }
+]

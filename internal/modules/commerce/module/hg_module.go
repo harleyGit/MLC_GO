@@ -74,6 +74,26 @@ func HGRegisterModules(manager *mysql.HGSQLManager, redis *hgredis.RedisService,
 	if eventConfig.Business.Consumers.CommerceCatalog.Enabled {
 		repo.HGWithCatalogOutbox(eventConfig.Business.Topics[0])
 	}
+	simulationConfig, err := config.HGLoadTradeSimulationConfig()
+	if err != nil {
+		panic(err)
+	}
+	var simulation *commerce.HGSimTradeStore
+	if simulationConfig.Isolated() {
+		if len(adapters) != 0 {
+			panic("独立模拟交易部署禁止装配正式收款渠道")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		simulation, err = commerce.HGNewSimTradeStore(ctx, db, eventConfig.Business.Topics[0], simulationConfig)
+		cancel()
+		if err != nil {
+			panic(err)
+		}
+		pinAuthority := iam.NewHGService(iam.NewHGRepository(db).WithHGPermissionCache(redis))
+		if err = simulation.HGConfigureSimPIN(redis.Client(), pinAuthority, os.Getenv("MLC_TRADE_PIN_PEPPER_HEX")); err != nil {
+			panic(err)
+		}
+	}
 	var formal *commerce.HGFormalCheckout
 	if len(adapters) > 0 && config.IsCommerceFormalEnvironment() {
 		if len(adapters) != 1 {
@@ -94,7 +114,8 @@ func HGRegisterModules(manager *mysql.HGSQLManager, redis *hgredis.RedisService,
 		}
 	}
 	service := commerce.HGNewService(repo, checker).HGWithCatalogCache(redis)
-	handler := commerce.HGNewHandler(service, commerce.HGNewMediaStore(db, uploader)).HGWithOrderStore(commerce.HGNewOrderStore(db)).HGWithFormalCheckout(formal)
+	handler := commerce.HGNewHandler(service, commerce.HGNewMediaStore(db, uploader)).
+		HGWithOrderStore(commerce.HGNewOrderStore(db)).HGWithFormalCheckout(formal).HGWithSimTrade(simulation)
 	module.RegisterModule(&HGModule{handler: handler, authorizer: hgCommerceAuthorizer{db: db, iam: iamService, platform: checker}})
 	return formal
 }

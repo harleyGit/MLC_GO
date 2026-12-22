@@ -1,0 +1,35 @@
+package HGRouterPackage
+
+import (
+	"MLC_GO/internal/modules/commerce"
+	config "MLC_GO/internal/pkg/config"
+	"net/http"
+)
+
+// hgCommerceSimulationRoutes 复用 Commerce 的 JWT、API Guard 与签名路径；正常实例不列出或注册模拟接口。
+func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
+	var capabilities, activate, card, ledger http.HandlerFunc
+	var pin, enrollPIN, resetPIN, challenge http.HandlerFunc
+	if h != nil {
+		if !h.HGHasSimTrade() {
+			return nil
+		}
+		capabilities, activate, card, ledger = h.HGSimCapabilities, h.HGSimCardActivate, h.HGSimCardRead, h.HGSimCardLedger
+		pin, enrollPIN, resetPIN, challenge = h.HGSimPINRead, h.HGSimPINEnroll, h.HGSimPINReset, h.HGSimIssueChallenge
+	} else {
+		cfg, err := config.HGLoadTradeSimulationConfig()
+		if err != nil || !cfg.Isolated() {
+			return nil
+		}
+	}
+	return []RouteSpec{
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/capabilities", true, "隔离模拟交易服务能力", capabilities),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/bank/card/activate", true, "幂等激活本人虚拟银行卡", activate),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/bank/card", true, "读取本人模拟卡及余额", card),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/bank/card/entries", true, "按游标读取本人模拟卡分录", ledger),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/bank/pin", true, "读取本人模拟 PIN 设置状态", pin),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/bank/pin/enroll", true, "强验证后设置模拟 PIN", enrollPIN),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/bank/pin/reset", true, "强验证后重置模拟 PIN", resetPIN),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/payments/challenges", true, "本人模拟支付单次交易授权", challenge),
+	}
+}

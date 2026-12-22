@@ -55,8 +55,8 @@ func TestHGWalletPage(t *testing.T) {
 	hgStore := &hgStore{hgItems: []model.HGSKU{
 		{HGID: 1, HGSKUID: "expired", HGEndTime: &hgNow},
 		{HGID: 2, HGSKUID: "future", HGStartTime: hgNow.Add(time.Second)},
-		{HGID: 3, HGSKUID: "valid", HGStartTime: hgNow, HGCurrency: "CNY", HGPayAmount: 1000, HGCoinAmount: 1000, HGTotalCoin: 1000},
-		{HGID: 4, HGSKUID: "large", HGCurrency: "CNY", HGPayAmount: 100001, HGCoinAmount: 100001, HGTotalCoin: 100001},
+		{HGID: 3, HGSKUID: "valid", HGStartTime: hgNow, HGCurrency: "CNY", HGPayAmount: 1000, HGCoinAmount: 10, HGTotalCoin: 10},
+		{HGID: 4, HGSKUID: "large", HGCurrency: "CNY", HGPayAmount: 10000100, HGCoinAmount: 100001, HGTotalCoin: 100001},
 	}}
 	hgService := HGNewService(hgStore, hgStore)
 	hgService.hgNow = func() time.Time { return hgNow }
@@ -91,12 +91,22 @@ func TestHGWalletRechargeAvailability(t *testing.T) {
 	t.Setenv("SERVER_ENV", "debug")
 	for _, hgFlag := range []string{"true", "false"} {
 		t.Setenv("MLC_WALLET_DEBUG_PAYMENT_ENABLED", hgFlag)
-		for _, hgAmount := range []uint64{0, 1000, 1001, 1800, 100000, 100001} {
-			hgSKU := hgSKUResponse(model.HGSKU{HGCurrency: "CNY", HGPayAmount: hgAmount, HGCoinAmount: hgAmount, HGTotalCoin: hgAmount})
-			hgSupported := hgAmount > 0 && hgAmount <= 100000
-			hgAvailable := hgSupported && hgFlag == "true"
-			if hgSKU.HGSupported != hgSupported || hgSKU.HGPaymentAvailable != hgAvailable || (len(hgSKU.HGAvailableMethods) > 0) != hgAvailable {
-				t.Fatalf("amount=%d flag=%s sku=%+v", hgAmount, hgFlag, hgSKU)
+		for _, hgCase := range []struct {
+			amountFen uint64 // 测试档位价格，单位为分。
+			coins     uint64 // 目录声明的基础及到账整币数，无赠币。
+			supported bool   // 是否符合正整数元及单笔上限。
+		}{
+			{0, 0, false},
+			{1000, 10, true},
+			{1001, 10, false},
+			{180000, 1800, true},
+			{10000000, 100000, true},
+			{10000100, 100001, false},
+		} {
+			hgSKU := hgSKUResponse(model.HGSKU{HGCurrency: "CNY", HGPayAmount: hgCase.amountFen, HGCoinAmount: hgCase.coins, HGTotalCoin: hgCase.coins})
+			hgAvailable := hgCase.supported && hgFlag == "true"
+			if hgSKU.HGSupported != hgCase.supported || hgSKU.HGPaymentAvailable != hgAvailable || (len(hgSKU.HGAvailableMethods) > 0) != hgAvailable {
+				t.Fatalf("amount=%d flag=%s sku=%+v", hgCase.amountFen, hgFlag, hgSKU)
 			}
 		}
 	}

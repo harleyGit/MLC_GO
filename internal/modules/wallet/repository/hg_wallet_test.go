@@ -32,10 +32,10 @@ func TestHGWalletCreateSnapshotAndDuplicate(t *testing.T) {
 			hgNow := time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC)
 			hgMock.ExpectQuery(regexp.QuoteMeta(hgqueries.HGWalletOrderByRequestSQL)).WithArgs("owner", "request").WillReturnError(sql.ErrNoRows)
 			hgMock.ExpectBegin()
-			hgMock.ExpectQuery(regexp.QuoteMeta(hgqueries.HGWalletSKUForShareSQL)).WithArgs("sku", hgNow, hgNow).WillReturnRows(hgSKURows(hgNow, 600))
+			hgMock.ExpectQuery(regexp.QuoteMeta(hgqueries.HGWalletSKUForShareSQL)).WithArgs("sku", hgNow, hgNow).WillReturnRows(hgSKURows(hgNow, 6))
 			hgMock.ExpectQuery(regexp.QuoteMeta(hgqueries.HGWalletDisplayNameSQL)).WithArgs("owner").WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("昵称"))
 			hgMock.ExpectExec(regexp.QuoteMeta(hgqueries.HGWalletInsertTradeSQL)).WithArgs(sqlmock.AnyArg(), "owner", "request", sqlmock.AnyArg(), "标题", "CNY", uint64(600), uint64(600), hgNow.Add(model.HGRechargeOrderTTL), hgNow).WillReturnResult(sqlmock.NewResult(1, 1))
-			hgInsert := hgMock.ExpectExec(regexp.QuoteMeta(hgqueries.HGWalletInsertOrderSQL)).WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), "owner", "request", sqlmock.AnyArg(), "sku", "昵称", "标题", "充值获得600平台币", "CNY", uint64(600), uint64(600), uint64(0), uint64(600), hgNow, hgNow.Add(model.HGRechargeOrderTTL), "unavailable")
+			hgInsert := hgMock.ExpectExec(regexp.QuoteMeta(hgqueries.HGWalletInsertOrderSQL)).WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), "owner", "request", sqlmock.AnyArg(), "sku", "昵称", "标题", "充值获得6平台币", "CNY", uint64(600), uint64(6), uint64(0), uint64(6), hgNow, hgNow.Add(model.HGRechargeOrderTTL), "unavailable")
 			if hgDuplicate {
 				hgInsert.WillReturnError(&mysql.MySQLError{Number: 1062})
 				hgMock.ExpectRollback()
@@ -46,7 +46,7 @@ func TestHGWalletCreateSnapshotAndDuplicate(t *testing.T) {
 			}
 			hgOrder, hgErr := HGNewRepository(hgDB).HGCreate(context.Background(), "owner", "sku", "request", hgNow)
 			// 并发重放返回已保存的旧快照，不能把其10分钟截止时间改为新订单的15分钟。
-			hgWantCoin, hgWantTTL := uint64(600), model.HGRechargeOrderTTL
+			hgWantCoin, hgWantTTL := uint64(6), model.HGRechargeOrderTTL
 			if hgDuplicate {
 				hgWantCoin, hgWantTTL = 50, 10*time.Minute
 			}
@@ -151,13 +151,13 @@ func TestHGWalletAmountSafety(t *testing.T) {
 		hgValid                         bool
 	}{
 		{"不符合固定汇率的旧大额档位", 9007199254740991, 40, 10, 50, false},
-		{"固定汇率与赠币", 600, 600, 200, 800, true},
-		{"1800币充值", 1800, 1800, 0, 1800, true},
-		{"充值总币数上界", 99900, 99900, 100, 100000, true},
+		{"固定汇率与赠币", 600, 6, 2, 8, true},
+		{"1800币充值", 180000, 1800, 0, 1800, true},
+		{"充值总币数上界", 9990000, 99900, 100, 100000, true},
 		{"超过JS安全上界", 9007199254740992, 40, 10, 50, false},
 		{"零金额", 0, 40, 10, 50, false},
-		{"币数不一致", 600, 40, 11, 50, false},
-		{"防减法下溢", 600, 51, 0, 50, false},
+		{"币数不一致", 600, 6, 11, 16, false},
+		{"防减法下溢", 600, 6, 0, 5, false},
 		{"零基础币", 600, 0, 50, 50, false},
 	} {
 		t.Run(hgCase.hgName, func(t *testing.T) {

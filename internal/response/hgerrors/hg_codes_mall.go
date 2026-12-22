@@ -22,6 +22,10 @@ const (
 	HGMallOrderStatusConflict     Code = 1403002
 	HGMallOrderAlreadyPaid        Code = 1403003
 	HGMallOrderExpired            Code = 1403004
+	HGMallQuoteExpired            Code = 1403005
+	HGMallQuoteChanged            Code = 1403006
+	HGMallOrderNotDelivered       Code = 1403007
+	HGMallAfterSaleBlocked        Code = 1403008
 	HGMallCouponInvalid           Code = 1404001
 	HGMallCouponExpired           Code = 1404002
 	HGMallAddressRequired         Code = 1404003
@@ -51,6 +55,10 @@ var hgMall = []Definition{
 	{HGMallOrderStatusConflict, "MALL_ORDER_STATUS_CONFLICT", "订单状态不允许操作", 409, false},
 	{HGMallOrderAlreadyPaid, "MALL_ORDER_ALREADY_PAID", "订单已支付", 409, false},
 	{HGMallOrderExpired, "MALL_ORDER_EXPIRED", "订单已超时", 409, false},
+	{HGMallQuoteExpired, "MALL_QUOTE_EXPIRED", "报价已过期，请重新确认订单", 409, false},
+	{HGMallQuoteChanged, "MALL_QUOTE_CHANGED", "商品价格或地址已变化，请核对最新报价", 409, false},
+	{HGMallOrderNotDelivered, "MALL_ORDER_NOT_DELIVERED", "订单尚未可信签收", 409, false},
+	{HGMallAfterSaleBlocked, "MALL_AFTER_SALE_BLOCKED", "售后处理期间暂不可执行此操作", 409, false},
 	{HGMallCouponInvalid, "MALL_COUPON_INVALID", "优惠券无效", 400, false},
 	{HGMallCouponExpired, "MALL_COUPON_EXPIRED", "优惠券已过期", 409, false},
 	{HGMallAddressRequired, "MALL_ADDRESS_REQUIRED", "未选择收货地址", 400, false},

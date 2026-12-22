@@ -15,6 +15,7 @@ func TestHGPublishedCatalogMatchesGo(t *testing.T) {
 	for _, hgRelease := range [][2]string{
 		{"../../docs/error-codes.v1.json", "../../migrations/000090_error_code_catalog.up.sql"},
 		{"../../docs/error-codes.v2.delta.json", "../../migrations/000111_commerce_error_codes.up.sql"},
+		{"../../docs/error-codes.v3.delta.json", "../../migrations/000121_trade_simulation_error_codes.up.sql"},
 	} {
 		hgFrozen, err := os.ReadFile(hgRelease[0])
 		if err != nil {

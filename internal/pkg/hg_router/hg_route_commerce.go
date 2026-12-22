@@ -130,6 +130,7 @@ func hgCommerceRoutes(h *commerce.HGHandler) []RouteSpec {
 	if config.IsCommerceFormalEnvironment() {
 		routes = append(routes, hgCommerceFormalRoutes(h)...)
 	}
+	routes = append(routes, hgCommerceSimulationRoutes(h)...)
 	return append(routes, hgCommerceAttributeRoutes(h)...)
 }
 
