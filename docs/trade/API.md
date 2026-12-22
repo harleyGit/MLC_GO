@@ -16,5 +16,8 @@
 | `GET /orders`、`GET /orders/detail` | `cursor` 或 `orderId` | 本人列表最多 50 条，详情额外包含本人收货快照。 |
 | `GET /order-requests` | `requestId` | 查询本人已提交的原订单结果。 |
 | `POST /orders/cancel` | `orderId` | 仅本人未付单可以关闭并释放预占；同订单重复关闭返回原结果。 |
+| `GET /payments/cashier`、`GET /payments/detail` | `paymentId` | 权威 `READY/PAID/CLOSED`，服务端时钟、截止、版本和金额；收银台另返回本人卡、PIN 状态和维护开关。 |
+| `POST /payments/confirm` | `paymentId`、`cardId`、`challengeId`、`attemptId`、`pin` | 一次性授权与付款同事务；同一尝试的重放返回原结果。网络错误时使用原 ID 查询，不自动再付。 |
+| `GET /payments/attempts` | `paymentId`、`attemptId` | 本人已持久化的 `SUCCEEDED/REJECTED` 和业务码；404 表示尚未读到尝试，不能据此断言未扣款。 |
 
 旧 Commerce、M 币和钱包 API 保留原签名与响应语义。PIN 和动态码只出现在有界请求正文，不能写日志、URL 或持久化请求摘要。错误码增量见 [`../error-codes.v3.delta.json`](../error-codes.v3.delta.json)。

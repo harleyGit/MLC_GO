@@ -31,7 +31,7 @@ type HGSimTradeStore struct {
 	addressKey []byte             // 对报价中的地址身份做带密钥校验；不写入数据库。
 }
 
-const hgSimSchemaVersion = 124 // 装配已实现模拟入口所需的数据版本。
+const hgSimSchemaVersion = 125 // 装配已实现模拟入口所需的数据版本。
 
 // HGNewSimTradeStore 在独立声明、迁移与本库部署登记均有效时构建服务。
 // 默认启动返回 nil；显式隔离部署登记不符返回错误，不注册面向用户的入口。

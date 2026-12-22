@@ -12,7 +12,8 @@ const (
 	HGSimPaymentReadSQL = `SELECT s.order_id,s.version,p.amount,p.currency,p.payment_status,p.expire_at,UTC_TIMESTAMP(3)
 		FROM commerce_sim_order s JOIN commerce_order o ON o.trade_order_id=s.order_id AND o.checkout_mode=2
 		JOIN payment_order p ON p.payment_id=s.payment_id AND p.trade_order_id=s.order_id
-		AND p.user_id=o.user_id AND p.payment_type='VIRTUAL_CARD' AND p.channel='MLC_VIRTUAL_BANK'
+		AND BINARY p.user_id=BINARY o.user_id AND p.amount=o.total_cent AND p.currency='CNY'
+		AND p.payment_type='VIRTUAL_CARD' AND p.channel='MLC_VIRTUAL_BANK'
 		WHERE s.payment_id=? AND o.user_id=? AND BINARY o.user_id=?`
 	HGSimChallengeInsertSQL = `INSERT INTO commerce_sim_payment_challenge(challenge_id,payment_id,user_id,session_digest,card_id,amount_minor,currency,order_version,pin_version,expires_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?)`

@@ -29,8 +29,8 @@ func (m *HGModule) Handler() http.Handler {
 }
 
 // HGRegisterModules 使用现有 MySQL 和对象存储，不自动迁移。
-// 正式渠道由 pre/prod 装配者传入；返回值供主程序托管对账任务，普通构建返回 nil。
-func HGRegisterModules(manager *mysql.HGSQLManager, redis *hgredis.RedisService, adapters ...commerce.HGFormalCheckoutConfig) *commerce.HGFormalCheckout {
+// 正式渠道与模拟部署互斥；返回服务供主程序托管对应的后台任务，普通环境不启动交易任务。
+func HGRegisterModules(manager *mysql.HGSQLManager, redis *hgredis.RedisService, adapters ...commerce.HGFormalCheckoutConfig) (*commerce.HGFormalCheckout, *commerce.HGSimTradeStore) {
 	if manager == nil {
 		panic("人民币商品模块需要数据库管理器")
 	}
@@ -120,5 +120,5 @@ func HGRegisterModules(manager *mysql.HGSQLManager, redis *hgredis.RedisService,
 	handler := commerce.HGNewHandler(service, commerce.HGNewMediaStore(db, uploader)).
 		HGWithOrderStore(commerce.HGNewOrderStore(db)).HGWithFormalCheckout(formal).HGWithSimTrade(simulation)
 	module.RegisterModule(&HGModule{handler: handler, authorizer: hgCommerceAuthorizer{db: db, iam: iamService, platform: checker}})
-	return formal
+	return formal, simulation
 }

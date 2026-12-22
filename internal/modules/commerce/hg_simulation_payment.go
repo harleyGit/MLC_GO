@@ -1,0 +1,292 @@
+package commerce
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"MLC_GO/internal/modules/trade"
+	q "MLC_GO/internal/pkg/mysql/queries"
+	"MLC_GO/internal/response/hgerrors"
+)
+
+type hgSimPaymentView struct {
+	PaymentID   string             `json:"paymentId"`          // 本人虚拟卡付款标识。
+	OrderID     string             `json:"orderId"`            // 本人关联订单。
+	AmountMinor int64              `json:"amountMinor,string"` // 权威应付模拟人民币分。
+	Currency    string             `json:"currency"`           // CNY，模拟人民币。
+	Status      trade.HGTradeState `json:"status"`             // READY、PAID 或 CLOSED；以权威支付记录为准。
+	ExpiresAt   time.Time          `json:"expiresAt"`          // 权威数据库支付截止时间。
+	ServerNow   time.Time          `json:"serverNow"`          // UTC 服务器时钟。
+	Version     uint64             `json:"version,string"`     // 同次读取的订单版本。
+	Simulation  bool               `json:"simulation"`         // 固定为 true。
+}
+
+type hgSimCashierView struct {
+	hgSimPaymentView                // 同次读取的支付事实。
+	Card             *HGSimCardView `json:"card"`      // 本人可用卡；未激活为 null。
+	PINReady         bool           `json:"pinReady"`  // 本人是否设置模拟 PIN。
+	AcceptNew        bool           `json:"acceptNew"` // 是否可以发起新的模拟付款。
+}
+
+type hgSimAttemptView struct {
+	AttemptID string             `json:"attemptId"`     // 客户端原尝试业务 ID。
+	PaymentID string             `json:"paymentId"`     // 权威支付业务 ID。
+	OrderID   string             `json:"orderId"`       // 本人关联订单。
+	Status    string             `json:"status"`        // SUCCEEDED、REJECTED；未提交的尝试返回 404。
+	Code      hgerrors.Code      `json:"code"`          // 首次持久化的稳定结果码。
+	Payment   trade.HGTradeState `json:"paymentStatus"` // 当前权威付款状态，独立于曾失败的历史尝试。
+}
+
+func hgSimPaymentState(status uint8) trade.HGTradeState {
+	switch status {
+	case 1:
+		return trade.HGSimReady
+	case 2:
+		return trade.HGSimPaid
+	case 4:
+		return trade.HGSimClosed
+	default:
+		return ""
+	}
+}
+
+func (s *HGSimTradeStore) hgSimPaymentView(ctx context.Context, buyer, id string) (hgSimPaymentView, error) {
+	target, err := hgSimReadPayment(ctx, s.db, buyer, id)
+	if err != nil {
+		return hgSimPaymentView{}, err
+	}
+	return hgSimPaymentView{id, target.order, target.amount, target.currency, hgSimPaymentState(target.status),
+		target.expires, target.now, target.orderVersion, true}, nil
+}
+
+func (s *HGSimTradeStore) hgSimCashier(ctx context.Context, buyer, id string) (hgSimCashierView, error) {
+	view, err := s.hgSimPaymentView(ctx, buyer, id)
+	if err != nil {
+		return hgSimCashierView{}, err
+	}
+	result := hgSimCashierView{hgSimPaymentView: view, AcceptNew: s.acceptNew}
+	card, err := s.HGSimCard(ctx, buyer)
+	if hgerrors.Resolve(err).Code == hgerrors.HGCommonNotFound {
+		return result, nil
+	}
+	if err != nil {
+		return result, err
+	}
+	result.Card = &card
+	state, err := s.hgSimPINState(ctx, buyer)
+	result.PINReady = state.Enrolled
+	return result, err
+}
+
+func hgSimAttempt(ctx context.Context, db hgTemplateQuerier, buyer, payment, attempt string) (challenge, card string, code hgerrors.Code, err error) {
+	err = db.QueryRowContext(ctx, q.HGSimAttemptReadSQL, payment, attempt, buyer).Scan(&challenge, &card, &code)
+	return
+}
+
+func (s *HGSimTradeStore) hgSimAttemptView(ctx context.Context, buyer, payment, attempt string) (hgSimAttemptView, error) {
+	target, err := hgSimReadPayment(ctx, s.db, buyer, payment)
+	if err != nil {
+		return hgSimAttemptView{}, err
+	}
+	_, _, code, err := hgSimAttempt(ctx, s.db, buyer, payment, attempt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return hgSimAttemptView{}, hgerrors.New(hgerrors.HGCommonNotFound)
+	}
+	status := "REJECTED"
+	if code == 200 {
+		status = "SUCCEEDED"
+	}
+	return hgSimAttemptView{attempt, payment, target.order, status, code, hgSimPaymentState(target.status)}, err
+}
+
+// hgConfirmSimPayment 在执行 KDF 前读取已有尝试；同尝试不会重复验证或推进失败计数。
+func (s *HGSimTradeStore) hgConfirmSimPayment(ctx context.Context, actor hgSimActor, input hgSimConfirmInput) (hgSimPaymentView, error) {
+	if !hgID(input.PaymentID) || !hgID(input.CardID) || !hgID(input.AttemptID) || len(input.ChallengeID) != 64 || !hgID(input.ChallengeID) {
+		return hgSimPaymentView{}, hgerrors.New(hgerrors.HGCommonInvalidParam)
+	}
+	target, err := hgSimReadPayment(ctx, s.db, actor.user, input.PaymentID)
+	if err != nil {
+		return hgSimPaymentView{}, err
+	}
+	if err = hgSimCheckAttempt(ctx, s.db, actor, input); !errors.Is(err, sql.ErrNoRows) {
+		if err != nil {
+			return hgSimPaymentView{}, err
+		}
+		return s.hgSimPaymentView(ctx, actor.user, input.PaymentID)
+	}
+	if target.status == 2 {
+		return s.hgSimPaymentView(ctx, actor.user, input.PaymentID)
+	}
+	if !s.acceptNew || s.pin == nil {
+		return hgSimPaymentView{}, hgerrors.New(hgerrors.HGPaymentChannelUnavailable)
+	}
+	if err = target.hgPayable(); err != nil {
+		return hgSimPaymentView{}, err
+	}
+	proof, err := s.hgPrepareSimPIN(ctx, actor, input, target)
+	if err != nil {
+		// 同一挑战可能被另一标签页先提交；回查原尝试及权威付款，不重复执行。
+		if replay := hgSimCheckAttempt(ctx, s.db, actor, input); !errors.Is(replay, sql.ErrNoRows) {
+			if replay == nil {
+				return s.hgSimPaymentView(ctx, actor.user, input.PaymentID)
+			}
+			return hgSimPaymentView{}, replay
+		}
+		return hgSimPaymentView{}, err
+	}
+	// 事务只接收一次性验证结果，把 PIN 与其他业务参数分离。
+	input.PIN = ""
+	if err = s.hgCommitSimPayment(ctx, actor, input, target.order, proof); err != nil {
+		return hgSimPaymentView{}, err
+	}
+	return s.hgSimPaymentView(ctx, actor.user, input.PaymentID)
+}
+
+func hgSimCheckAttempt(ctx context.Context, db hgTemplateQuerier, actor hgSimActor, input hgSimConfirmInput) error {
+	challenge, card, code, err := hgSimAttempt(ctx, db, actor.user, input.PaymentID, input.AttemptID)
+	if err != nil {
+		return err
+	}
+	if challenge != input.ChallengeID || card != input.CardID {
+		return hgerrors.New(hgerrors.HGPaymentIdempotencyConflict)
+	}
+	if code != 200 {
+		return hgerrors.New(code)
+	}
+	return nil
+}
+
+func (s *HGSimTradeStore) hgCommitSimPayment(ctx context.Context, actor hgSimActor, input hgSimConfirmInput, order string, proof hgSimPINProof) error {
+	code := hgerrors.Code(200)
+	err := s.hgTransact(ctx, func(tx *sql.Tx) error {
+		code = 200
+		row, err := hgSimLockOrder(ctx, tx, actor.user, order)
+		if err != nil {
+			return err
+		}
+		if row.PaymentID != input.PaymentID {
+			return hgerrors.New(hgerrors.HGPaymentOrderNotFound)
+		}
+		if err = hgSimCheckAttempt(ctx, tx, actor, input); !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if row.paymentStatus == 2 {
+			return nil
+		}
+		target := hgSimPaymentTarget{row.OrderID, row.Version, row.AmountMinor, row.Currency, row.paymentStatus, row.PayDeadline, row.ServerNow}
+		if err = target.hgPayable(); err != nil {
+			return err
+		}
+		if !trade.HGSimCanTransition(trade.HGSimOrders, row.Status, trade.HGSimPaid) {
+			return hgerrors.New(hgerrors.HGMallOrderStatusConflict)
+		}
+		code, err = hgSimConsumePIN(ctx, tx, actor, input, target, proof)
+		if err != nil {
+			return err
+		}
+		if code == 200 {
+			code, err = hgSimPayFromCard(ctx, tx, row, input.CardID)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err = tx.ExecContext(ctx, q.HGSimAttemptInsertSQL, row.PaymentID, input.AttemptID, input.ChallengeID, actor.user, input.CardID, code); err != nil {
+			return err
+		}
+		if code != 200 {
+			return nil // 失败授权及其消费结果也必须一起提交。
+		}
+		return s.hgRecordChange(ctx, tx, hgSimChange{order: row.OrderID, version: row.Version + 1, action: "payment.paid",
+			actor: actor.user, request: input.AttemptID, from: row.Status, to: trade.HGSimPaid})
+	})
+	if err == nil && code != 200 {
+		err = hgerrors.New(code)
+	}
+	return err
+}
+
+func hgSimPayFromCard(ctx context.Context, tx *sql.Tx, row hgSimOrderRow, cardID string) (hgerrors.Code, error) {
+	card, account, err := hgSimReadCard(ctx, tx, row.owner)
+	if err != nil {
+		return 0, err
+	}
+	if card.ID != cardID {
+		return 0, hgerrors.New(hgerrors.HGPaymentChallengeInvalid)
+	}
+	// 预占属于本订单；库存锁在账户锁之前获取，失败付款不写库存。
+	var held int64
+	err = tx.QueryRowContext(ctx, q.HGSimHeldAndInventoryLockSQL, row.OrderID, row.ProductID, row.skuCode, row.Quantity).Scan(&held)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && held < int64(row.Quantity) {
+		return 0, hgerrors.New(hgerrors.HGMallStockReservationExpired)
+	}
+	if err != nil {
+		return 0, err
+	}
+	escrow, err := hgSimEnsureAccount(ctx, tx, hgSimAccountEscrow, row.OrderID)
+	if err != nil {
+		return 0, err
+	}
+	if _, err = hgSimPostTransfer(ctx, tx, hgSimTransfer{"PAYMENT", row.PaymentID, account, escrow, row.AmountMinor}); err != nil {
+		switch code := hgerrors.Resolve(err).Code; code {
+		case hgerrors.HGPaymentBalanceInsufficient, hgerrors.HGPaymentCardFrozen:
+			return code, nil
+		default:
+			return 0, err
+		}
+	}
+	for _, update := range []struct {
+		query string
+		args  []any
+	}{
+		{q.HGSimPaymentCommitSQL, []any{row.PaymentID}},
+		{q.HGCommerceCheckoutReservationSellSQL, []any{row.OrderID}},
+		{q.HGCommerceCheckoutStockSellSQL, []any{row.Quantity, row.Quantity, row.ProductID, row.skuCode, row.Quantity}},
+		{q.HGCommerceCheckoutTradePaidSQL, []any{row.ServerNow, row.OrderID}},
+		{q.HGSimCommercePaidSQL, []any{row.OrderID}},
+		{q.HGSimOrderStateSQL, []any{trade.HGSimPaid, "", row.OrderID, row.Version, row.Status}},
+		{q.HGSimFulfillmentInsertSQL, []any{row.OrderID, row.ShopID}},
+	} {
+		if err = hgExactlyOne(tx.ExecContext(ctx, update.query, update.args...)); err != nil {
+			return 0, err
+		}
+	}
+	return 200, nil
+}
+
+// HGStartSimExpiryWorker 仅处理独立虚拟卡环境的到期未支付单，维护模式仍执行。
+func HGStartSimExpiryWorker(store *HGSimTradeStore) *HGExpiryWorker {
+	if store == nil {
+		return nil
+	}
+	return hgStartCommerceBatch(store.hgExpireSimOrders, 5*time.Second, "虚拟卡商城过期关单")
+}
+
+func (s *HGSimTradeStore) hgExpireSimOrders(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, q.HGSimDueCheckoutSQL)
+	if err != nil {
+		return err
+	}
+	ids := make([]string, 0, 20)
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	var result error
+	for _, id := range ids {
+		if err = s.hgCloseSimOrder(ctx, "", id, true); err != nil && hgerrors.Resolve(err).Code != hgerrors.HGMallOrderStatusConflict {
+			result = errors.Join(result, err)
+		}
+	}
+	return result
+}

@@ -440,7 +440,7 @@ func buildMLCApplication(hgCommerceAdapters ...commerce.HGFormalCheckoutConfig) 
 		HGLoggerPackage.CloseLogger()
 		return nil, fmt.Errorf("媒体隔离上传模块初始化失败: %w", err)
 	}
-	hgFormalCheckout := HGCommerceModulePackage.HGRegisterModules(sqlManager, redisService, hgCommerceAdapters...)
+	hgFormalCheckout, hgSimTrade := HGCommerceModulePackage.HGRegisterModules(sqlManager, redisService, hgCommerceAdapters...)
 	hgrecharge.HGRegisterModules(sqlManager)
 	// 注册上传视频模块时传入 Redis/MySQL 依赖，模块内部创建 Handler 时会用到这些依赖构建 Service 和 Handler。
 	VideoUploadModulePackage.RegisterModules(redisService, sqlManager)
@@ -826,6 +826,9 @@ func buildMLCApplication(hgCommerceAdapters ...commerce.HGFormalCheckoutConfig) 
 			return mallcny.HGStartExpiryWorker(mallcny.HGNewRepository(sqlManager.GetSQLDB()))
 		}(),
 		commerceExpiry: func() *commerce.HGExpiryWorker {
+			if hgSimTrade != nil {
+				return commerce.HGStartSimExpiryWorker(hgSimTrade)
+			}
 			if hgFormalCheckout != nil {
 				return commerce.HGStartFormalExpiryWorker(hgFormalCheckout)
 			}

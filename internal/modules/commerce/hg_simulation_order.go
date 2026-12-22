@@ -301,6 +301,14 @@ func (s *HGSimTradeStore) HGSimOrder(ctx context.Context, buyer, id string) (tra
 	if err = trade.HGSimRequireOwner(buyer, row.owner); err != nil {
 		return trade.HGSimOrderView{}, err
 	}
+	if row.PaymentStatus == trade.HGSimReady && s.acceptNew && row.PayDeadline.After(row.ServerNow) {
+		row.AllowedActions = append(row.AllowedActions, "pay")
+	}
+	if row.PaymentStatus == trade.HGSimPaid {
+		if err = s.db.QueryRowContext(ctx, q.HGSimFulfillmentReadStateSQL, id).Scan(&row.FulfillmentStatus); err != nil {
+			return trade.HGSimOrderView{}, err
+		}
+	}
 	return row.HGSimOrderView, nil
 }
 

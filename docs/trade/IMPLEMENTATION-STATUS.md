@@ -1,6 +1,6 @@
 # MLC 商城交易履约 · 实施状态
 
-更新日期：2026-12-22。当前 **T00–T05 `DONE`，T06 `TODO`**。依据和计划见 [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md)，已实现接口见 [API.md](API.md)。
+更新日期：2026-12-22。当前 **T00–T06 `DONE`，T07 `TODO`**。依据和计划见 [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md)，已实现接口见 [API.md](API.md)。
 
 ## 续作坐标
 
@@ -54,7 +54,7 @@ node --test src/api/hg_sign_path.test.js src/modules/pages/user/address/hg_addre
 | T03 虚拟银行和复式账本 | DONE | 已实现隔离卡、账户、复式分录、本人流水及通常入口；真实并发发放及回归通过。 |
 | T04 PIN 与交易挑战 | DONE | PIN、IAM 强验证、挑战签发及事务内复核已实现；单测和真实 MySQL/Redis 定向验收通过。 |
 | T05 订单报价、SKU 库存 | DONE | `TestHGSimQuoteReplayCancelMySQL`、`TestHGSimInventoryConcurrencyMySQL` 在 MySQL 8.4 `-race` 通过：改价和地址变化拒绝、同报价/同请求幂等、旧模式及其他买家隔离、取消只释放一次。1000 请求竞争 100 件库存：100 成功、900 售罄、库存 `0/100/0`（可售/预占/成交）。 |
-| T06 支付、关单原子仲裁 | TODO | 等待 T03、T04、T05。 |
+| T06 支付、关单原子仲裁 | DONE | `000125` 在隔离 MySQL clean。`TestHGSimPaymentAtomicMySQL -race` 通过 100 次原尝试单扣、599900 分扣后余额 4400100、两条分录和零、跨订单余额不足、支付/关单竞态、提交前回滚、原尝试结果查询及过期释放。提交响应丢失的实际网络注入留待 T14/T15。生产标签构建，钱包、旧 CNY 与正式适配器回归通过。 |
 | T07 订单与实时投影 | TODO | 等待 T02、T06。 |
 | T08 商家履约和物流适配 | TODO | 等待 T06、T07。 |
 | T09 确认收货与结算 | TODO | 等待 T08。 |
@@ -70,4 +70,4 @@ node --test src/api/hg_sign_path.test.js src/modules/pages/user/address/hg_addre
 
 1. T00 基线使用当前会话新建的 `mlc-trade.bpKsiz` 临时环境：MySQL `127.0.0.1:43376`、Redis `127.0.0.1:46379`、Kafka `127.0.0.1:49092`（`mlc-trade-kafka-bpksiz`）。后续先验证实际监听及迁移版本再复用，仅通过本次隔离配置；连接配置及日志留系统临时目录。
 2. T00 真集成命令使用 `SERVER_ENV=debug MLC_COMMERCE_INTEGRATION=1 MLC_COMMERCE_TEST_CONFIG_DIR=<隔离目录>/config`，附 `MLC_COMMERCE_TEST_REDIS_ADDR=127.0.0.1:46379` 跑 `TestHG(CommerceDebugLifecycle|FormalCheckoutMySQL|MemberCartAndPaidEntitlement|CommerceAttributeHTTPMySQL|PublishedTemplateCacheRedisMySQL)`，附 `MLC_COMMERCE_TEST_KAFKA_ADDR=127.0.0.1:49092` 跑 `TestHGGovernanceOutboxInboxMySQL`。旧 CNY 用例在版本 62 时从隔离目录的镜像包路径执行编译好的测试二进制；其硬编码相对配置只解析到临时目录。
-3. 继续 T06：把一次性挑战、支付、卡→担保账本、预占确认和首个履约状态放到同一短事务；实现查证原尝试与过期关单任务，验证余额、竞态和未知提交恢复。
+3. 继续 T07：接 Kafka/Inbox 及消息中心实时查询，收敛列表权限、游标与状态版本后进入商家履约阶段。

@@ -11,6 +11,7 @@ func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
 	var capabilities, activate, card, ledger http.HandlerFunc
 	var pin, enrollPIN, resetPIN, challenge http.HandlerFunc
 	var quote, create, orders, detail, byRequest, cancel http.HandlerFunc
+	var cashier, payment, attempt, confirm http.HandlerFunc
 	if h != nil {
 		if !h.HGHasSimTrade() {
 			return nil
@@ -19,6 +20,7 @@ func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
 		pin, enrollPIN, resetPIN, challenge = h.HGSimPINRead, h.HGSimPINEnroll, h.HGSimPINReset, h.HGSimIssueChallenge
 		quote, create, orders, detail, byRequest, cancel = h.HGSimQuoteOrder, h.HGSimCreateOrder, h.HGSimOrders,
 			h.HGSimOrderDetail, h.HGSimOrderRequest, h.HGSimCancelOrder
+		cashier, payment, attempt, confirm = h.HGSimCashier, h.HGSimPaymentStatus, h.HGSimPaymentAttempt, h.HGSimConfirmPayment
 	} else {
 		cfg, err := config.HGLoadTradeSimulationConfig()
 		if err != nil || !cfg.Isolated() {
@@ -40,5 +42,9 @@ func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/orders/detail", true, "本人模拟订单及收货快照", detail),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/order-requests", true, "查询本人建单请求结果", byRequest),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/orders/cancel", true, "关闭本人未支付模拟订单", cancel),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/payments/cashier", true, "本人虚拟卡收银台", cashier),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/payments/detail", true, "本人权威支付状态", payment),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/payments/attempts", true, "本人原尝试结果", attempt),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/payments/confirm", true, "消费本人挑战并原子确认付款", confirm),
 	}
 }

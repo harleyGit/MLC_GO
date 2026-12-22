@@ -224,3 +224,56 @@ func (h *HGHandler) HGSimCancelOrder(w http.ResponseWriter, r *http.Request) {
 	view, err := h.simulation.HGCancelSimOrder(ctx, buyer, input.OrderID)
 	hgCheckoutResult(w, r, view, err)
 }
+
+// HGSimCashier 返回当前买家支付事实、卡状态和所需认证，无支付副作用。
+func (h *HGHandler) HGSimCashier(w http.ResponseWriter, r *http.Request) {
+	buyer, ok := h.hgSimUser(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := hgContext(r)
+	defer cancel()
+	view, err := h.simulation.hgSimCashier(ctx, buyer, r.URL.Query().Get("paymentId"))
+	hgCheckoutResult(w, r, view, err)
+}
+
+// HGSimPaymentStatus 从权威主库读已提交状态，避免网络异常后自动再次扣款。
+func (h *HGHandler) HGSimPaymentStatus(w http.ResponseWriter, r *http.Request) {
+	buyer, ok := h.hgSimUser(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := hgContext(r)
+	defer cancel()
+	view, err := h.simulation.hgSimPaymentView(ctx, buyer, r.URL.Query().Get("paymentId"))
+	hgCheckoutResult(w, r, view, err)
+}
+
+// HGSimPaymentAttempt 仅本人查询确定的原尝试结果，无记录代表尚未找到持久事实。
+func (h *HGHandler) HGSimPaymentAttempt(w http.ResponseWriter, r *http.Request) {
+	buyer, ok := h.hgSimUser(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := hgContext(r)
+	defer cancel()
+	view, err := h.simulation.hgSimAttemptView(ctx, buyer, r.URL.Query().Get("paymentId"), r.URL.Query().Get("attemptId"))
+	hgCheckoutResult(w, r, view, err)
+}
+
+// HGSimConfirmPayment 核对原授权以及权威支付结果后，原子确认虚拟卡付款。
+func (h *HGHandler) HGSimConfirmPayment(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.hgSimAuthenticatedActor(w, r)
+	var input hgSimConfirmInput
+	if !ok || !hgDecodeLimit(w, r, &input, 2<<10) {
+		return
+	}
+	if key := r.Header.Get("Idempotency-Key"); key != "" && key != input.AttemptID {
+		hgError(w, r, ErrHGInvalid)
+		return
+	}
+	ctx, cancel := hgContext(r)
+	defer cancel()
+	view, err := h.simulation.hgConfirmSimPayment(ctx, actor, input)
+	hgCheckoutResult(w, r, view, err)
+}
