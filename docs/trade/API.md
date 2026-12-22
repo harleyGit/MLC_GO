@@ -13,7 +13,8 @@
 | `POST /payments/challenges` | `paymentId`、`cardId` | 本人授权挑战，绑定会话、金额、币种、订单和 PIN 版本；120 秒内使用，且不晚于付款截止。 |
 | `POST /quotes` | `productId`、`skuId`、`addressId`、`quantity` | 权威分项金额 `breakdown`、`quoteId`、两次校验用的 `priceVersion` 与截止时间；有效期五分钟。 |
 | `POST /orders` | `quoteId`、`requestId`、可选 `remark`；若提供 `Idempotency-Key` 须与 `requestId` 相同 | 单次消费报价、预占库存，并返回 `orderId`、`paymentId`、`payDeadline` 与 `PENDING_PAYMENT`。价或地址变化返回 409，须重报。 |
-| `GET /orders`、`GET /orders/detail` | `cursor` 或 `orderId` | 本人列表最多 50 条，详情额外包含本人收货快照。 |
+| `GET /orders` | 可选 `status`、`cursor`；或 `orderId` 精确查单（不与游标同用） | 本人列表最多 50 条，含权威 `version`、`fulfillmentStatus` 与 `allowedActions`。游标只能用于同主体和同筛选。状态筛选基于有界扫描，空页也可能有 `nextCursor`，只在游标为空时结束。 |
+| `GET /orders/detail` | `orderId` | 同次主库查询得出支付/履约事实和当前动作；额外包含本人已冻结的收货快照。其他买家或其他模式订单返回 404。 |
 | `GET /order-requests` | `requestId` | 查询本人已提交的原订单结果。 |
 | `POST /orders/cancel` | `orderId` | 仅本人未付单可以关闭并释放预占；同订单重复关闭返回原结果。 |
 | `GET /payments/cashier`、`GET /payments/detail` | `paymentId` | 权威 `READY/PAID/CLOSED`，服务端时钟、截止、版本和金额；收银台另返回本人卡、PIN 状态和维护开关。 |
@@ -21,3 +22,9 @@
 | `GET /payments/attempts` | `paymentId`、`attemptId` | 本人已持久化的 `SUCCEEDED/REJECTED` 和业务码；404 表示尚未读到尝试，不能据此断言未扣款。 |
 
 旧 Commerce、M 币和钱包 API 保留原签名与响应语义。PIN 和动态码只出现在有界请求正文，不能写日志、URL 或持久化请求摘要。错误码增量见 [`../error-codes.v3.delta.json`](../error-codes.v3.delta.json)。
+
+## 状态通知
+
+隔离实例的 `kafka.business.consumers.commerce_simulation` 可显式设置 `enabled: true` 和独立的 `group_id`，省略 `topics` 时复用 `kafka.business.topics` 的首项。事务 Outbox 中 `mall.sim_trade.changed` 按 `orderId` 路由，消费者从主库读取当前事实，Inbox 去重并只提高投影版本。两个写入阶段可重放：先按事件、本人和类别幂等入现有站内信，再持久化消费 Inbox 和版本投影。
+
+站内信 `category=trade`，`targetType=sim_trade`，`targetId` 为订单 ID。Centrifugo 复用既有私有用户频道，`notification.inbox.updated.v1` 只含事件类别，无订单号、状态值或正文。客户端收到提示、断线重连或返回可见页时重查本人权威接口；收件箱偏好或网关故障不影响订单事实。

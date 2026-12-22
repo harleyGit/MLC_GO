@@ -12,6 +12,7 @@ import (
 	"errors"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"MLC_GO/internal/modules/trade"
@@ -251,20 +252,31 @@ func hgSimScanOrder(row interface{ Scan(...any) error }) (hgSimOrderRow, error) 
 	var v hgSimOrderRow
 	var specs []byte
 	err := row.Scan(&v.id, &v.OrderID, &v.PaymentID, &v.owner, &v.ShopID, &v.ProductID, &v.SKUID, &v.skuCode, &v.Title,
-		&specs, &v.Quantity, &v.AmountMinor, &v.Status, &v.paymentStatus, &v.Version, &v.CloseReason, &v.CreatedAt, &v.PayDeadline, &v.ServerNow)
+		&specs, &v.Quantity, &v.AmountMinor, &v.Status, &v.paymentStatus, &v.Version, &v.CloseReason, &v.CreatedAt, &v.PayDeadline, &v.ServerNow,
+		&v.FulfillmentStatus)
 	v.Specs, v.Currency, v.Simulation = specs, trade.HGSimCurrency, true
 	v.SettlementStatus = trade.HGSimNotEligible
 	v.AllowedActions = []string{}
 	switch v.paymentStatus {
 	case 1:
 		v.PaymentStatus = trade.HGSimReady
-		v.AllowedActions = append(v.AllowedActions, "cancel")
 	case 2:
 		v.PaymentStatus = trade.HGSimPaid
 	case 4:
 		v.PaymentStatus = trade.HGSimClosed
 	}
 	return v, err
+}
+
+// hgSimBuyerView 只接受同次主库查询的订单、支付和履约状态；命令仍在事务内重验。
+func (s *HGSimTradeStore) hgSimBuyerView(row hgSimOrderRow) trade.HGSimOrderView {
+	if row.Status == trade.HGSimPendingPayment && row.PaymentStatus == trade.HGSimReady {
+		row.AllowedActions = append(row.AllowedActions, "cancel")
+		if s.acceptNew && row.PayDeadline.After(row.ServerNow) {
+			row.AllowedActions = append(row.AllowedActions, "pay")
+		}
+	}
+	return row.HGSimOrderView
 }
 
 func hgSimOrderRowByID(ctx context.Context, db hgTemplateQuerier, id string) (hgSimOrderRow, error) {
@@ -291,6 +303,9 @@ func hgSimLockOrder(ctx context.Context, tx *sql.Tx, buyer, id string) (hgSimOrd
 
 // HGSimOrder 只读取当前买家的模拟订单事实及可执行动作。
 func (s *HGSimTradeStore) HGSimOrder(ctx context.Context, buyer, id string) (trade.HGSimOrderView, error) {
+	if buyer == "" || !hgID(id) {
+		return trade.HGSimOrderView{}, hgerrors.New(hgerrors.HGCommonInvalidParam)
+	}
 	row, err := hgSimScanOrder(s.db.QueryRowContext(ctx, q.HGSimOwnerOrderSQL, id, buyer, buyer))
 	if errors.Is(err, sql.ErrNoRows) {
 		err = hgerrors.New(hgerrors.HGMallOrderNotFound)
@@ -301,15 +316,7 @@ func (s *HGSimTradeStore) HGSimOrder(ctx context.Context, buyer, id string) (tra
 	if err = trade.HGSimRequireOwner(buyer, row.owner); err != nil {
 		return trade.HGSimOrderView{}, err
 	}
-	if row.PaymentStatus == trade.HGSimReady && s.acceptNew && row.PayDeadline.After(row.ServerNow) {
-		row.AllowedActions = append(row.AllowedActions, "pay")
-	}
-	if row.PaymentStatus == trade.HGSimPaid {
-		if err = s.db.QueryRowContext(ctx, q.HGSimFulfillmentReadStateSQL, id).Scan(&row.FulfillmentStatus); err != nil {
-			return trade.HGSimOrderView{}, err
-		}
-	}
-	return row.HGSimOrderView, nil
+	return s.hgSimBuyerView(row), nil
 }
 
 type hgSimOrderPage struct {
@@ -317,33 +324,74 @@ type hgSimOrderPage struct {
 	NextCursor string                 `json:"nextCursor"` // 下一页有界游标；空表示结束。
 }
 
-func (s *HGSimTradeStore) hgSimOrders(ctx context.Context, buyer, cursor string) (hgSimOrderPage, error) {
+func (s *HGSimTradeStore) hgSimOrders(ctx context.Context, buyer, status, cursor, orderID string) (hgSimOrderPage, error) {
 	page := hgSimOrderPage{Items: make([]trade.HGSimOrderView, 0, 50)}
-	limit := uint64(math.MaxUint64)
-	if cursor != "" {
-		var err error
-		limit, err = strconv.ParseUint(cursor, 10, 64)
-		if err != nil || limit == 0 {
+	switch trade.HGTradeState(status) {
+	case "", trade.HGSimPendingPayment, trade.HGSimPaid, trade.HGSimShipping, trade.HGSimDelivered, trade.HGSimCompleted, trade.HGSimClosed, trade.HGSimRefunded:
+	default:
+		return page, hgerrors.New(hgerrors.HGCommonInvalidParam)
+	}
+	if orderID != "" {
+		if cursor != "" {
 			return page, hgerrors.New(hgerrors.HGCommonInvalidParam)
 		}
+		order, err := s.HGSimOrder(ctx, buyer, orderID)
+		if hgerrors.Resolve(err).Code == hgerrors.HGMallOrderNotFound {
+			return page, nil
+		}
+		if err == nil && (status == "" || string(order.Status) == status) {
+			page.Items = append(page.Items, order)
+		}
+		return page, err
+	}
+	scope := "buyer:" + buyer + ":" + status
+	limit, err := s.hgSimCursor(scope, cursor)
+	if err != nil {
+		return page, err
 	}
 	rows, err := s.db.QueryContext(ctx, q.HGSimBuyerOrderPageSQL, buyer, buyer, limit)
 	if err != nil {
 		return page, err
 	}
 	defer rows.Close()
+	scanned := 0
 	for rows.Next() {
 		row, err := hgSimScanOrder(rows)
 		if err != nil {
 			return page, err
 		}
-		if len(page.Items) == 50 {
-			page.NextCursor = strconv.FormatUint(row.id, 10)
+		if scanned == 50 {
+			page.NextCursor = s.hgSignSimCursor(scope, row.id)
 			break
 		}
-		page.Items = append(page.Items, row.HGSimOrderView)
+		scanned++
+		if status == "" || string(row.Status) == status {
+			page.Items = append(page.Items, s.hgSimBuyerView(row))
+		}
 	}
 	return page, rows.Err()
+}
+
+func (s *HGSimTradeStore) hgSignSimCursor(scope string, number uint64) string {
+	value := strconv.FormatUint(number, 10)
+	digest := s.hgSimPrivacyDigest("order-cursor", []byte(scope+"\x00"+value))
+	return value + "." + hex.EncodeToString(digest[:16])
+}
+
+func (s *HGSimTradeStore) hgSimCursor(scope, cursor string) (uint64, error) {
+	limit := uint64(math.MaxUint64)
+	if cursor == "" {
+		return limit, nil
+	}
+	if len(cursor) > 53 || len(s.addressKey) != 32 {
+		return 0, hgerrors.New(hgerrors.HGCommonInvalidParam)
+	}
+	value, _, _ := strings.Cut(cursor, ".")
+	limit, err := strconv.ParseUint(value, 10, 64)
+	if err != nil || limit == 0 || !hmac.Equal([]byte(cursor), []byte(s.hgSignSimCursor(scope, limit))) {
+		return 0, hgerrors.New(hgerrors.HGCommonInvalidParam)
+	}
+	return limit, nil
 }
 
 func (s *HGSimTradeStore) hgSimOrderByRequest(ctx context.Context, buyer, request string) (trade.HGSimOrderView, error) {

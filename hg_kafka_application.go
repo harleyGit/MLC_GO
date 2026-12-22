@@ -201,6 +201,21 @@ func initKafkaWithDependencies(redisService *PersistenceRedisPackage.RedisServic
 		}
 		runtimeDeps.InteractionStore = VideoInteractionRepositoryPackage.NewRepositoryWithTopic(sqlManager.GetSQLDB(), topic)
 		runtimeDeps.NotificationService = NotificationPackage.HGNewService(NotificationPackage.HGNewRepository(sqlManager.GetSQLDB()), hints...)
+		if cfg.Business.Consumers.CommerceSimulation.Enabled {
+			simulation, simErr := ConfigPackage.HGLoadTradeSimulationConfig()
+			if simErr == nil {
+				check, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				runtimeDeps.CommerceSimulation, simErr = CommercePackage.HGNewSimProjection(check, sqlManager.GetSQLDB(), topic, simulation, runtimeDeps.NotificationService)
+				cancel()
+			}
+			if simErr != nil {
+				if clickHouseClient != nil {
+					_ = clickHouseClient.Close()
+				}
+				producerCloser()
+				return nil, nil, simErr
+			}
+		}
 		if cfg.Business.Consumers.NotificationSend.Enabled {
 			runtimeDeps.NotificationSendWorker = NotificationSendPackage.HGNewWorker(
 				NotificationSendPackage.HGNewRepository(sqlManager.GetSQLDB()), runtimeDeps.NotificationService)

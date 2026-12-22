@@ -7,7 +7,6 @@ const (
 	HGSimCommercePaidSQL      = `UPDATE commerce_order SET status=2 WHERE trade_order_id=? AND checkout_mode=2 AND status=1`
 	HGSimFulfillmentInsertSQL = `INSERT INTO commerce_sim_fulfillment(order_id,merchant_id,state,ship_deadline)
 		VALUES (?,?,'WAIT_PACK',UTC_TIMESTAMP(3)+INTERVAL 48 HOUR)`
-	HGSimFulfillmentReadStateSQL = `SELECT state FROM commerce_sim_fulfillment WHERE order_id=?`
 	// 付款和退款始终在账户前取得预占与 SKU 库存锁，避免不同订单互相等待。
 	HGSimHeldAndInventoryLockSQL = `SELECT i.reserved FROM commerce_inventory_reservation r
 		JOIN commerce_inventory i ON i.product_id=r.product_id AND i.sku_code=r.sku_code

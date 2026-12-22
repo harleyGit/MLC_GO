@@ -173,7 +173,8 @@ func (h *HGHandler) HGSimOrders(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := hgContext(r)
 	defer cancel()
-	page, err := h.simulation.hgSimOrders(ctx, buyer, r.URL.Query().Get("cursor"))
+	query := r.URL.Query()
+	page, err := h.simulation.hgSimOrders(ctx, buyer, query.Get("status"), query.Get("cursor"), query.Get("orderId"))
 	hgCheckoutResult(w, r, page, err)
 }
 

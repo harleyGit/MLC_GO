@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -103,6 +104,57 @@ func TestHGSimQuoteReplayCancelMySQL(t *testing.T) {
 		if err != nil || closed.Status != trade.HGSimClosed || closed.Version != 2 {
 			t.Fatalf("关闭只应发生一次：%+v %v", closed, err)
 		}
+	}
+}
+
+func TestHGSimCursorScopes(t *testing.T) {
+	store := &HGSimTradeStore{addressKey: make([]byte, 32)}
+	cursor := store.hgSignSimCursor("buyer:one:PAID", 500)
+	if got, err := store.hgSimCursor("buyer:one:PAID", cursor); err != nil || got != 500 {
+		t.Fatal("本人同筛选游标不一致", err)
+	}
+	for _, scope := range []string{"buyer:one:SHIPPING", "buyer:two:PAID", "shop:one:PAID"} {
+		if _, err := store.hgSimCursor(scope, cursor); err == nil {
+			t.Fatalf("游标不能跨主体与筛选：%s", scope)
+		}
+	}
+}
+
+func TestHGSimBuyerOrderPagesMySQL(t *testing.T) {
+	db, ctx := hgSimTestDB(t, hgSimSchemaVersion)
+	store := hgSimTestStore(t, db, ctx)
+	product, sku, _, _ := hgSimFixtureCatalog(t, ctx, db, 52)
+	buyer, other := hgSimFixtureBuyer(t, ctx, db), hgSimFixtureBuyer(t, ctx, db)
+	oldest := hgSimFixtureOrder(t, ctx, store, buyer, product, sku)
+	if _, err := store.HGCancelSimOrder(ctx, buyer, oldest.OrderID); err != nil {
+		t.Fatal(err)
+	}
+	for range 51 {
+		hgSimFixtureOrder(t, ctx, store, buyer, product, sku)
+	}
+	first, err := store.hgSimOrders(ctx, buyer, "", "", "")
+	if err != nil || len(first.Items) != 50 || first.NextCursor == "" ||
+		!slices.Contains(first.Items[0].AllowedActions, "pay") {
+		t.Fatalf("本人第一页缺少游标或付款动作：数量=%d, 错误=%v", len(first.Items), err)
+	}
+	second, err := store.hgSimOrders(ctx, buyer, "", first.NextCursor, "")
+	if err != nil || len(second.Items) != 2 || second.Items[1].OrderID != oldest.OrderID || second.NextCursor != "" ||
+		slices.ContainsFunc(first.Items, func(order trade.HGSimOrderView) bool { return order.OrderID == second.Items[0].OrderID }) {
+		t.Fatalf("游标翻页出现遗漏或重复：数量=%d, 错误=%v", len(second.Items), err)
+	}
+	filtered, err := store.hgSimOrders(ctx, buyer, string(trade.HGSimClosed), "", "")
+	if err != nil || len(filtered.Items) != 0 || filtered.NextCursor == "" {
+		t.Fatalf("稀疏筛选仍须返回下一页：%v", err)
+	}
+	filtered, err = store.hgSimOrders(ctx, buyer, string(trade.HGSimClosed), filtered.NextCursor, "")
+	if err != nil || len(filtered.Items) != 1 || filtered.Items[0].OrderID != oldest.OrderID || len(filtered.Items[0].AllowedActions) != 0 {
+		t.Fatalf("筛选续页未取到唯一取消单：%v", err)
+	}
+	if _, err = store.hgSimOrders(ctx, other, "", first.NextCursor, ""); hgerrors.Resolve(err).Code != hgerrors.HGCommonInvalidParam {
+		t.Fatalf("游标不得跨买家：%v", err)
+	}
+	if found, err := store.hgSimOrders(ctx, other, "", "", oldest.OrderID); err != nil || len(found.Items) != 0 {
+		t.Fatalf("精确搜索泄漏他人订单：%v", err)
 	}
 }
 
