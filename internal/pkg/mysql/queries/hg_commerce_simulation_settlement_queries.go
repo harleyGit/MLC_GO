@@ -7,10 +7,10 @@ const (
 	HGSimCommerceCompletedSQL = `UPDATE commerce_order SET status=4 WHERE trade_order_id=? AND checkout_mode=2 AND status=3`
 	HGSimTradeCompletedSQL    = `UPDATE trade_order SET trade_status=4,completed_at=?
 		WHERE trade_order_id=? AND trade_status=3 AND currency='CNY'`
-	HGSimSettlementCreateSQL = `INSERT INTO commerce_sim_settlement(settlement_id,order_id,merchant_id,gross_minor,net_minor,due_at,next_attempt_at)
-		VALUES (?,?,?,?,?,?,?)`
+	HGSimSettlementCreateSQL = `INSERT INTO commerce_sim_settlement(settlement_id,order_id,merchant_id,gross_minor,refund_minor,net_minor,due_at,next_attempt_at)
+		VALUES (?,?,?,?,?,?,?,?)`
 	// 原付款账本业务键与担保/买家账户做 PK 点查，持有订单锁下验证精确余额。
-	HGSimSettlementEscrowSQL = `SELECT e.account_id,e.balance_minor FROM commerce_sim_ledger_tx t
+	HGSimPaymentLedgerAccountsSQL = `SELECT e.account_id,e.balance_minor,b.account_id FROM commerce_sim_ledger_tx t
 		JOIN commerce_sim_account e ON e.account_id=t.credit_account_id AND e.account_kind='ESCROW' AND e.owner_key=?
 		JOIN commerce_sim_account b ON b.account_id=t.debit_account_id AND b.account_kind='BUYER' AND b.owner_key=?
 		WHERE t.biz_type='PAYMENT' AND t.biz_id=? AND t.amount_minor=?`

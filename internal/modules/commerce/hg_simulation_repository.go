@@ -37,7 +37,7 @@ type HGSimTradeStore struct {
 	settlementDelay time.Duration      // 确认收货到允许店铺结算的最短时长，默认零。
 }
 
-const hgSimSchemaVersion = 128 // 装配已实现模拟入口所需的数据版本。
+const hgSimSchemaVersion = 129 // 装配已实现模拟入口所需的数据版本。
 
 // HGNewSimTradeStore 在独立声明、迁移与本库部署登记均有效时构建服务。
 // 默认启动返回 nil；显式隔离部署登记不符返回错误，不注册面向用户的入口。
@@ -125,6 +125,10 @@ func hgSimReplayCommand(ctx context.Context, db hgTemplateQuerier, command hgSim
 
 func hgSimSaveCommand(ctx context.Context, tx *sql.Tx, command hgSimCommand, resource string) error {
 	_, err := tx.ExecContext(ctx, q.HGSimCommandInsertSQL, command.actor, command.operation, command.key, command.hash[:], resource)
+	var duplicate *mysql.MySQLError
+	if errors.As(err, &duplicate) && duplicate.Number == 1062 {
+		return hgerrors.New(hgerrors.HGCommonIdempotencyConflict)
+	}
 	return err
 }
 

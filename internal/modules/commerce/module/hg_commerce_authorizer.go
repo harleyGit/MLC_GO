@@ -18,7 +18,8 @@ type hgCommerceAuthorizer struct {
 
 func (a hgCommerceAuthorizer) HasAssetPermission(ctx context.Context, user, code string) (bool, error) {
 	switch permissions.HGPermission(code) {
-	case permissions.HGMallProductCreate, permissions.HGMallProductUpdate, permissions.HGMallProductPublish, permissions.HGMallOrderRead, permissions.HGMallOrderShip:
+	case permissions.HGMallProductCreate, permissions.HGMallProductUpdate, permissions.HGMallProductPublish,
+		permissions.HGMallOrderRead, permissions.HGMallOrderShip, permissions.HGSimTradeAfterSaleReview:
 		var shop string
 		if err := a.db.QueryRowContext(ctx, q.HGCommerceMerchantSQL, user).Scan(&shop); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {

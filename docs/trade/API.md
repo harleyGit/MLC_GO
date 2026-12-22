@@ -52,3 +52,15 @@
 | `GET /merchant/settlements` | `shopId`、可选 `cursor` | 本店最多 50 条结算流水，金额为分；`SETTLED` 才表示店铺收到模拟款项。 |
 
 `MLC_TRADE_AUTO_CONFIRM_SECONDS` 默认 `604800`（七天），`MLC_TRADE_SETTLEMENT_DELAY_SECONDS` 默认 `0`，分别在可信签收、实际确认时冻结。后台与买家共用同一确认命令，按有界索引处理到期任务。担保原始付款与余额核对通过、且售后未冻结时，以独立复式交易将净款拨入该店铺的模拟子账户；按订单散列到 64 个子账户，避免一个公共担保或商家行串行化。
+
+## 模拟售后与退款
+
+| 方法与路径 | 输入 | 结果与边界 |
+| --- | --- | --- |
+| `POST /orders/after-sales` | `orderId`、`requestId`、`quantity`、`reason` | 按成交单价及请求件数核算金额，一单最多一张待处理工单。未揽收有效运单撤销后冻结履约、确认及待结算。 |
+| `GET /orders/after-sales/detail` | `afterSaleId` | 本人 `REQUESTED / WAIT_RETURN / REFUND_PENDING / REFUNDED / REJECTED / MANUAL_REVIEW`；只有 `REFUNDED` 带实际 `refundId`。 |
+| `GET /merchant/after-sales` | `shopId`、可选 `cursor` | 本店有界售后列表。 |
+| `POST /merchant/after-sales/review` | `shopId`、`afterSaleId`、`version`、`requestId`、`decision`；退货验收加 `proofRef`，拒绝加 `reason` | 本店 `mall:after_sale:review` 允许 `approve`、`receiveReturn` 或 `reject`，已揽收先待退货，再由店主核验内部工单编号。 |
+| `GET /ops/after-sales/detail` | `afterSaleId` | 具备 `mall:sim_trade:read` 的运营按工单核对，仅返回有限业务信息。 |
+
+退款原路退入原虚拟卡账户，原付款仍为 `PAID`。部分退款只回补对应件数，`remainingQuantity` 用于剩余履约；未完成订单全额退款后为 `REFUNDED`，已确认收货的历史仍是 `COMPLETED`。已结算、担保金额不符或库存事实不足则转 `MANUAL_REVIEW`，记录异常原因，不自动拨付或修改原账。

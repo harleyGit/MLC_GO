@@ -14,6 +14,7 @@ func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
 	var quote, create, orders, detail, byRequest, cancel http.HandlerFunc
 	var cashier, payment, attempt, confirm http.HandlerFunc
 	var receipt, settlements http.HandlerFunc
+	var requestSale, sale, reviewSale, merchantSales, opsSale http.HandlerFunc
 	if h != nil {
 		if !h.HGHasSimTrade() {
 			return nil
@@ -24,6 +25,8 @@ func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
 			h.HGSimOrderDetail, h.HGSimOrderRequest, h.HGSimCancelOrder
 		cashier, payment, attempt, confirm = h.HGSimCashier, h.HGSimPaymentStatus, h.HGSimPaymentAttempt, h.HGSimConfirmPayment
 		receipt, settlements = h.HGSimConfirmReceipt, h.HGSimMerchantSettlements
+		requestSale, sale, reviewSale = h.HGSimRequestAfterSale, h.HGSimReadAfterSale, h.HGSimReviewAfterSale
+		merchantSales, opsSale = h.HGSimMerchantAfterSales, h.HGSimOpsAfterSale
 	} else {
 		cfg, err := config.HGLoadTradeSimulationConfig()
 		if err != nil || !cfg.Isolated() {
@@ -51,6 +54,11 @@ func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/payments/confirm", true, "消费本人挑战并原子确认付款", confirm),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/orders/confirm-receipt", true, "确认本人已由可信物流签收的模拟订单", receipt),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/merchant/settlements", true, "本店模拟结算流水", settlements, permission.HGMallOrderRead),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/orders/after-sales", true, "本人模拟订单申请售后", requestSale),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/orders/after-sales/detail", true, "本人模拟订单售后详情", sale),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/merchant/after-sales", true, "本店模拟售后列表", merchantSales, permission.HGMallOrderRead),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/merchant/after-sales/review", true, "核验本店模拟售后和退货", reviewSale, permission.HGSimTradeAfterSaleReview),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/ops/after-sales/detail", true, "核对模拟售后工单", opsSale, permission.HGSimTradeOpsRead),
 	}
 	return append(routes, hgSimFulfillmentRoutes(h)...)
 }

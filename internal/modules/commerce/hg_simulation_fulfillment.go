@@ -234,7 +234,11 @@ func (s *HGSimTradeStore) hgSimTouchOrder(ctx context.Context, tx *sql.Tx, row h
 		if !trade.HGSimCanTransition(trade.HGSimOrders, row.Status, next) {
 			return hgerrors.New(hgerrors.HGMallOrderStatusConflict)
 		}
-		err = hgExactlyOne(tx.ExecContext(ctx, q.HGSimOrderStateSQL, next, "", row.OrderID, row.Version, row.Status))
+		reason := ""
+		if next == trade.HGSimRefunded {
+			reason = "REFUNDED"
+		}
+		err = hgExactlyOne(tx.ExecContext(ctx, q.HGSimOrderStateSQL, next, reason, row.OrderID, row.Version, row.Status))
 	}
 	if err != nil {
 		return err
@@ -296,12 +300,7 @@ func (s *HGSimTradeStore) hgSimFulfill(ctx context.Context, actor, action string
 		if saved == "" {
 			saved = row.OrderID
 		}
-		err = hgSimSaveCommand(ctx, tx, cmd, saved)
-		var dbErr *mysql.MySQLError
-		if errors.As(err, &dbErr) && dbErr.Number == 1062 {
-			return hgerrors.New(hgerrors.HGCommonIdempotencyConflict)
-		}
-		return err
+		return hgSimSaveCommand(ctx, tx, cmd, saved)
 	})
 	return result, err
 }

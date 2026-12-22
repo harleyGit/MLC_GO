@@ -107,6 +107,7 @@ type MLCApplication struct {
 	commerceExpiry             *commerce.HGExpiryWorker // 与当前环境匹配的预算内对账或模拟过期任务；须先于 MySQL 关闭。
 	commercePickup             *commerce.HGExpiryWorker // 独立模拟订单的预约任务；未启用隔离部署为空。
 	commerceSettlement         *commerce.HGExpiryWorker // 自动确认与模拟结算，须在清理数据库前停止。
+	commerceRefund             *commerce.HGExpiryWorker // 已获审核的模拟原路退款任务，停机前等待当前批次。
 	correctionRecovery         *OpsTaskPackage.HGCorrectionRecovery
 	videoCommentMaintenance    *VideoCommentTaskPackage.HGVideoCommentMaintenance
 	videoDanmakuRealtime       *VideoDanmakuRealtimePackage.Server
@@ -841,6 +842,7 @@ func buildMLCApplication(hgCommerceAdapters ...commerce.HGFormalCheckoutConfig) 
 		}(),
 		commercePickup:             commerce.HGStartSimPickupWorker(hgSimTrade),
 		commerceSettlement:         commerce.HGStartSimSettlementWorker(hgSimTrade),
+		commerceRefund:             commerce.HGStartSimRefundWorker(hgSimTrade),
 		correctionRecovery:         correctionRecovery,
 		videoCommentMaintenance:    videoCommentComponents.Maintenance,
 		videoDanmakuRealtime:       videoDanmakuComponents.Realtime,
@@ -1056,6 +1058,9 @@ func (app *MLCApplication) Close() {
 	}
 	if app.commerceSettlement != nil {
 		app.commerceSettlement.Close()
+	}
+	if app.commerceRefund != nil {
+		app.commerceRefund.Close()
 	}
 	if app.correctionRecovery != nil {
 		app.correctionRecovery.Close()

@@ -248,6 +248,7 @@ type hgSimOrderRow struct {
 	paymentStatus        uint8  // 统一 payment_order 当前状态。
 	shipment             string // 当前有效模拟包裹 ID，未创建或已取消为空。
 	refundBlocked        bool   // 售后冻结履约与确认收货的权威标志。
+	refundedQuantity     uint32 // 已成功回补件数，不包括申请中数量。
 }
 
 func hgSimScanOrder(row interface{ Scan(...any) error }) (hgSimOrderRow, error) {
@@ -255,7 +256,12 @@ func hgSimScanOrder(row interface{ Scan(...any) error }) (hgSimOrderRow, error) 
 	var specs []byte
 	err := row.Scan(&v.id, &v.OrderID, &v.PaymentID, &v.owner, &v.ShopID, &v.ProductID, &v.SKUID, &v.skuCode, &v.Title,
 		&specs, &v.Quantity, &v.AmountMinor, &v.Status, &v.paymentStatus, &v.Version, &v.CloseReason, &v.CreatedAt, &v.PayDeadline, &v.ServerNow,
-		&v.FulfillmentStatus, &v.shipment, &v.refundBlocked, &v.SettlementStatus)
+		&v.FulfillmentStatus, &v.shipment, &v.refundBlocked, &v.SettlementStatus,
+		&v.refundedQuantity, &v.RefundedMinor, &v.AfterSaleID, &v.AfterSaleStatus)
+	if err == nil && (v.refundedQuantity > v.Quantity || v.RefundedMinor > v.AmountMinor) {
+		return v, hgerrors.New(hgerrors.HGCommonUnavailable)
+	}
+	v.RemainingQuantity = v.Quantity - v.refundedQuantity
 	v.Specs, v.Currency, v.Simulation = specs, trade.HGSimCurrency, true
 	v.AllowedActions = []string{}
 	switch v.paymentStatus {
@@ -282,6 +288,9 @@ func (s *HGSimTradeStore) hgSimBuyerView(row hgSimOrderRow) trade.HGSimOrderView
 	}
 	if trade.HGSimMayConfirmReceipt(row.Status, row.FulfillmentStatus, row.refundBlocked) && row.shipment != "" {
 		row.AllowedActions = append(row.AllowedActions, "confirmReceipt")
+	}
+	if row.PaymentStatus == trade.HGSimPaid && row.RemainingQuantity > 0 && !row.refundBlocked {
+		row.AllowedActions = append(row.AllowedActions, "requestAfterSale")
 	}
 	return row.HGSimOrderView
 }

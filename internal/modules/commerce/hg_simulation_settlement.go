@@ -97,7 +97,7 @@ func (s *HGSimTradeStore) hgSimConfirmReceipt(ctx context.Context, buyer, id str
 		}
 		due := row.ServerNow.Add(s.settlementDelay)
 		if _, err = tx.ExecContext(ctx, q.HGSimSettlementCreateSQL, util.GenerateBusinessID("SIMSETTLE"), id, row.ShopID,
-			row.AmountMinor, row.AmountMinor, due, due); err != nil {
+			row.AmountMinor, row.RefundedMinor, row.AmountMinor-row.RefundedMinor, due, due); err != nil {
 			return err
 		}
 		actor := buyer
@@ -143,9 +143,10 @@ func (s *HGSimTradeStore) hgSimSettleOrder(ctx context.Context, id string) error
 			view.ShopID != row.ShopID || view.Gross != row.AmountMinor || view.Net <= 0 {
 			return hgerrors.New(hgerrors.HGMallOrderStatusConflict)
 		}
-		var escrow string
+		var escrow, originalAccount string
 		var balance int64
-		err = tx.QueryRowContext(ctx, q.HGSimSettlementEscrowSQL, row.OrderID, row.owner, row.PaymentID, row.AmountMinor).Scan(&escrow, &balance)
+		err = tx.QueryRowContext(ctx, q.HGSimPaymentLedgerAccountsSQL, row.OrderID, row.owner, row.PaymentID, row.AmountMinor).
+			Scan(&escrow, &balance, &originalAccount)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && balance != view.Net {
 			return hgerrors.New(hgerrors.HGMallOrderStatusConflict) // 账实不符保留待查，禁止部分拨付。
 		}
@@ -205,15 +206,15 @@ func HGStartSimSettlementWorker(s *HGSimTradeStore) *HGExpiryWorker {
 		return nil
 	}
 	return hgStartCommerceBatch(func(ctx context.Context) error {
-		receipts := s.hgSimRunSettlementQueue(ctx, q.HGSimDueReceiptsSQL, q.HGSimReceiptDeferSQL, func(ctx context.Context, id string) error {
+		receipts := s.hgSimRunOrderQueue(ctx, q.HGSimDueReceiptsSQL, q.HGSimReceiptDeferSQL, func(ctx context.Context, id string) error {
 			return s.hgSimConfirmReceipt(ctx, "", id, 0, true)
 		})
-		settlements := s.hgSimRunSettlementQueue(ctx, q.HGSimDueSettlementsSQL, q.HGSimSettlementDeferSQL, s.hgSimSettleOrder)
+		settlements := s.hgSimRunOrderQueue(ctx, q.HGSimDueSettlementsSQL, q.HGSimSettlementDeferSQL, s.hgSimSettleOrder)
 		return errors.Join(receipts, settlements)
 	}, 2*time.Second, "模拟交易自动确认及结算")
 }
 
-func (s *HGSimTradeStore) hgSimRunSettlementQueue(ctx context.Context, query, postpone string, run func(context.Context, string) error) error {
+func (s *HGSimTradeStore) hgSimRunOrderQueue(ctx context.Context, query, postpone string, run func(context.Context, string) error) error {
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return err
