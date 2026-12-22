@@ -1,6 +1,6 @@
 # MLC 商城交易履约 · 实施状态
 
-更新日期：2026-12-22。当前 **T00–T11 `DONE`，T12 `TODO`**。依据和计划见 [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md)，已实现接口见 [API.md](API.md)。
+更新日期：2026-12-22。当前 **T00–T11 `DONE`，T12 `DOING`**。依据和计划见 [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md)，已实现接口见 [API.md](API.md)。
 
 ## 续作坐标
 
@@ -59,9 +59,9 @@ node --test src/api/hg_sign_path.test.js src/modules/pages/user/address/hg_addre
 | T08 商家履约和物流适配 | DONE `cea3a80` | `000127` 隔离 MySQL `127 dirty=false`。`TestHGSim(FulfillmentAndTrackingMySQL\|LogisticsSignature) -race` 使用真实 MySQL/Redis 验证实际付款后本店权限、未付及跨店拒绝、地址审计解封、重复预约、适配器超时、两工作者单次认领、取消换单、运单号唯一、旧单迟到、乱序、轨迹去重与可信签收。验签的原始正文和时间窗口由单测覆盖；整条签名 HTTP 链路留 T15。Go 生产标签构建、迁移静态和旧商城回归通过。店铺沿用现有已审核店主作用域，未扩展代管店员授权。 |
 | T09 确认收货与结算 | DONE `0f2ad28` | `000128` 已验证 `128 dirty=false`。`TestHGSimReceiptAndSettlementMySQL -race` 验证未签收、他人、未到期及冻结时拒绝；30 路买家/自动确认只完成一次，30 路并发结算仅一组分录。实付 599900 分，担保余额 0，店铺子账户增加 599900 分，两条分录净额 0。`TestHGSimReceiptPolicy` 及 T06–T08、旧商城与正式适配器回归通过。 |
 | T10 退款与售后基础 | DONE `d89eb4c` | `000129` 隔离 MySQL `129 dirty=false`。`TestHGSimRefundAndSettlementMySQL -race`：每次 20 路重放，单 SKU 两件分两次退款，原卡恢复至 5000000 分，库存 `6/0/0`，每笔 599900 分和两条净额为零的分录；已发审核需退货工单，结算与申请竞争使用同一订单锁，已结算留人工单。`TestHGSimReviewReturnGate`、T06/T08/T09、旧商城正式适配器、生产标签构建通过。 |
-| T11 银行运营监管 | DONE | `000130` 隔离 MySQL `130 dirty=false`。`TestHGSimBankSeparateApprovalMySQL -race` 使用真实 IAM、MySQL、Redis 和 TOTP，从两名活动超管独立审批，验证自批、错误 MFA、越权、申请过期、版本变化、禁止负余额、重复裁决、冻结风控版本；新增 1000 分仅一笔，开户策略只影响新卡，实际审批事件重复投影仅一条卡主通知。真实开户 100/1000、退款和 Kafka/Centrifugo 投影回归及生产标签构建通过。 |
-| T12 React 买家闭环 | TODO | 等待 T05–T10；按任务编号顺序排在 T11 后。 |
-| T13 React 商家与运营闭环 | TODO | 等待 T08–T11；按任务编号顺序排在 T12 后。 |
+| T11 银行运营监管 | DONE `2340bef` | `000130` 隔离 MySQL `130 dirty=false`。`TestHGSimBankSeparateApprovalMySQL -race` 使用真实 IAM、MySQL、Redis 和 TOTP，从两名活动超管独立审批，验证自批、错误 MFA、越权、申请过期、版本变化、禁止负余额、重复裁决、冻结风控版本；新增 1000 分仅一笔，开户策略只影响新卡，实际审批事件重复投影仅一条卡主通知。真实开户 100/1000、退款和 Kafka/Centrifugo 投影回归及生产标签构建通过。 |
+| T12 React 买家闭环 | DONE，React `e61aa24` | `TestHGSimBuyerBrowserHTTPMySQL -race` 由 Chrome 走真实签名、JWT 会话、MySQL、Redis 和 IAM TOTP：确认页、开卡及设 PIN、错误 PIN、真实建单及付款成功后截断 HTTP 正文、刷新和两标签补读、不提前确认收货、无运单空态和售后申请。只创建一单，付款命令共两次（错误 PIN 一次、正确 PIN 一次），实扣 599900 分，余额 4400100，账本两条净额零，库存 `9/0/1`。独立 UI 夹具覆盖 320/390/768/1024/1440px、Escape 清空 PIN、丢响应恢复及原商城响应式回归。定向 ESLint、预发布构建、154 项 Node 用例、Go 标签构建与回归通过。可信签收后的浏览器收货随 T15 端到端链路验证。 |
+| T13 React 商家与运营闭环 | TODO | 复用已审核店铺身份、授权菜单和现有履约、物流、售后、结算及银行审批接口。 |
 | T14 可靠性、可观测、对账 | TODO | 等待 T02–T13。 |
 | T15 端到端与容量基线 | TODO | 等待 T00–T14。 |
 | T16 交付与灰度 | TODO | 等待 T15。 |
@@ -75,4 +75,5 @@ node --test src/api/hg_sign_path.test.js src/modules/pages/user/address/hg_addre
 5. T09 使用第 3 步 Kafka/Centrifugo 及 Redis 变量，执行 `go test -race -tags production -count=1 -v -run '^TestHG(SimReceiptAndSettlementMySQL|SimReceiptPolicy|SimFulfillmentAndTrackingMySQL|SimProjectionKafkaMySQL|SimPaymentAtomicMySQL|CommerceDebugLifecycle|FormalCheckoutMySQL)$' ./internal/modules/commerce`。生产标签构建与 Commerce、Router、响应、迁移包通过。
 6. T10 使用第 2 步隔离环境和 Redis，执行 `go test -race -tags production -count=1 -v -run '^TestHG(SimRefundAndSettlementMySQL|SimReviewReturnGate|SimReceiptAndSettlementMySQL|SimFulfillmentAndTrackingMySQL|SimPaymentAtomicMySQL|CommerceDebugLifecycle|FormalCheckoutMySQL)$' ./internal/modules/commerce`。
 7. T11 使用第 3 步变量，执行 `go test -race -tags production -count=1 -v -run '^TestHGSim(BankSeparateApprovalMySQL|BankRequestBounds|BankActivationMySQL|RefundAndSettlementMySQL|ProjectionKafkaMySQL)$' ./internal/modules/commerce`。运营夹具的 IAM 授权、MFA 与密码只存在于隔离环境；策略用第二次有效审批复原。
-8. 继续 T12：在 MLC_React 复用 SKU、地址、认证及签名请求，连接确认订单、收银台、本人银行卡、状态查询和售后；以真实服务返回为权威。
+8. T12 浏览器真实集成在 React 仓以 `VITE_API_BASE='' VITE_API_URL='' VITE_SIGN_SECRET=<本次隔离签名材料> npm run build:pre -- --outDir <隔离目录>/web-live` 构建；Go 复用第 2 步隔离变量，传相同 `VITE_SIGN_SECRET`、`MLC_SIM_TRADE_BROWSER_BUILD=<隔离目录>/web-live`、`MLC_SIM_TRADE_BROWSER_TEST=<React仓>/tests/responsive/hg_browser_interactions.mjs`、`HG_TMP_DIR=<批准的临时目录>`，执行 `go test -race -tags production -count=1 -v -run '^TestHGSimBuyerBrowserHTTPMySQL$' ./internal/pkg/hg_router`。夹具套件另运行 `node tests/responsive/hg_browser_interactions.mjs <隔离目录>/web-live`。真实用例在 Go 返回成功后发送响应头并截断正文，避免浏览器把未收到任何字节的连接关闭当作可透明重试；测试生成的流水留在隔离库。
+9. 继续 T13：店主按本店订单详情和服务端 `allowedActions` 发货；收件原文需单独审计解封；银行写入由活动超管权限、独立发起/审批人与 MFA 共同约束。
