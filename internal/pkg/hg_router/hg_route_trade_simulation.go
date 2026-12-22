@@ -60,7 +60,26 @@ func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/merchant/after-sales/review", true, "核验本店模拟售后和退货", reviewSale, permission.HGSimTradeAfterSaleReview),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/ops/after-sales/detail", true, "核对模拟售后工单", opsSale, permission.HGSimTradeOpsRead),
 	}
-	return append(routes, hgSimFulfillmentRoutes(h)...)
+	routes = append(routes, hgSimFulfillmentRoutes(h)...)
+	return append(routes, hgSimBankAdminRoutes(h)...)
+}
+
+func hgSimBankAdminRoutes(h *commerce.HGHandler) []RouteSpec {
+	var cards, entries, policy, approvals, approval, request, decide http.HandlerFunc
+	if h != nil {
+		cards, entries, policy = h.HGSimBankAdminRead("cards"), h.HGSimBankAdminRead("entries"), h.HGSimBankAdminRead("policy")
+		approvals, approval = h.HGSimBankAdminRead("approvals"), h.HGSimBankAdminRead("approval")
+		request, decide = h.HGSimBankRequestApproval, h.HGSimBankDecideApproval
+	}
+	return []RouteSpec{
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/ops/bank/cards", true, "运营审计查询模拟卡", cards, permission.HGSimBankRead),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/ops/bank/entries", true, "运营审计查询模拟卡流水", entries, permission.HGSimBankRead),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/ops/bank/policy", true, "查询模拟开户策略版本", policy, permission.HGSimBankRead),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/ops/bank/approvals", true, "查询模拟银行审批队列", approvals, permission.HGSimBankRead),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/ops/bank/approvals/detail", true, "查看模拟银行审批详情", approval, permission.HGSimBankRead),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/ops/bank/approvals", true, "活动超管强验证发起模拟银行申请", request, permission.HGSimBankAdjustRequest),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/ops/bank/approvals/decide", true, "另一活动超管强验证裁决模拟申请", decide, permission.HGSimBankAdjustApprove),
+	}
 }
 
 func hgSimFulfillmentRoutes(h *commerce.HGHandler) []RouteSpec {

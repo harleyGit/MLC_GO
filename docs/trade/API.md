@@ -64,3 +64,15 @@
 | `GET /ops/after-sales/detail` | `afterSaleId` | 具备 `mall:sim_trade:read` 的运营按工单核对，仅返回有限业务信息。 |
 
 退款原路退入原虚拟卡账户，原付款仍为 `PAID`。部分退款只回补对应件数，`remainingQuantity` 用于剩余履约；未完成订单全额退款后为 `REFUNDED`，已确认收货的历史仍是 `COMPLETED`。已结算、担保金额不符或库存事实不足则转 `MANUAL_REVIEW`，记录异常原因，不自动拨付或修改原账。
+
+## 虚拟银行运营
+
+| 方法与路径 | 输入 | 结果与边界 |
+| --- | --- | --- |
+| `GET /ops/bank/cards` | 可选 `userId` 或 `last4`、`cursor` | `mall:sim_bank:read`；最多 50 条，只返回内部标识、尾号、模拟余额、账本与风控版本。 |
+| `GET /ops/bank/entries` | `accountId`、可选 `cursor` | 单个模拟买家账户流水，访问审计；最多 20 条。 |
+| `GET /ops/bank/policy`、`GET /ops/bank/approvals`、`GET /ops/bank/approvals/detail` | 队列可选 `status`、`cursor`；详情传 `approvalId` | 当前开户策略、待审及历史裁决；这三项读取均审计。 |
+| `POST /ops/bank/approvals` | `kind`、`accountId`、`ticket`、`reason`、`valueMinor`、`flag`、`expectedVersion`、`expectedControlVersion`、`requestId`、`currentPassword`、`mfaCode` | 活动全局超级管理员另需 `mall:sim_bank:request`。`ADJUST` 是非零正负增量，不传 `flag`；`POLICY` 不传账户、风控版本为 `"0"`；`FREEZE` 金额为 `"0"`。后两项 `flag` 表示是否启用开户或冻结。 |
+| `POST /ops/bank/approvals/decide` | `approvalId`、`requestId`、`decision`、`currentPassword`、`mfaCode` | 独立活动超级管理员另需 `mall:sim_bank:approve`。只能 `approve` 或 `reject`；申请过期、目标版本改变或申请授权失效进入 `STALE`。 |
+
+审批有效期 24 小时，增量绝对值上限 5,000,000 分，开户策略用 0–5,000,000 分的版本快照。审批资金变更与 MFA 消费、持久幂等、复式分录、审计及通知 Outbox 同事务；原命令重放可查询原终态。TOTP、密码不写入审计、事件或请求摘要。冻结推进单独的风控版本，仍可接收原路退款。新增权限默认无角色授权，独立部署经 IAM 另行授权；普通资金部署无这些路由。

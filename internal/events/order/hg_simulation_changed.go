@@ -14,3 +14,14 @@ type HGSimTradeChanged struct {
 
 func (e HGSimTradeChanged) EventName() string { return HGSimTradeChangedEvent }
 func (e HGSimTradeChanged) EventKey() string  { return e.OrderID }
+
+const HGSimBankDecidedEvent = "mall.sim_bank.decided" // 模拟银行审批终态；公开队列不传账户、金额或凭据。
+
+// HGSimBankDecided 是通知中心用于回查隔离审批事实的 Outbox/Kafka V1 载荷。
+type HGSimBankDecided struct {
+	events.EventMeta        // 复用消息信封协议和链路标识。
+	ApprovalID       string `json:"approvalId"` // 权威审批 ID，兼作固定路由键。
+}
+
+func (e HGSimBankDecided) EventName() string { return HGSimBankDecidedEvent }
+func (e HGSimBankDecided) EventKey() string  { return e.ApprovalID }

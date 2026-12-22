@@ -57,6 +57,7 @@ type hgSimAccount struct {
 	balance int64  // 锁定余额，模拟人民币分。
 	version uint64 // 当前账户版本，增量分录写入下一版。
 	frozen  bool   // 账户的支出门禁；原路退款不受影响。
+	control uint64 // 冻结与解冻版本；独立于分录版本。
 }
 
 type hgSimTransfer struct {
@@ -126,9 +127,7 @@ func (s *HGSimTradeStore) HGActivateSimCard(ctx context.Context, owner string) (
 			return err
 		}
 		if card.BalanceMinor > 0 {
-			hash := fnv.New32a()
-			_, _ = hash.Write([]byte(userID))
-			source, err := hgSimEnsureAccount(ctx, tx, hgSimAccountIssuance, fmt.Sprintf("%02d", hash.Sum32()%64))
+			source, err := hgSimEnsureAccount(ctx, tx, hgSimAccountIssuance, hgSimIssuanceOwner(userID))
 			if err != nil {
 				return err
 			}
@@ -141,6 +140,12 @@ func (s *HGSimTradeStore) HGActivateSimCard(ctx context.Context, owner string) (
 	})
 	// 结果未知时调用方重查本人卡或重放激活；数据库的用户锁和业务唯一键防止重复发放。
 	return result, err
+}
+
+func hgSimIssuanceOwner(user string) string {
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(user))
+	return fmt.Sprintf("%02d", hash.Sum32()%64)
 }
 
 func hgSimEnsureAccount(ctx context.Context, tx *sql.Tx, kind, owner string) (string, error) {
@@ -160,7 +165,7 @@ func hgSimEnsureAccount(ctx context.Context, tx *sql.Tx, kind, owner string) (st
 
 func hgSimLockAccount(ctx context.Context, tx *sql.Tx, id string) (hgSimAccount, error) {
 	var account hgSimAccount
-	err := tx.QueryRowContext(ctx, q.HGSimAccountLockSQL, id).Scan(&account.kind, &account.balance, &account.version, &account.frozen)
+	err := tx.QueryRowContext(ctx, q.HGSimAccountLockSQL, id).Scan(&account.kind, &account.balance, &account.version, &account.frozen, &account.control)
 	return account, err
 }
 
@@ -180,6 +185,11 @@ func hgSimTransferAmounts(debit, credit hgSimAccount, amount int64) (int64, int6
 
 // hgSimPostTransfer 要求调用者已锁定关联业务事实；按账户 ID 固定顺序检查金额与幂等并原子追加两条分录。
 func hgSimPostTransfer(ctx context.Context, tx *sql.Tx, command hgSimTransfer) (string, error) {
+	return hgSimPostCheckedTransfer(ctx, tx, command, nil)
+}
+
+// hgSimPostCheckedTransfer 可在固定账户锁序完成后复核高风险操作的账户快照。
+func hgSimPostCheckedTransfer(ctx context.Context, tx *sql.Tx, command hgSimTransfer, check func(hgSimAccount, hgSimAccount) error) (string, error) {
 	if command.debit == command.credit {
 		return "", hgerrors.New(hgerrors.HGCommonInvalidParam)
 	}
@@ -197,6 +207,11 @@ func hgSimPostTransfer(ctx context.Context, tx *sql.Tx, command hgSimTransfer) (
 	}
 	if first != command.debit {
 		debit, credit = credit, debit
+	}
+	if check != nil {
+		if err = check(debit, credit); err != nil {
+			return "", err
+		}
 	}
 	var id, previousDebit, previousCredit string
 	var previousAmount int64

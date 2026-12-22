@@ -12,7 +12,7 @@ const (
 	// 账户创建按类型与主体唯一；已存在的账户不会覆盖余额或更换账户标识。
 	HGSimAccountFindSQL   = `SELECT account_id FROM commerce_sim_account WHERE account_kind=? AND owner_key=?`
 	HGSimAccountInsertSQL = `INSERT INTO commerce_sim_account(account_id,account_kind,owner_key) VALUES (?,?,?)`
-	HGSimAccountLockSQL   = `SELECT account_kind,balance_minor,version,frozen FROM commerce_sim_account WHERE account_id=? FOR UPDATE`
+	HGSimAccountLockSQL   = `SELECT account_kind,balance_minor,version,frozen,control_version FROM commerce_sim_account WHERE account_id=? FOR UPDATE`
 	HGSimAccountUpdateSQL = `UPDATE commerce_sim_account SET balance_minor=?,version=version+1 WHERE account_id=? AND version=?`
 
 	// 同事务匹配永久业务唯一键、两个账户余额及对应的借贷分录。

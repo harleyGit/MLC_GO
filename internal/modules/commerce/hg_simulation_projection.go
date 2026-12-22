@@ -40,6 +40,9 @@ func HGNewSimProjection(ctx context.Context, db *sql.DB, topic string, config co
 
 // Handle 根据信封标识从主库重读权威快照，通知与投影均成功后才允许提交 Kafka offset。
 func (p *HGSimProjection) Handle(ctx context.Context, envelope events.EventEnvelope) error {
+	if envelope.EventName == order.HGSimBankDecidedEvent {
+		return p.hgSimBankNotice(ctx, envelope)
+	}
 	if envelope.EventName != order.HGSimTradeChangedEvent {
 		return nil
 	}
@@ -93,6 +96,45 @@ func (p *HGSimProjection) Handle(ctx context.Context, envelope events.EventEnvel
 			return err
 		}
 		_, err = tx.ExecContext(call, q.HGSimProjectionUpsertSQL, change.OrderID, version, state)
+		return err
+	})
+}
+
+func (p *HGSimProjection) hgSimBankNotice(ctx context.Context, envelope events.EventEnvelope) error {
+	var decision order.HGSimBankDecided
+	if envelope.Version != events.EventVersionV1 || envelope.SourceService != events.SourceServiceMLC ||
+		!hgID(envelope.EventID) || len(envelope.EventID) > 59 || len(envelope.Payload) > 1024 || json.Unmarshal(envelope.Payload, &decision) != nil ||
+		decision.Version != envelope.Version || decision.ApprovalID != envelope.EventKey || !hgID(decision.ApprovalID) {
+		return HGKafkaPackage.HGNewTerminalError(errors.New("模拟银行审批事件格式无效"))
+	}
+	call, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	var done int
+	err := p.store.db.QueryRowContext(call, q.HGSimProjectionInboxReadSQL, hgSimProjectionConsumer, envelope.EventID).Scan(&done)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	var requester, cardOwner string
+	if err = p.store.db.QueryRowContext(call, q.HGSimBankNoticeSourceSQL, decision.ApprovalID).Scan(&requester, &cardOwner); err != nil {
+		return err
+	}
+	approval := notification.HGNotice{Category: "wallet", Title: "模拟银行审批已处理",
+		Content: "请在虚拟银行工作台查看审批结果。", TargetType: "sim_bank_approval", TargetID: decision.ApprovalID}
+	if err = p.notices.HGDeliver(call, envelope.EventID, requester, approval); err != nil {
+		return err
+	}
+	if cardOwner != "" {
+		card := notification.HGNotice{Category: "wallet", Title: "模拟账户已更新", Content: "请查看本人虚拟卡余额与流水。", TargetType: "sim_bank"}
+		// 同一人操作自己的卡时使用独立事件派送键，仍由通知中心阻止重复。
+		if err = p.notices.HGDeliver(call, envelope.EventID+"-card", cardOwner, card); err != nil {
+			return err
+		}
+	}
+	return p.store.hgTransact(call, func(tx *sql.Tx) error {
+		_, err := hgSimClaimInbox(call, tx, hgSimProjectionConsumer, envelope.EventID)
 		return err
 	})
 }

@@ -1,6 +1,6 @@
 # MLC 商城交易履约 · 实施状态
 
-更新日期：2026-12-22。当前 **T00–T10 `DONE`，T11 `TODO`**。依据和计划见 [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md)，已实现接口见 [API.md](API.md)。
+更新日期：2026-12-22。当前 **T00–T11 `DONE`，T12 `TODO`**。依据和计划见 [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md)，已实现接口见 [API.md](API.md)。
 
 ## 续作坐标
 
@@ -58,8 +58,8 @@ node --test src/api/hg_sign_path.test.js src/modules/pages/user/address/hg_addre
 | T07 订单与实时投影 | DONE `078ba5d` | `000126` 隔离 MySQL `126 dirty=false`；`TestHGSimBuyerOrderPagesMySQL -race` 验证 52 单分两页、稀疏筛选、他人搜索和游标拒绝；`TestHGSimProjectionKafkaMySQL -race` 使用事务 Outbox 字节、真实 Kafka 及 Centrifugo v6.2.4，断言未处理不提交位点、同组接管从位点 1 推进到 5、乱序不回退、重复不重发、本人私有提示及断线后主库/通知补读。周期 dispatcher 基线见 T00；此处未拉起主 HTTP 服务或验证浏览器连接代理。生产标签构建、Kafka/通知/Router/响应及旧付款回归通过。 |
 | T08 商家履约和物流适配 | DONE `cea3a80` | `000127` 隔离 MySQL `127 dirty=false`。`TestHGSim(FulfillmentAndTrackingMySQL\|LogisticsSignature) -race` 使用真实 MySQL/Redis 验证实际付款后本店权限、未付及跨店拒绝、地址审计解封、重复预约、适配器超时、两工作者单次认领、取消换单、运单号唯一、旧单迟到、乱序、轨迹去重与可信签收。验签的原始正文和时间窗口由单测覆盖；整条签名 HTTP 链路留 T15。Go 生产标签构建、迁移静态和旧商城回归通过。店铺沿用现有已审核店主作用域，未扩展代管店员授权。 |
 | T09 确认收货与结算 | DONE `0f2ad28` | `000128` 已验证 `128 dirty=false`。`TestHGSimReceiptAndSettlementMySQL -race` 验证未签收、他人、未到期及冻结时拒绝；30 路买家/自动确认只完成一次，30 路并发结算仅一组分录。实付 599900 分，担保余额 0，店铺子账户增加 599900 分，两条分录净额 0。`TestHGSimReceiptPolicy` 及 T06–T08、旧商城与正式适配器回归通过。 |
-| T10 退款与售后基础 | DONE | `000129` 隔离 MySQL `129 dirty=false`。`TestHGSimRefundAndSettlementMySQL -race`：每次 20 路重放，单 SKU 两件分两次退款，原卡恢复至 5000000 分，库存 `6/0/0`，每笔 599900 分和两条净额为零的分录；已发审核需退货工单，结算与申请竞争使用同一订单锁，已结算留人工单。`TestHGSimReviewReturnGate`、T06/T08/T09、旧商城正式适配器、生产标签构建通过。 |
-| T11 银行运营监管 | TODO | 等待 T03、T04、T07；按任务编号顺序排在 T10 后。 |
+| T10 退款与售后基础 | DONE `d89eb4c` | `000129` 隔离 MySQL `129 dirty=false`。`TestHGSimRefundAndSettlementMySQL -race`：每次 20 路重放，单 SKU 两件分两次退款，原卡恢复至 5000000 分，库存 `6/0/0`，每笔 599900 分和两条净额为零的分录；已发审核需退货工单，结算与申请竞争使用同一订单锁，已结算留人工单。`TestHGSimReviewReturnGate`、T06/T08/T09、旧商城正式适配器、生产标签构建通过。 |
+| T11 银行运营监管 | DONE | `000130` 隔离 MySQL `130 dirty=false`。`TestHGSimBankSeparateApprovalMySQL -race` 使用真实 IAM、MySQL、Redis 和 TOTP，从两名活动超管独立审批，验证自批、错误 MFA、越权、申请过期、版本变化、禁止负余额、重复裁决、冻结风控版本；新增 1000 分仅一笔，开户策略只影响新卡，实际审批事件重复投影仅一条卡主通知。真实开户 100/1000、退款和 Kafka/Centrifugo 投影回归及生产标签构建通过。 |
 | T12 React 买家闭环 | TODO | 等待 T05–T10；按任务编号顺序排在 T11 后。 |
 | T13 React 商家与运营闭环 | TODO | 等待 T08–T11；按任务编号顺序排在 T12 后。 |
 | T14 可靠性、可观测、对账 | TODO | 等待 T02–T13。 |
@@ -74,4 +74,5 @@ node --test src/api/hg_sign_path.test.js src/modules/pages/user/address/hg_addre
 4. T08 复用第 2 步隔离变量和 Redis，执行 `go test -race -tags production -count=1 -v -run '^TestHG(SimFulfillmentAndTrackingMySQL|SimLogisticsSignature|SimBuyerOrderPagesMySQL|SimPaymentAtomicMySQL|CommerceDebugLifecycle|FormalCheckoutMySQL)$' ./internal/modules/commerce`。回滚仅适用于尚未写入模拟运单及审计的库；有历史改用前向修复。
 5. T09 使用第 3 步 Kafka/Centrifugo 及 Redis 变量，执行 `go test -race -tags production -count=1 -v -run '^TestHG(SimReceiptAndSettlementMySQL|SimReceiptPolicy|SimFulfillmentAndTrackingMySQL|SimProjectionKafkaMySQL|SimPaymentAtomicMySQL|CommerceDebugLifecycle|FormalCheckoutMySQL)$' ./internal/modules/commerce`。生产标签构建与 Commerce、Router、响应、迁移包通过。
 6. T10 使用第 2 步隔离环境和 Redis，执行 `go test -race -tags production -count=1 -v -run '^TestHG(SimRefundAndSettlementMySQL|SimReviewReturnGate|SimReceiptAndSettlementMySQL|SimFulfillmentAndTrackingMySQL|SimPaymentAtomicMySQL|CommerceDebugLifecycle|FormalCheckoutMySQL)$' ./internal/modules/commerce`。
-7. 继续 T11：沿用 IAM 活动超级管理员和 MFA，实施独立审批、开户策略版本、模拟余额增量调账、冻结及访问审计。
+7. T11 使用第 3 步变量，执行 `go test -race -tags production -count=1 -v -run '^TestHGSim(BankSeparateApprovalMySQL|BankRequestBounds|BankActivationMySQL|RefundAndSettlementMySQL|ProjectionKafkaMySQL)$' ./internal/modules/commerce`。运营夹具的 IAM 授权、MFA 与密码只存在于隔离环境；策略用第二次有效审批复原。
+8. 继续 T12：在 MLC_React 复用 SKU、地址、认证及签名请求，连接确认订单、收银台、本人银行卡、状态查询和售后；以真实服务返回为权威。

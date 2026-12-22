@@ -14,7 +14,7 @@ func (h *HGHandler) HGSimRequestAfterSale(w http.ResponseWriter, r *http.Request
 	if !ok || !hgDecodeLimit(w, r, &input, 4<<10) {
 		return
 	}
-	if !hgSimSaleCommandKey(w, r, input.RequestID) {
+	if !hgSimCheckCommandKey(w, r, input.RequestID) {
 		return
 	}
 	ctx, cancel := hgContext(r)
@@ -47,7 +47,7 @@ func (h *HGHandler) HGSimReviewAfterSale(w http.ResponseWriter, r *http.Request)
 	if !ok || !hgDecodeLimit(w, r, &input, 4<<10) {
 		return
 	}
-	if !hgSimSaleCommandKey(w, r, input.RequestID) {
+	if !hgSimCheckCommandKey(w, r, input.RequestID) {
 		return
 	}
 	ctx, cancel := hgContext(r)
@@ -86,7 +86,7 @@ func (h *HGHandler) HGSimOpsAfterSale(w http.ResponseWriter, r *http.Request) {
 	hgCheckoutResult(w, r, view, err)
 }
 
-func hgSimSaleCommandKey(w http.ResponseWriter, r *http.Request, key string) bool {
+func hgSimCheckCommandKey(w http.ResponseWriter, r *http.Request, key string) bool {
 	if header := r.Header.Get("Idempotency-Key"); header != "" && header != key {
 		hgError(w, r, hgerrors.New(hgerrors.HGCommonInvalidParam))
 		return false
