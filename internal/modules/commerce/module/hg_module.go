@@ -93,6 +93,9 @@ func HGRegisterModules(manager *mysql.HGSQLManager, redis *hgredis.RedisService,
 		if err = simulation.HGConfigureSimPIN(redis.Client(), pinAuthority, os.Getenv("MLC_TRADE_PIN_PEPPER_HEX")); err != nil {
 			panic(err)
 		}
+		if err = simulation.HGConfigureSimAddressKey(os.Getenv("MLC_TRADE_ADDRESS_KEY_HEX")); err != nil {
+			panic(err)
+		}
 	}
 	var formal *commerce.HGFormalCheckout
 	if len(adapters) > 0 && config.IsCommerceFormalEnvironment() {

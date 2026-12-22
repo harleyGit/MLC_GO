@@ -1,0 +1,418 @@
+package commerce
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"math"
+	"strconv"
+	"time"
+
+	"MLC_GO/internal/modules/trade"
+	q "MLC_GO/internal/pkg/mysql/queries"
+	util "MLC_GO/internal/pkg/utils"
+	"MLC_GO/internal/response/hgerrors"
+)
+
+// HGConfigureSimAddressKey 只在启动期装配订单地址保护，密钥与 PIN pepper、IAM 秘密分离。
+func (s *HGSimTradeStore) HGConfigureSimAddressKey(keyHex string) error {
+	key, err := hex.DecodeString(keyHex)
+	if err != nil || len(key) != 32 {
+		return errors.New("隔离模拟交易要求独立的 32 字节地址保护密钥")
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return err
+	}
+	s.addressBox, err = cipher.NewGCMWithRandomNonce(block)
+	s.addressKey = key
+	return err
+}
+
+type hgSimAddress struct {
+	Name   string `json:"receiverName"`     // 已冻结的收件人姓名，仅授权详情解密。
+	Phone  string `json:"receiverPhone"`    // 已冻结的收件电话。
+	Region string `json:"region"`           // 已冻结的收件地区。
+	Detail string `json:"detailAddress"`    // 已冻结的详细地址。
+	Remark string `json:"remark,omitempty"` // 买家留下的有界配送备注，不进列表和通知。
+}
+
+type hgSimQuote struct {
+	trade.HGSimQuoteView              // 客户端可见的已核验报价。
+	skuCode              string       // 稳定库存键，在同商品跨内容修订保持不变。
+	productVersion       uint64       // 报价时内容版本，价格不变但属性变化时也重报。
+	address              hgSimAddress // 仅用于本次报价版本计算与成交快照。
+}
+
+func (s *HGSimTradeStore) hgSimPrivacyDigest(domain string, data []byte) []byte {
+	mac := hmac.New(sha256.New, s.addressKey)
+	_, _ = mac.Write([]byte(domain + "\x00"))
+	_, _ = mac.Write(data)
+	return mac.Sum(nil)
+}
+
+func (s *HGSimTradeStore) hgSimQuoteRead(ctx context.Context, db hgTemplateQuerier, buyer string, input trade.HGSimQuoteInput, lockAddress bool) (hgSimQuote, error) {
+	var quote hgSimQuote
+	var available, unit int64
+	var specs []byte
+	quote.HGSimQuoteInput, quote.Currency, quote.Simulation = input, trade.HGSimCurrency, true
+	err := db.QueryRowContext(ctx, q.HGSimQuoteCatalogSQL, input.SKUID, input.ProductID).Scan(
+		&quote.ShopID, &quote.Title, &quote.skuCode, &specs, &unit, &available, &quote.productVersion, &quote.PriceVersion, &quote.ServerNow)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && available < int64(input.Quantity) {
+		return quote, hgerrors.New(hgerrors.HGMallStockInsufficient)
+	}
+	if err != nil {
+		return quote, err
+	}
+	quote.Specs = specs
+	quote.Breakdown, err = trade.HGSimAmount(trade.HGSimCurrency, unit, input.Quantity, 0, 0)
+	if err != nil {
+		return quote, err
+	}
+	var owns int
+	err = db.QueryRowContext(ctx, q.HGCommerceOrderBuyerMerchantSQL, quote.ShopID, buyer).Scan(&owns)
+	if err == nil {
+		return quote, hgerrors.New(hgerrors.HGCommonForbidden)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return quote, err
+	}
+	addressSQL := q.HGSimOrderAddressSQL
+	if lockAddress {
+		addressSQL = q.HGSimOrderAddressLockSQL
+	}
+	err = db.QueryRowContext(ctx, addressSQL, input.AddressID, buyer, buyer).Scan(
+		&quote.address.Name, &quote.address.Phone, &quote.address.Region, &quote.address.Detail)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = hgerrors.New(hgerrors.HGCommonNotFound)
+	}
+	return quote, err
+}
+
+// HGQuoteSimOrder 核对本人地址和实时价格，保存一次性报价；报价成功不预占库存。
+func (s *HGSimTradeStore) HGQuoteSimOrder(ctx context.Context, buyer string, input trade.HGSimQuoteInput) (trade.HGSimQuoteView, error) {
+	if !s.acceptNew || s.addressBox == nil {
+		return trade.HGSimQuoteView{}, hgerrors.New(hgerrors.HGPaymentChannelUnavailable)
+	}
+	if buyer == "" || !hgID(input.ProductID) || !hgID(input.SKUID) || !hgID(input.AddressID) || input.Quantity < 1 || input.Quantity > trade.HGSimMaxQuantity {
+		return trade.HGSimQuoteView{}, hgerrors.New(hgerrors.HGCommonInvalidParam)
+	}
+	quote, err := s.hgSimQuoteRead(ctx, s.db, buyer, input, false)
+	if err != nil {
+		return trade.HGSimQuoteView{}, err
+	}
+	quote.ID = util.GenerateBusinessID("SIMQUOTE")
+	quote.ExpiresAt = quote.ServerNow.Add(5 * time.Minute)
+	address, _ := json.Marshal(quote.address)
+	_, err = s.db.ExecContext(ctx, q.HGSimQuoteInsertSQL, quote.ID, buyer, input.ProductID, input.SKUID, input.AddressID,
+		s.hgSimPrivacyDigest("quote-address", address), input.Quantity, quote.productVersion, quote.PriceVersion, quote.Breakdown.Payable, quote.ExpiresAt)
+	return quote.HGSimQuoteView, err
+}
+
+// HGCreateSimOrder 使用原请求幂等；同事务消费报价、预占库存、创建统一订单与唯一 READY 支付单。
+func (s *HGSimTradeStore) HGCreateSimOrder(ctx context.Context, buyer string, input trade.HGSimCreateInput) (trade.HGSimOrderView, error) {
+	if buyer == "" || !hgID(input.QuoteID) || !hgID(input.RequestID) || !hgText(input.Remark, 200, false) {
+		return trade.HGSimOrderView{}, hgerrors.New(hgerrors.HGCommonInvalidParam)
+	}
+	if s.addressBox == nil {
+		return trade.HGSimOrderView{}, hgerrors.New(hgerrors.HGPaymentChannelUnavailable)
+	}
+	hash := hgSimHash(input.QuoteID, hex.EncodeToString(s.hgSimPrivacyDigest("quote-remark", []byte(input.Remark))))
+	command := hgSimCommand{actor: buyer, operation: "create_order", key: input.RequestID, hash: hash}
+	order, payment := util.GenerateBusinessID("SIMORD"), util.GenerateBusinessID("SIMPAY")
+	err := s.hgTransact(ctx, func(tx *sql.Tx) error {
+		// 买家行先行串行化同主体请求，防止跨报价同键竞态或与物理删号交叉。
+		var user string
+		if err := tx.QueryRowContext(ctx, q.HGSimCardUserLockSQL, buyer, buyer).Scan(&user); err != nil {
+			return err
+		}
+		existing, found, err := hgSimReplayCommand(ctx, tx, command)
+		if err != nil || found {
+			order = existing
+			return err
+		}
+		if !s.acceptNew {
+			return hgerrors.New(hgerrors.HGPaymentChannelUnavailable)
+		}
+		return s.hgReserveSimOrder(ctx, tx, command, input, order, payment)
+	})
+	if err != nil {
+		return trade.HGSimOrderView{}, err
+	}
+	return s.HGSimOrder(ctx, buyer, order)
+}
+
+func (s *HGSimTradeStore) hgReserveSimOrder(ctx context.Context, tx *sql.Tx, command hgSimCommand, input trade.HGSimCreateInput, order, payment string) error {
+	var quoted trade.HGSimQuoteInput
+	var addressRevision []byte
+	var productVersion, priceVersion uint64
+	var amount int64
+	var expires time.Time
+	err := tx.QueryRowContext(ctx, q.HGSimQuoteLockSQL, input.QuoteID, command.actor).Scan(&quoted.ProductID, &quoted.SKUID, &quoted.AddressID,
+		&addressRevision, &quoted.Quantity, &productVersion, &priceVersion, &amount, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return hgerrors.New(hgerrors.HGCommonNotFound)
+	}
+	if err != nil {
+		return err
+	}
+	var exists int
+	err = tx.QueryRowContext(ctx, q.HGSimQuoteConsumedSQL, input.QuoteID).Scan(&exists)
+	if err == nil {
+		return hgerrors.New(hgerrors.HGCommonIdempotencyConflict)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	var product uint64
+	if err = tx.QueryRowContext(ctx, q.HGCommerceOrderProductLockSQL, quoted.ProductID).Scan(&product); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return hgerrors.New(hgerrors.HGMallPurchaseUnavailable)
+		}
+		return err
+	}
+	quote, err := s.hgSimQuoteRead(ctx, tx, command.actor, quoted, true)
+	if err != nil {
+		return err
+	}
+	if !expires.After(quote.ServerNow) {
+		return hgerrors.New(hgerrors.HGMallQuoteExpired)
+	}
+	quote.ID = input.QuoteID
+	address, _ := json.Marshal(quote.address)
+	if quote.productVersion != productVersion || quote.PriceVersion != priceVersion || quote.Breakdown.Payable != amount ||
+		!hmac.Equal(addressRevision, s.hgSimPrivacyDigest("quote-address", address)) {
+		return hgerrors.New(hgerrors.HGMallQuoteChanged)
+	}
+	if err = hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceStockReserveSQL, quoted.Quantity, quoted.Quantity, quoted.ProductID, quote.skuCode, quoted.Quantity)); err != nil {
+		if errors.Is(err, ErrHGConflict) {
+			return hgerrors.New(hgerrors.HGMallStockInsufficient)
+		}
+		return err
+	}
+	quote.address.Remark = input.Remark
+	address, _ = json.Marshal(quote.address)
+	box := s.addressBox.Seal([]byte{1}, nil, address, []byte(order))
+	if err = hgSimInsertOrder(ctx, tx, command, quote, order, payment, box); err != nil {
+		return err
+	}
+	if err = hgSimSaveCommand(ctx, tx, command, order); err != nil {
+		return err
+	}
+	return s.hgRecordChange(ctx, tx, hgSimChange{order: order, version: 1, action: "order.created", actor: command.actor, request: command.key, to: trade.HGSimPendingPayment})
+}
+
+func hgSimInsertOrder(ctx context.Context, tx *sql.Tx, command hgSimCommand, quote hgSimQuote, order, payment string, box []byte) error {
+	expiry := quote.ServerNow.Add(15 * time.Minute)
+	// 给复用事实表的用户级唯一键加域前缀，避免旧商城及钱包相同客户端请求 ID 冲突。
+	keyHash := hgSimHash("virtual_card_order", command.key)
+	key := "SIM_" + hex.EncodeToString(keyHash[:28])
+	b := quote.Breakdown
+	if _, err := tx.ExecContext(ctx, q.HGCommerceTradeCreateSQL, order, command.actor, key, hex.EncodeToString(command.hash[:]),
+		"PRODUCT", quote.Title, b.Subtotal, b.Discount, b.Payable, expiry); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, q.HGCommerceTradeItemSQL, util.GenerateBusinessID("COMITEM"), order, command.actor,
+		quote.ProductID, quote.SKUID, quote.Title, quote.skuCode, quote.Quantity, b.Unit, b.Subtotal); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, q.HGCommerceOrderCreateSQL, order, command.actor, quote.ShopID, quote.ProductID, quote.skuCode, quote.SKUID, quote.Title,
+		quote.Specs, quote.Quantity, b.Unit, b.Payable, key, command.hash[:], quote.AddressID, "", "", "", expiry, b.Discount, ""); err != nil {
+		return err
+	}
+	if err := hgExactlyOne(tx.ExecContext(ctx, q.HGSimSetModeSQL, order)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, q.HGCommerceReservationCreateSQL, util.GenerateBusinessID("COMRES"), order, quote.ProductID, quote.skuCode, quote.Quantity); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, q.HGSimPaymentInsertSQL, payment, order, command.actor, payment, hex.EncodeToString(command.hash[:]), b.Payable, expiry); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, q.HGSimOrderInsertSQL, order, quote.ID, payment, box)
+	return err
+}
+
+type hgSimOrderRow struct {
+	trade.HGSimOrderView        // 仅对授权主体转为公开响应。
+	id                   uint64 // commerce_order 内部游标，不按 JS Number 序列化。
+	owner                string // 订单权威买家业务 ID。
+	skuCode              string // 成交库存行的稳定编码。
+	paymentStatus        uint8  // 统一 payment_order 当前状态。
+}
+
+func hgSimScanOrder(row interface{ Scan(...any) error }) (hgSimOrderRow, error) {
+	var v hgSimOrderRow
+	var specs []byte
+	err := row.Scan(&v.id, &v.OrderID, &v.PaymentID, &v.owner, &v.ShopID, &v.ProductID, &v.SKUID, &v.skuCode, &v.Title,
+		&specs, &v.Quantity, &v.AmountMinor, &v.Status, &v.paymentStatus, &v.Version, &v.CloseReason, &v.CreatedAt, &v.PayDeadline, &v.ServerNow)
+	v.Specs, v.Currency, v.Simulation = specs, trade.HGSimCurrency, true
+	v.SettlementStatus = trade.HGSimNotEligible
+	v.AllowedActions = []string{}
+	switch v.paymentStatus {
+	case 1:
+		v.PaymentStatus = trade.HGSimReady
+		v.AllowedActions = append(v.AllowedActions, "cancel")
+	case 2:
+		v.PaymentStatus = trade.HGSimPaid
+	case 4:
+		v.PaymentStatus = trade.HGSimClosed
+	}
+	return v, err
+}
+
+func hgSimOrderRowByID(ctx context.Context, db hgTemplateQuerier, id string) (hgSimOrderRow, error) {
+	row, err := hgSimScanOrder(db.QueryRowContext(ctx, q.HGSimOrderDetailSQL, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		err = hgerrors.New(hgerrors.HGMallOrderNotFound)
+	}
+	return row, err
+}
+
+func hgSimLockOrder(ctx context.Context, tx *sql.Tx, buyer, id string) (hgSimOrderRow, error) {
+	var owner string
+	if err := tx.QueryRowContext(ctx, q.HGSimOrderLockSQL, id).Scan(&owner); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			err = hgerrors.New(hgerrors.HGMallOrderNotFound)
+		}
+		return hgSimOrderRow{}, err
+	}
+	if buyer != "" && buyer != owner {
+		return hgSimOrderRow{}, hgerrors.New(hgerrors.HGMallOrderNotFound)
+	}
+	return hgSimOrderRowByID(ctx, tx, id)
+}
+
+// HGSimOrder 只读取当前买家的模拟订单事实及可执行动作。
+func (s *HGSimTradeStore) HGSimOrder(ctx context.Context, buyer, id string) (trade.HGSimOrderView, error) {
+	row, err := hgSimScanOrder(s.db.QueryRowContext(ctx, q.HGSimOwnerOrderSQL, id, buyer, buyer))
+	if errors.Is(err, sql.ErrNoRows) {
+		err = hgerrors.New(hgerrors.HGMallOrderNotFound)
+	}
+	if err != nil {
+		return trade.HGSimOrderView{}, err
+	}
+	if err = trade.HGSimRequireOwner(buyer, row.owner); err != nil {
+		return trade.HGSimOrderView{}, err
+	}
+	return row.HGSimOrderView, nil
+}
+
+type hgSimOrderPage struct {
+	Items      []trade.HGSimOrderView `json:"items"`      // 本人最多 50 个模拟订单摘要。
+	NextCursor string                 `json:"nextCursor"` // 下一页有界游标；空表示结束。
+}
+
+func (s *HGSimTradeStore) hgSimOrders(ctx context.Context, buyer, cursor string) (hgSimOrderPage, error) {
+	page := hgSimOrderPage{Items: make([]trade.HGSimOrderView, 0, 50)}
+	limit := uint64(math.MaxUint64)
+	if cursor != "" {
+		var err error
+		limit, err = strconv.ParseUint(cursor, 10, 64)
+		if err != nil || limit == 0 {
+			return page, hgerrors.New(hgerrors.HGCommonInvalidParam)
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, q.HGSimBuyerOrderPageSQL, buyer, buyer, limit)
+	if err != nil {
+		return page, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		row, err := hgSimScanOrder(rows)
+		if err != nil {
+			return page, err
+		}
+		if len(page.Items) == 50 {
+			page.NextCursor = strconv.FormatUint(row.id, 10)
+			break
+		}
+		page.Items = append(page.Items, row.HGSimOrderView)
+	}
+	return page, rows.Err()
+}
+
+func (s *HGSimTradeStore) hgSimOrderByRequest(ctx context.Context, buyer, request string) (trade.HGSimOrderView, error) {
+	var hash []byte
+	var order string
+	err := s.db.QueryRowContext(ctx, q.HGSimCommandReadSQL, buyer, "create_order", request).Scan(&hash, &order)
+	if errors.Is(err, sql.ErrNoRows) {
+		return trade.HGSimOrderView{}, hgerrors.New(hgerrors.HGMallOrderNotFound)
+	}
+	if err != nil {
+		return trade.HGSimOrderView{}, err
+	}
+	return s.HGSimOrder(ctx, buyer, order)
+}
+
+func (s *HGSimTradeStore) hgSimReadAddress(ctx context.Context, buyer, id string) (hgSimAddress, error) {
+	var box []byte
+	if err := s.db.QueryRowContext(ctx, q.HGSimAddressBoxSQL, id, buyer, buyer).Scan(&box); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			err = hgerrors.New(hgerrors.HGMallOrderNotFound)
+		}
+		return hgSimAddress{}, err
+	}
+	if s.addressBox == nil || len(box) < 2 || box[0] != 1 {
+		return hgSimAddress{}, hgerrors.New(hgerrors.HGCommonUnavailable)
+	}
+	raw, err := s.addressBox.Open(nil, nil, box[1:], []byte(id))
+	if err != nil {
+		return hgSimAddress{}, err
+	}
+	var address hgSimAddress
+	err = json.Unmarshal(raw, &address)
+	return address, err
+}
+
+// HGCancelSimOrder 仅关闭本人未付款单；重复取消沿用原终态，关单与支付竞争同一订单行。
+func (s *HGSimTradeStore) HGCancelSimOrder(ctx context.Context, buyer, id string) (trade.HGSimOrderView, error) {
+	if buyer == "" || !hgID(id) {
+		return trade.HGSimOrderView{}, hgerrors.New(hgerrors.HGCommonInvalidParam)
+	}
+	if err := s.hgCloseSimOrder(ctx, buyer, id, false); err != nil {
+		return trade.HGSimOrderView{}, err
+	}
+	return s.HGSimOrder(ctx, buyer, id)
+}
+
+func (s *HGSimTradeStore) hgCloseSimOrder(ctx context.Context, buyer, id string, expired bool) error {
+	return s.hgTransact(ctx, func(tx *sql.Tx) error {
+		row, err := hgSimLockOrder(ctx, tx, buyer, id)
+		if err != nil || row.Status == trade.HGSimClosed {
+			return err
+		}
+		if row.paymentStatus != 1 || !trade.HGSimCanTransition(trade.HGSimOrders, row.Status, trade.HGSimClosed) ||
+			expired && row.PayDeadline.After(row.ServerNow) {
+			return hgerrors.New(hgerrors.HGMallOrderStatusConflict)
+		}
+		for _, update := range []struct {
+			sql  string
+			args []any
+		}{
+			{q.HGSimClosePaymentSQL, []any{row.PaymentID}},
+			{q.HGCommerceReservationReleaseSQL, []any{id}},
+			{q.HGCommerceStockReleaseSQL, []any{row.Quantity, row.Quantity, row.ProductID, row.skuCode, row.Quantity}},
+			{q.HGCommerceOrderCloseSQL, []any{id}},
+			{q.HGCommerceTradeCloseSQL, []any{id}},
+		} {
+			if err = hgExactlyOne(tx.ExecContext(ctx, update.sql, update.args...)); err != nil {
+				return err
+			}
+		}
+		reason, actor := "CANCELLED", buyer
+		if expired {
+			reason, actor = "EXPIRED", "system:trade"
+		}
+		if err = hgExactlyOne(tx.ExecContext(ctx, q.HGSimOrderStateSQL, trade.HGSimClosed, reason, id, row.Version, row.Status)); err != nil {
+			return err
+		}
+		return s.hgRecordChange(ctx, tx, hgSimChange{order: id, version: row.Version + 1, action: "order.closed", actor: actor, from: row.Status, to: trade.HGSimClosed})
+	})
+}

@@ -1,10 +1,10 @@
 # MLC 商城交易履约 · 实施状态
 
-更新日期：2026-12-22。当前 **T00–T04 `DONE`，T05 `TODO`**。依据和计划见 [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md)，已实现接口见 [API.md](API.md)。
+更新日期：2026-12-22。当前 **T00–T05 `DONE`，T06 `TODO`**。依据和计划见 [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md)，已实现接口见 [API.md](API.md)。
 
 ## 续作坐标
 
-- MLC_GO：`/Users/ganghuang/HGFiles/GitHub/GoProject/src/MLC_GO`，`develop`，审计基线 `4016544`。T00 变更为本目录两份文档及 `internal/modules/wallet/{repository,service}/hg_wallet_test.go`，未提交。
+- MLC_GO：`/Users/ganghuang/HGFiles/GitHub/GoProject/src/MLC_GO`，`develop`，审计基线 `4016544`。T00 变更为本目录两份文档及 `internal/modules/wallet/{repository,service}/hg_wallet_test.go`，随 T00–T04 一并本地提交。
 - MLC_React：`/Users/ganghuang/HGFiles/GitHub/MLC_React`，`master`，审计基线 `5f6f63f`。未改动。
 - 输入：`/Users/ganghuang/Downloads/MLC-Trade-AI-Implementation-Tasks.md`、`/Users/ganghuang/Downloads/MLC-Trade-Fulfillment-TechSpec.md`、`/Users/ganghuang/Downloads/MLC-Trade-PC-Prototype.html`。先读两仓库 `AGENTS.md` 与本记录，然后核对两仓库 `git status --short --branch`、`git diff` 和 `git diff --cached`。未跟踪的两份文档也需核对。
 - T00 无新增 migration、API、权限或上线变更。已有 `000001`–`000119` 仅应用于一次性本机隔离库，已验证 `119 dirty=false`。
@@ -48,12 +48,12 @@ node --test src/api/hg_sign_path.test.js src/modules/pages/user/address/hg_addre
 
 | 任务 | 状态 | 门禁/验证记录 |
 | --- | --- | --- |
-| T00 工程审计 | DONE | 钱包夹具修正后回归通过；真实 MySQL/Redis/Kafka 基线通过，未经提交。 |
+| T00 工程审计 | DONE | 钱包夹具修正后回归通过；真实 MySQL/Redis/Kafka 基线通过。 |
 | T01 契约与状态机 | DONE | 金额、溢出、状态、归属、签收及 `debug/pre/prod` 隔离模式表驱动测试通过。权限迁移与线上字典兼容检查通过，真实 MySQL/Redis 的既有 Commerce 与入口回归通过。 |
 | T02 迁移、仓储、幂等、Outbox | DONE | 隔离 schema、MySQL 回滚、命令重放、事务 Outbox/Inbox、历史链路回归已测试。 |
 | T03 虚拟银行和复式账本 | DONE | 已实现隔离卡、账户、复式分录、本人流水及通常入口；真实并发发放及回归通过。 |
 | T04 PIN 与交易挑战 | DONE | PIN、IAM 强验证、挑战签发及事务内复核已实现；单测和真实 MySQL/Redis 定向验收通过。 |
-| T05 订单报价、SKU 库存 | TODO | 依赖就绪。 |
+| T05 订单报价、SKU 库存 | DONE | `TestHGSimQuoteReplayCancelMySQL`、`TestHGSimInventoryConcurrencyMySQL` 在 MySQL 8.4 `-race` 通过：改价和地址变化拒绝、同报价/同请求幂等、旧模式及其他买家隔离、取消只释放一次。1000 请求竞争 100 件库存：100 成功、900 售罄、库存 `0/100/0`（可售/预占/成交）。 |
 | T06 支付、关单原子仲裁 | TODO | 等待 T03、T04、T05。 |
 | T07 订单与实时投影 | TODO | 等待 T02、T06。 |
 | T08 商家履约和物流适配 | TODO | 等待 T06、T07。 |
@@ -70,4 +70,4 @@ node --test src/api/hg_sign_path.test.js src/modules/pages/user/address/hg_addre
 
 1. T00 基线使用当前会话新建的 `mlc-trade.bpKsiz` 临时环境：MySQL `127.0.0.1:43376`、Redis `127.0.0.1:46379`、Kafka `127.0.0.1:49092`（`mlc-trade-kafka-bpksiz`）。后续先验证实际监听及迁移版本再复用，仅通过本次隔离配置；连接配置及日志留系统临时目录。
 2. T00 真集成命令使用 `SERVER_ENV=debug MLC_COMMERCE_INTEGRATION=1 MLC_COMMERCE_TEST_CONFIG_DIR=<隔离目录>/config`，附 `MLC_COMMERCE_TEST_REDIS_ADDR=127.0.0.1:46379` 跑 `TestHG(CommerceDebugLifecycle|FormalCheckoutMySQL|MemberCartAndPaidEntitlement|CommerceAttributeHTTPMySQL|PublishedTemplateCacheRedisMySQL)`，附 `MLC_COMMERCE_TEST_KAFKA_ADDR=127.0.0.1:49092` 跑 `TestHGGovernanceOutboxInboxMySQL`。旧 CNY 用例在版本 62 时从隔离目录的镜像包路径执行编译好的测试二进制；其硬编码相对配置只解析到临时目录。
-3. 继续 T05：使用既有商品/地址、统一订单、库存与支付单，增加持久化报价、同事务预占、加密快照和本人查询；真实验证改价/越权、同报价/同请求重放及库存并发。
+3. 继续 T06：把一次性挑战、支付、卡→担保账本、预占确认和首个履约状态放到同一短事务；实现查证原尝试与过期关单任务，验证余额、竞态和未知提交恢复。

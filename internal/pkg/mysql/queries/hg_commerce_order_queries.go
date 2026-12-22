@@ -10,7 +10,8 @@ const (
 		WHERE s.product_id=? AND s.content_version=? ORDER BY s.sku_code
 		ON DUPLICATE KEY UPDATE commerce_inventory.product_id=commerce_inventory.product_id`
 	// 报价只读取发布版本及权威库存；唯一 sku_id / product_id、商家唯一键和类目主键约束连接成本。
-	HGCommerceOrderQuoteSQL = `SELECT p.merchant_id,v.title,s.sku_code,s.specs_json,COALESCE(o.price_cent,s.price_cent),COALESCE(i.available,0)
+	HGCommerceOrderQuoteSQL     = `SELECT p.merchant_id,v.title,s.sku_code,s.specs_json,COALESCE(o.price_cent,s.price_cent),COALESCE(i.available,0)` + hgCommercePhysicalQuoteFrom
+	hgCommercePhysicalQuoteFrom = `
 		FROM commerce_product p JOIN mall_merchant m ON m.merchant_id=p.merchant_id AND m.status=1
 		JOIN commerce_category c ON c.id=p.category_id AND c.status=1 AND c.regulated=0
 		JOIN commerce_product_version v ON v.product_id=p.product_id AND v.content_version=p.published_version AND v.product_type='PHYSICAL'
@@ -21,7 +22,7 @@ const (
 	// 单订单只读本人已登记地址，快照在相同事务内写入；地址若被删除则创建失败。
 	HGCommerceOrderAddressSQL       = `SELECT receiver_name,receiver_phone,region,detail_address FROM user_addresses WHERE address_id=? AND user_id=?`
 	HGCommerceOrderBuyerMerchantSQL = `SELECT 1 FROM mall_merchant WHERE merchant_id=? AND user_id=? LIMIT 1`
-	HGCommerceOrderReplaySQL        = `SELECT trade_order_id,request_hash FROM commerce_order WHERE user_id=? AND request_id=?`
+	HGCommerceOrderReplaySQL        = `SELECT trade_order_id,request_hash FROM commerce_order WHERE user_id=? AND request_id=? AND checkout_mode IN (0,1)`
 	HGCommerceOrderProductLockSQL   = `SELECT id FROM commerce_product WHERE product_id=? AND sale_status='ON_SHELF' FOR UPDATE`
 	// 唯一 (product_id,sku_code) 条件更新杜绝超卖；库存行锁不会跨 SKU 扩散，售罄返回冲突。
 	HGCommerceStockReserveSQL   = `UPDATE commerce_inventory SET available=available-?,reserved=reserved+?,version=version+1 WHERE product_id=? AND sku_code=? AND available>=?`
@@ -35,8 +36,9 @@ const (
 	HGCommerceTradeItemSQL         = `INSERT INTO trade_order_item(order_item_id,trade_order_id,line_no,user_id,product_id,sku_id,product_title,sku_title,quantity,unit_amount,total_amount) VALUES(?,?,1,?,?,?,?,?,?,?,?)`
 	HGCommerceOrderCreateSQL       = `INSERT INTO commerce_order(trade_order_id,user_id,merchant_id,product_id,sku_code,sku_id,title,specs_json,quantity,unit_price_cent,total_cent,request_id,request_hash,address_id,receiver_name,receiver_phone,receiver_address,expire_at,discount_cent,membership_grant_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,''))`
 	HGCommerceReservationCreateSQL = `INSERT INTO commerce_inventory_reservation(reservation_id,trade_order_id,product_id,sku_code,quantity) VALUES(?,?,?,?,?)`
-	HGCommerceOrderOwnerSQL        = `SELECT id,trade_order_id,user_id,merchant_id,product_id,sku_id,sku_code,title,specs_json,quantity,unit_price_cent,total_cent,status,expire_at,address_id,receiver_name,receiver_phone,receiver_address,carrier,tracking_number FROM commerce_order WHERE trade_order_id=? AND user_id=?`
-	HGCommerceDebugOrderOwnerSQL   = HGCommerceOrderOwnerSQL + ` AND checkout_mode=0`
+	hgCommerceOrderOwnerSQL        = `SELECT id,trade_order_id,user_id,merchant_id,product_id,sku_id,sku_code,title,specs_json,quantity,unit_price_cent,total_cent,status,expire_at,address_id,receiver_name,receiver_phone,receiver_address,carrier,tracking_number FROM commerce_order WHERE trade_order_id=? AND user_id=?`
+	HGCommerceOrderOwnerSQL        = hgCommerceOrderOwnerSQL + ` AND checkout_mode IN (0,1)`
+	HGCommerceDebugOrderOwnerSQL   = hgCommerceOrderOwnerSQL + ` AND checkout_mode=0`
 	hgCommerceOrderBuyerPageSQL    = `SELECT id,trade_order_id,user_id,merchant_id,product_id,sku_id,sku_code,title,specs_json,quantity,unit_price_cent,total_cent,status,expire_at FROM commerce_order WHERE user_id=? AND id<? AND checkout_mode=`
 	HGCommerceOrderBuyerPageSQL    = hgCommerceOrderBuyerPageSQL + `0 ORDER BY id DESC LIMIT 21`
 	HGCommerceFormalBuyerPageSQL   = hgCommerceOrderBuyerPageSQL + `1 ORDER BY id DESC LIMIT 21`

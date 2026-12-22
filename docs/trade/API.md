@@ -11,5 +11,10 @@
 | `GET /bank/pin` | 无 | 本人 `enrolled` 与 `version`，没有 PIN 或摘要。 |
 | `POST /bank/pin/enroll`、`POST /bank/pin/reset` | `currentPassword`、`mfaCode`、`newPin` | 复核登录凭证，消费本人 MFA，设置六位模拟 PIN。重置推进版本，使旧挑战失效。 |
 | `POST /payments/challenges` | `paymentId`、`cardId` | 本人授权挑战，绑定会话、金额、币种、订单和 PIN 版本；120 秒内使用，且不晚于付款截止。 |
+| `POST /quotes` | `productId`、`skuId`、`addressId`、`quantity` | 权威分项金额 `breakdown`、`quoteId`、两次校验用的 `priceVersion` 与截止时间；有效期五分钟。 |
+| `POST /orders` | `quoteId`、`requestId`、可选 `remark`；若提供 `Idempotency-Key` 须与 `requestId` 相同 | 单次消费报价、预占库存，并返回 `orderId`、`paymentId`、`payDeadline` 与 `PENDING_PAYMENT`。价或地址变化返回 409，须重报。 |
+| `GET /orders`、`GET /orders/detail` | `cursor` 或 `orderId` | 本人列表最多 50 条，详情额外包含本人收货快照。 |
+| `GET /order-requests` | `requestId` | 查询本人已提交的原订单结果。 |
+| `POST /orders/cancel` | `orderId` | 仅本人未付单可以关闭并释放预占；同订单重复关闭返回原结果。 |
 
 旧 Commerce、M 币和钱包 API 保留原签名与响应语义。PIN 和动态码只出现在有界请求正文，不能写日志、URL 或持久化请求摘要。错误码增量见 [`../error-codes.v3.delta.json`](../error-codes.v3.delta.json)。

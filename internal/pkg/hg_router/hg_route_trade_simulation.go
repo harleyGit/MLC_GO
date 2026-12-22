@@ -10,12 +10,15 @@ import (
 func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
 	var capabilities, activate, card, ledger http.HandlerFunc
 	var pin, enrollPIN, resetPIN, challenge http.HandlerFunc
+	var quote, create, orders, detail, byRequest, cancel http.HandlerFunc
 	if h != nil {
 		if !h.HGHasSimTrade() {
 			return nil
 		}
 		capabilities, activate, card, ledger = h.HGSimCapabilities, h.HGSimCardActivate, h.HGSimCardRead, h.HGSimCardLedger
 		pin, enrollPIN, resetPIN, challenge = h.HGSimPINRead, h.HGSimPINEnroll, h.HGSimPINReset, h.HGSimIssueChallenge
+		quote, create, orders, detail, byRequest, cancel = h.HGSimQuoteOrder, h.HGSimCreateOrder, h.HGSimOrders,
+			h.HGSimOrderDetail, h.HGSimOrderRequest, h.HGSimCancelOrder
 	} else {
 		cfg, err := config.HGLoadTradeSimulationConfig()
 		if err != nil || !cfg.Isolated() {
@@ -31,5 +34,11 @@ func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/bank/pin/enroll", true, "强验证后设置模拟 PIN", enrollPIN),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/bank/pin/reset", true, "强验证后重置模拟 PIN", resetPIN),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/payments/challenges", true, "本人模拟支付单次交易授权", challenge),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/quotes", true, "报价并核对本人地址", quote),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/orders", true, "消费一次性报价并预占库存", create),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/orders", true, "本人模拟订单列表", orders),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/orders/detail", true, "本人模拟订单及收货快照", detail),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/order-requests", true, "查询本人建单请求结果", byRequest),
+		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/orders/cancel", true, "关闭本人未支付模拟订单", cancel),
 	}
 }

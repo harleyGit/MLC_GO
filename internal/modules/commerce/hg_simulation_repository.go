@@ -3,6 +3,7 @@ package commerce
 import (
 	"bytes"
 	"context"
+	"crypto/cipher"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -22,10 +23,12 @@ import (
 
 // HGSimTradeStore 编排独占 MySQL 上的人民币虚拟卡交易，复用既有库存和 Outbox。
 type HGSimTradeStore struct {
-	db        *sql.DB            // 已验证部署登记的同实例主库，仅经事务写权威事实。
-	outbox    *outbox.Repository // 复用事务 Outbox，topic 由隔离部署装配。
-	acceptNew bool               // 启动期接收新承诺开关；维护模式仍处理已有交易。
-	pin       *hgSimPINSecurity  // 启动时装配的 PIN、IAM 和限流，缺失时拒绝授权。
+	db         *sql.DB            // 已验证部署登记的同实例主库，仅经事务写权威事实。
+	outbox     *outbox.Repository // 复用事务 Outbox，topic 由隔离部署装配。
+	acceptNew  bool               // 启动期接收新承诺开关；维护模式仍处理已有交易。
+	pin        *hgSimPINSecurity  // 启动时装配的 PIN、IAM 和限流，缺失时拒绝授权。
+	addressBox cipher.AEAD        // 加密服务端已核对的订单地址和配送备注。
+	addressKey []byte             // 对报价中的地址身份做带密钥校验；不写入数据库。
 }
 
 const hgSimSchemaVersion = 124 // 装配已实现模拟入口所需的数据版本。

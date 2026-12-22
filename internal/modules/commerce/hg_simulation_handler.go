@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 
+	"MLC_GO/internal/modules/trade"
 	user "MLC_GO/internal/modules/user/middleware"
 	auth "MLC_GO/internal/modules/user/service"
 	resp "MLC_GO/internal/response"
@@ -132,4 +133,94 @@ func (h *HGHandler) HGSimIssueChallenge(w http.ResponseWriter, r *http.Request) 
 	defer cancel()
 	challenge, err := h.simulation.hgCreateSimChallenge(ctx, actor, input)
 	hgCheckoutResult(w, r, challenge, err)
+}
+
+// HGSimQuoteOrder 返回服务端报价，验证本人地址和 SKU 可售性。
+func (h *HGHandler) HGSimQuoteOrder(w http.ResponseWriter, r *http.Request) {
+	buyer, ok := h.hgSimUser(w, r)
+	var input trade.HGSimQuoteInput
+	if !ok || !hgDecodeLimit(w, r, &input, 2<<10) {
+		return
+	}
+	ctx, cancel := hgContext(r)
+	defer cancel()
+	view, err := h.simulation.HGQuoteSimOrder(ctx, buyer, input)
+	hgCheckoutResult(w, r, view, err)
+}
+
+// HGSimCreateOrder 消费一次报价及本次请求 ID，成功后返回唯一的订单与支付单。
+func (h *HGHandler) HGSimCreateOrder(w http.ResponseWriter, r *http.Request) {
+	buyer, ok := h.hgSimUser(w, r)
+	var input trade.HGSimCreateInput
+	if !ok || !hgDecodeLimit(w, r, &input, 4<<10) {
+		return
+	}
+	if key := r.Header.Get("Idempotency-Key"); key != "" && key != input.RequestID {
+		hgError(w, r, ErrHGInvalid)
+		return
+	}
+	ctx, cancel := hgContext(r)
+	defer cancel()
+	view, err := h.simulation.HGCreateSimOrder(ctx, buyer, input)
+	hgCheckoutResult(w, r, view, err)
+}
+
+// HGSimOrders 查询当前买家的有界列表。
+func (h *HGHandler) HGSimOrders(w http.ResponseWriter, r *http.Request) {
+	buyer, ok := h.hgSimUser(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := hgContext(r)
+	defer cancel()
+	page, err := h.simulation.hgSimOrders(ctx, buyer, r.URL.Query().Get("cursor"))
+	hgCheckoutResult(w, r, page, err)
+}
+
+// HGSimOrderDetail 返回当前买家权威订单与本人加密收货快照。
+func (h *HGHandler) HGSimOrderDetail(w http.ResponseWriter, r *http.Request) {
+	buyer, ok := h.hgSimUser(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := hgContext(r)
+	defer cancel()
+	id := r.URL.Query().Get("orderId")
+	view, err := h.simulation.HGSimOrder(ctx, buyer, id)
+	if err != nil {
+		hgError(w, r, err)
+		return
+	}
+	address, err := h.simulation.hgSimReadAddress(ctx, buyer, id)
+	hgCheckoutResult(w, r, struct {
+		trade.HGSimOrderView              // 订单快照及权威版本。
+		Address              hgSimAddress `json:"address"` // 仅本人详情返回的收货快照。
+	}{view, address}, err)
+}
+
+// HGSimOrderRequest 查询同一买家建单请求已提交的权威结果。
+func (h *HGHandler) HGSimOrderRequest(w http.ResponseWriter, r *http.Request) {
+	buyer, ok := h.hgSimUser(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := hgContext(r)
+	defer cancel()
+	view, err := h.simulation.hgSimOrderByRequest(ctx, buyer, r.URL.Query().Get("requestId"))
+	hgCheckoutResult(w, r, view, err)
+}
+
+// HGSimCancelOrder 仅关闭尚未支付的本人订单并归还一次库存。
+func (h *HGHandler) HGSimCancelOrder(w http.ResponseWriter, r *http.Request) {
+	buyer, ok := h.hgSimUser(w, r)
+	var input struct {
+		OrderID string `json:"orderId"` // 仅允许当前买家的模拟订单。
+	}
+	if !ok || !hgDecodeLimit(w, r, &input, 1024) {
+		return
+	}
+	ctx, cancel := hgContext(r)
+	defer cancel()
+	view, err := h.simulation.HGCancelSimOrder(ctx, buyer, input.OrderID)
+	hgCheckoutResult(w, r, view, err)
 }

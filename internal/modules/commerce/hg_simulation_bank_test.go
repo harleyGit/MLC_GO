@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,6 +33,9 @@ func hgSimTestStore(t *testing.T, db *sql.DB, ctx context.Context) *HGSimTradeSt
 		DeploymentID: deployment, Environment: cfg.EnvDebug, AcceptNew: true,
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.HGConfigureSimAddressKey(strings.Repeat("ac", 32)); err != nil {
 		t.Fatal(err)
 	}
 	return store
