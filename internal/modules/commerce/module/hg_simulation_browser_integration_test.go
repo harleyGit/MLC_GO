@@ -66,6 +66,15 @@ func hgSimBrowserHTTPMySQL(t *testing.T, staff bool) {
 	if err := config.LoadConfig("debug"); err != nil {
 		t.Fatal(err)
 	}
+	if !staff {
+		storage, err := config.GetVideoCommentConfig()
+		if err != nil || storage.Storage.Type != "local" {
+			t.Fatalf("维护演练要求完整配置及本地对象存储：%v", err)
+		}
+		if _, _, err := config.GetKafkaConfig(); err != nil {
+			t.Fatalf("维护演练要求有效的独占 Kafka 配置：%v", err)
+		}
+	}
 	cfg, err := config.GetMySQLConfig()
 	hgRedisAddr := os.Getenv("MLC_COMMERCE_TEST_REDIS_ADDR")
 	host, port, split := net.SplitHostPort(hgRedisAddr)
@@ -124,13 +133,13 @@ func hgSimBrowserHTTPMySQL(t *testing.T, staff bool) {
 	}
 	t.Setenv("MLC_IAM_MFA_KEY_HEX", hgKey())
 	authority := iam.NewHGService(iam.NewHGRepository(db).WithHGPermissionCache(hgredis.HGNewRedisServiceWithClient(client)))
-	if err = store.HGConfigureSimPIN(client, authority, hgKey()); err != nil {
+	pinPepper, addressKey, logisticsKey := hgKey(), hgKey(), hgKey()
+	if err = store.HGConfigureSimPIN(client, authority, pinPepper); err != nil {
 		t.Fatal(err)
 	}
-	if err = store.HGConfigureSimAddressKey(hgKey()); err != nil {
+	if err = store.HGConfigureSimAddressKey(addressKey); err != nil {
 		t.Fatal(err)
 	}
-	logisticsKey := hgKey()
 	if err = store.HGConfigureSimLogisticsKey(logisticsKey); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +157,8 @@ func hgSimBrowserHTTPMySQL(t *testing.T, staff bool) {
 	hgWrite(q.HGCommerceOfferInsertSQL, product, "BLACK", 599900, nil, false)
 	hgWrite(q.HGCommerceFixtureStockSQL, product)
 	hgWrite(q.HGCommerceProjectionRefreshSQL, product)
-	hgWrite(q.HGCommerceFixtureAddressSQL, util.GenerateBusinessID("BROWSERADDR"), buyer, "隔离收件人", "00000000000", "隔离", "test", "test", "本机验收地址")
+	address := util.GenerateBusinessID("BROWSERADDR")
+	hgWrite(q.HGCommerceFixtureAddressSQL, address, buyer, "隔离收件人", "00000000000", "隔离", "test", "test", "本机验收地址")
 
 	hgFactor, _, err := authority.HGEnrollOwnMFA(ctx, buyer, password)
 	if err != nil {
@@ -321,7 +331,17 @@ func hgSimBrowserHTTPMySQL(t *testing.T, staff bool) {
 	}
 	if staff {
 		hgVerifyBrowserSettlement(t, ctx, db, *hgPayment, buyer)
+		return
 	}
+	actors := hgBrowserStaffFixture(t, ctx, db, client, authority, seller, shop)
+	t.Setenv("MLC_TRADE_SIMULATION_ID", hgDeployment)
+	t.Setenv("MLC_TRADE_PIN_PEPPER_HEX", pinPepper)
+	t.Setenv("MLC_TRADE_ADDRESS_KEY_HEX", addressKey)
+	t.Setenv("MLC_TRADE_LOGISTICS_KEY_HEX", logisticsKey)
+	hgExerciseSimMaintenanceHTTP(t, ctx, db, client, hgBrowserMaintenanceFixture{
+		buyer: buyer, buyerJWT: session.AccessToken, sellerJWT: actors.Seller, opsJWT: actors.Approver.Token,
+		payment: *hgPayment, shop: shop, product: product, sku: sku, address: address, card: card.ID,
+	})
 }
 
 type hgBrowserOpsSession struct {
@@ -411,7 +431,7 @@ func hgBrowserStaffFixture(t *testing.T, ctx context.Context, db *sql.DB, client
 	return hgBrowserStaffSessions{Seller: hgIssue(seller),
 		Requester: hgAdmin(permission.HGSimBankRead, permission.HGSimBankAdjustRequest, permission.HGSimBankAdjustApprove,
 			permission.HGSimTradeCarrierWrite),
-		Approver: hgAdmin(permission.HGSimBankRead, permission.HGSimBankAdjustApprove)}
+		Approver: hgAdmin(permission.HGSimBankRead, permission.HGSimBankAdjustApprove, permission.HGSimTradeOpsRead)}
 }
 
 // hgVerifyBrowserSettlement 从支付对应订单点查结算分录及账户，不以内存页面状态代替守恒校验。

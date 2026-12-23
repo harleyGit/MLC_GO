@@ -62,6 +62,13 @@ func TestHGSimTradeRepositoryMySQL(t *testing.T) {
 	if _, err := HGNewSimTradeStore(ctx, db, "trade-repo-test", mismatched); err == nil {
 		t.Fatal("不允许用 debug 库启用 prod 模拟进程")
 	}
+	// 限为一个连接，非 UTC 的会话应在装配时被拒，恢复原会话配置后可使用。
+	db.SetMaxOpenConns(1)
+	hgSimExecFixture(t, ctx, db, q.HGSimFixtureSetTimeZoneSQL, "+08:00")
+	if _, err := HGNewSimTradeStore(ctx, db, "trade-repo-test", config); err == nil {
+		t.Fatal("非 UTC 会话不能装配模拟交易")
+	}
+	hgSimExecFixture(t, ctx, db, q.HGSimFixtureSetTimeZoneSQL, "+00:00")
 	store, err := HGNewSimTradeStore(ctx, db, "trade-repo-test", config)
 	if err != nil {
 		t.Fatal(err)

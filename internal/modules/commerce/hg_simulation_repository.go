@@ -58,6 +58,10 @@ func HGNewSimTradeStore(ctx context.Context, db *sql.DB, topic string, cfg confi
 	if err := db.QueryRowContext(ctx, q.HGSimDeploymentSQL, cfg.DeploymentID, cfg.Environment).Scan(&found); err != nil || found != 1 {
 		return nil, errors.New("目标库未登记当前隔离模拟部署及阶段")
 	}
+	var utc bool
+	if err := db.QueryRowContext(ctx, q.HGSimUTCConfigSQL).Scan(&utc); err != nil || !utc {
+		return nil, errors.New("模拟交易要求 MySQL 实例及连接时区显式配置为 UTC")
+	}
 	return &HGSimTradeStore{db: db, outbox: outbox.NewRepository(db, topic), acceptNew: cfg.AcceptNew, pickup: hgSimDemoPickup{},
 		shopIAM: iam.NewHGService(iam.NewHGRepository(db)), receiptAfter: 7 * 24 * time.Hour}, nil
 }

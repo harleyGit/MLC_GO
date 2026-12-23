@@ -19,3 +19,32 @@
 ## 覆盖边界
 
 在线库存核对覆盖单笔预占状态、件数和共享库存下限；共享 SKU 全量可售来源与累计预占/已售对账须结合旧渠道历史调整和退款，避免在在线结算事务中聚合热点 SKU。轮扫会遍历现存索引主键范围；部署方按范围、数据量和实测写入预算验收完整轮扫时限。进程指标是采样，不替代数据库工单。
+
+### 小型隔离库离线核对
+
+停跑验收流量后，可用只读连接核对**一次性小型隔离库**。下列聚合遍历全样本，不能放在在线工作者或生产请求中。库存从所有渠道预占记录重算预占及已售，部分退款扣掉已回补件数；可售入库历史仍需使用同源入库和调整事实另行核对。`reserve_mismatch`、`sold_mismatch`、`balance_mismatch` 和 `net_minor` 均应为零。
+
+```sql
+START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;
+WITH sku AS (
+    SELECT r.product_id,r.sku_code,SUM(IF(r.status=1,r.quantity,0)) AS held,
+        SUM(IF(r.status=3,CAST(r.quantity AS DECIMAL(30,0))-COALESCE(s.refunded_quantity,0),0)) AS sold
+    FROM commerce_inventory_reservation r
+    LEFT JOIN commerce_sim_order s ON s.order_id=r.trade_order_id
+    GROUP BY r.product_id,r.sku_code
+)
+SELECT COUNT(*) AS sku_rows,SUM(i.reserved<>COALESCE(sku.held,0)) AS reserve_mismatch,
+    SUM(i.sold<>COALESCE(sku.sold,0)) AS sold_mismatch
+FROM commerce_inventory i
+LEFT JOIN sku ON sku.product_id=i.product_id AND sku.sku_code=i.sku_code;
+
+WITH balances AS (
+    SELECT account_id,COUNT(*) AS num,SUM(delta_minor) AS minor
+    FROM commerce_sim_ledger_entry GROUP BY account_id
+)
+SELECT COUNT(*) AS accounts,SUM(a.balance_minor<>COALESCE(b.minor,0) OR a.version<>COALESCE(b.num,0)) AS balance_mismatch
+FROM commerce_sim_account a LEFT JOIN balances b ON b.account_id=a.account_id;
+
+SELECT COUNT(*) AS ledger_entries,COALESCE(SUM(delta_minor),0) AS net_minor FROM commerce_sim_ledger_entry;
+COMMIT;
+```

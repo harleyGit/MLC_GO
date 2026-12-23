@@ -1,0 +1,36 @@
+# 独占配置根下的 <stage>/kafka.yaml。先设置独立 broker；空列表使启动失败。
+# 领域事件沿用应用中已使用的 topic 名称，在集群层与其他环境隔离。
+kafka:
+  business:
+    brokers: []
+    acks: all
+    retry: 3
+    client_id: mlc-go-trade-simulation
+    topics:
+      - mlc.domain.events
+    consumers:
+      feed:
+        enabled: false
+        group_id: mlc-trade-simulation-feed
+      search:
+        enabled: false
+        group_id: mlc-trade-simulation-search
+      statistic:
+        enabled: false
+        group_id: mlc-trade-simulation-statistic
+      audit:
+        enabled: false
+        group_id: mlc-trade-simulation-audit
+      interaction:
+        enabled: false
+        group_id: mlc-trade-simulation-interaction
+      danmaku:
+        enabled: false
+        group_id: mlc-trade-simulation-danmaku
+      commerce_simulation:
+        enabled: true
+        group_id: mlc-trade-simulation-projection
+        topics:
+          - mlc.domain.events
+  log:
+    brokers: []

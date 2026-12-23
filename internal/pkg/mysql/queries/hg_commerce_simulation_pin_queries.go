@@ -25,4 +25,7 @@ const (
 	HGSimAttemptReadSQL = `SELECT challenge_id,card_id,result_code FROM commerce_sim_payment_attempt
 		WHERE payment_id=? AND attempt_id=? AND user_id=?`
 	HGSimAttemptInsertSQL = `INSERT INTO commerce_sim_payment_attempt(payment_id,attempt_id,challenge_id,user_id,card_id,result_code) VALUES(?,?,?,?,?,?)`
+	// 维护演练按本次唯一支付单找到成功尝试，不读取挑战或凭证。
+	HGSimFixtureSuccessfulAttemptSQL = `SELECT attempt_id FROM commerce_sim_payment_attempt
+		WHERE payment_id=? AND user_id=? AND result_code=200 ORDER BY attempt_id LIMIT 1`
 )

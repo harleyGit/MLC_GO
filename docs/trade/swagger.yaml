@@ -1,0 +1,475 @@
+swagger: "2.0"
+info:
+  title: MLC 隔离模拟交易
+  version: "1.0"
+  description: |
+    独占模拟实例启用后可用。本文声明 Accept 为 application/vnd.mlc.v2+json 时的协议；
+    旧响应兼容、状态语义以及签名物流正文字节要求见同目录 API.md。
+basePath: /api/v1/commerce/simulation
+consumes: [application/json]
+produces: [application/vnd.mlc.v2+json]
+securityDefinitions:
+  jwt:
+    type: apiKey
+    in: header
+    name: Authorization
+    description: 使用 Bearer 加当前隔离实例签发的本人 JWT。
+  apiSignature:
+    type: apiKey
+    in: header
+    name: X-Signature
+    description: 沿用 MLC API Guard 请求签名及所列请求头。
+security:
+  - jwt: []
+    apiSignature: []
+x-mlc-required-headers:
+  [X-Request-ID, X-Timestamp, X-Device-ID, X-Client-Type, X-Client-Version, X-API-Version, X-Language, Content-Type]
+paths:
+  /capabilities:
+    get:
+      summary: 读取独立模拟服务能力和停新标志
+      responses: &result
+        "200": { $ref: "#/responses/Success" }
+        default: { $ref: "#/responses/Failure" }
+  /bank/card/activate:
+    post:
+      summary: 幂等激活当前用户的模拟卡
+      parameters:
+        - { name: body, in: body, required: true, schema: { type: object } }
+      responses: *result
+  /bank/card:
+    get:
+      summary: 查询本人虚拟卡、模拟余额和风控状态
+      responses: *result
+  /bank/card/entries:
+    get:
+      summary: 分页读取本人模拟卡流水
+      parameters:
+        - { name: cardId, in: query, required: true, type: string }
+        - { $ref: "#/parameters/Cursor" }
+      responses: *result
+  /bank/pin:
+    get:
+      summary: 读取本人 PIN 设置状态
+      responses: *result
+  /bank/pin/enroll:
+    post:
+      summary: 校验当前登录凭证及 MFA，首次设置独立 PIN
+      parameters: &pinChange
+        - { name: body, in: body, required: true, schema: { $ref: "#/definitions/PINChange" } }
+      responses: *result
+  /bank/pin/reset:
+    post:
+      summary: 校验登录凭证及 MFA，重置 PIN 并吊销旧挑战
+      parameters: *pinChange
+      responses: *result
+  /quotes:
+    post:
+      summary: 校验购物条件及本人地址并保存一次性报价，不预占库存
+      parameters:
+        - { name: body, in: body, required: true, schema: { $ref: "#/definitions/QuoteInput" } }
+      responses: *result
+  /orders:
+    get:
+      summary: 分页或精确读取本人模拟订单
+      parameters: &orderList
+        - { $ref: "#/parameters/Cursor" }
+        - { name: status, in: query, type: string }
+        - { name: orderId, in: query, type: string, description: 精确查询时不传游标。 }
+      responses: *result
+    post:
+      summary: 以稳定请求 ID 消费报价并预占库存
+      parameters:
+        - { $ref: "#/parameters/IdempotencyKey" }
+        - { name: body, in: body, required: true, schema: { $ref: "#/definitions/CreateOrder" } }
+      responses: *result
+  /orders/detail:
+    get:
+      summary: 读取本人订单与已冻结收货地址
+      parameters:
+        - { $ref: "#/parameters/OrderID" }
+      responses: *result
+  /order-requests:
+    get:
+      summary: 通过本人原始建单请求 ID 查询已提交结果
+      parameters:
+        - { name: requestId, in: query, required: true, type: string }
+      responses: *result
+  /orders/cancel:
+    post:
+      summary: 关闭本人未支付订单并释放预占
+      parameters:
+        - { name: body, in: body, required: true, schema: { $ref: "#/definitions/OrderRef" } }
+      responses: *result
+  /payments/cashier:
+    get:
+      summary: 读取本人收银台及新付款开关
+      parameters: &paymentRef
+        - { $ref: "#/parameters/PaymentID" }
+      responses: *result
+  /payments/detail:
+    get:
+      summary: 读取本人权威支付状态
+      parameters: *paymentRef
+      responses: *result
+  /payments/attempts:
+    get:
+      summary: 查证本人原支付尝试，404 不代表一定未扣款
+      parameters:
+        - { $ref: "#/parameters/PaymentID" }
+        - { name: attemptId, in: query, required: true, type: string }
+      responses: *result
+  /payments/challenges:
+    post:
+      summary: 为本人支付单和虚拟卡签发 120 秒内有效的一次性挑战
+      parameters:
+        - { name: body, in: body, required: true, schema: { $ref: "#/definitions/PaymentCard" } }
+      responses: *result
+  /payments/confirm:
+    post:
+      summary: 确认虚拟卡付款，提交未知时按原标识查询
+      parameters:
+        - { name: Idempotency-Key, in: header, type: string, description: 可选；提供时须与正文 attemptId 一致。 }
+        - { name: body, in: body, required: true, schema: { $ref: "#/definitions/ConfirmPayment" } }
+      responses: *result
+  /orders/confirm-receipt:
+    post:
+      summary: 无售后冻结时确认本人已可信签收的订单
+      parameters:
+        - { name: body, in: body, required: true, schema: { $ref: "#/definitions/ConfirmReceipt" } }
+      responses: *result
+  /orders/logistics:
+    get:
+      summary: 按游标查询本人订单的有效运单和可信轨迹
+      parameters: &trackingQuery
+        - { $ref: "#/parameters/OrderID" }
+        - { $ref: "#/parameters/Cursor" }
+      responses: *result
+  /orders/after-sales:
+    post:
+      summary: 本人申请按成交价及件数核算的售后
+      parameters:
+        - { $ref: "#/parameters/IdempotencyKey" }
+        - { name: body, in: body, required: true, schema: { $ref: "#/definitions/AfterSale" } }
+      responses: *result
+  /orders/after-sales/detail:
+    get:
+      summary: 读取本人售后单及已入账的退款 ID
+      parameters: &saleQuery
+        - { name: afterSaleId, in: query, required: true, type: string }
+      responses: *result
+  /merchant/orders:
+    get:
+      summary: 查询本店已付模拟订单
+      parameters:
+        - { $ref: "#/parameters/ShopID" }
+        - { $ref: "#/parameters/Cursor" }
+        - { name: status, in: query, type: string, description: 履约状态。 }
+        - { name: orderId, in: query, type: string, description: 精确查询时不传游标。 }
+      responses: *result
+  /merchant/orders/detail:
+    get:
+      summary: 按订单 ID 查询本店已付款订单
+      parameters: &shopOrderQuery
+        - { $ref: "#/parameters/ShopID" }
+        - { $ref: "#/parameters/OrderID" }
+      responses: *result
+  /merchant/pickup-point:
+    get:
+      summary: 查询本店模拟取件点
+      parameters:
+        - { $ref: "#/parameters/ShopID" }
+      responses: *result
+    post:
+      summary: 维护本店模拟取件点
+      parameters:
+        - name: body
+          in: body
+          required: true
+          schema:
+            type: object
+            required: [shopId, label]
+            properties:
+              shopId: { type: string }
+              label: { type: string }
+      responses: *result
+  /merchant/fulfillment/receiver:
+    post:
+      summary: 在合法履约期间审计解封收件信息
+      parameters:
+        - { name: body, in: body, required: true, schema: { $ref: "#/definitions/ShopOrder" } }
+      responses: *result
+  /merchant/fulfillment/pack:
+    post:
+      summary: 确认本店已付款订单打包
+      parameters: &fulfillmentBody
+        - { $ref: "#/parameters/IdempotencyKey" }
+        - { name: body, in: body, required: true, schema: { $ref: "#/definitions/Fulfillment" } }
+      responses: *result
+  /merchant/fulfillment/pickups:
+    post:
+      summary: 预约模拟取件，另需 windowStart 和 windowEnd
+      parameters: *fulfillmentBody
+      responses: *result
+  /merchant/fulfillment/pickups/cancel:
+    post:
+      summary: 撤销指定未揽收运单，另需 shipmentId
+      parameters: *fulfillmentBody
+      responses: *result
+  /merchant/fulfillment/waybills:
+    post:
+      summary: 手工登记模拟运单待揽收，另需 waybillNo
+      parameters: *fulfillmentBody
+      responses: *result
+  /merchant/orders/logistics:
+    get:
+      summary: 查询本店订单的有效运单和可信轨迹
+      parameters:
+        - { $ref: "#/parameters/ShopID" }
+        - { $ref: "#/parameters/OrderID" }
+        - { $ref: "#/parameters/Cursor" }
+      responses: *result
+  /merchant/settlements:
+    get:
+      summary: 分页查询本店结算流水
+      parameters: &shopPage
+        - { $ref: "#/parameters/ShopID" }
+        - { $ref: "#/parameters/Cursor" }
+      responses: *result
+  /merchant/after-sales:
+    get:
+      summary: 分页查询本店售后工单
+      parameters: *shopPage
+      responses: *result
+  /merchant/after-sales/review:
+    post:
+      summary: 核验本店售后申请或退货，不能跨店处理
+      parameters:
+        - { $ref: "#/parameters/IdempotencyKey" }
+        - { name: body, in: body, required: true, schema: { $ref: "#/definitions/ReviewAfterSale" } }
+      responses: *result
+  /ops/after-sales/detail:
+    get:
+      summary: 在独立模拟运营权限下读取售后工单
+      parameters: *saleQuery
+      responses: *result
+  /ops/reconcile/cases:
+    get:
+      summary: 分页读取未复核恢复的模拟交易异常
+      parameters:
+        - { $ref: "#/parameters/Cursor" }
+      responses: *result
+  /ops/logistics:
+    get:
+      summary: 授权模拟承运商查验有效运单
+      parameters: *trackingQuery
+      responses: *result
+  /ops/logistics/events:
+    post:
+      summary: 授权模拟承运商登记可信物流事件
+      parameters:
+        - { name: body, in: body, required: true, schema: { $ref: "#/definitions/LogisticsEvent" } }
+      responses: *result
+  /integrations/logistics/events:
+    post:
+      summary: 验证独立物流签名后登记可信事件
+      parameters:
+        - { name: X-MLC-Logistics-Timestamp, in: header, required: true, type: string, description: 十进制 Unix 秒。 }
+        - { name: X-MLC-Logistics-Signature, in: header, required: true, type: string, description: 原始正文字节的独立 HMAC-SHA256 十六进制签名。 }
+        - { name: body, in: body, required: true, schema: { $ref: "#/definitions/LogisticsEvent" } }
+      responses: *result
+  /ops/bank/cards:
+    get:
+      summary: 审计查询模拟卡及余额
+      parameters:
+        - { name: userId, in: query, type: string }
+        - { name: last4, in: query, type: string }
+        - { $ref: "#/parameters/Cursor" }
+      responses: *result
+  /ops/bank/entries:
+    get:
+      summary: 审计查询单个模拟买家账户分录
+      parameters:
+        - { name: accountId, in: query, required: true, type: string }
+        - { $ref: "#/parameters/Cursor" }
+      responses: *result
+  /ops/bank/policy:
+    get:
+      summary: 查询虚拟银行开户策略版本
+      responses: *result
+  /ops/bank/approvals:
+    get:
+      summary: 分页查询模拟银行审批队列
+      parameters:
+        - { name: status, in: query, type: string }
+        - { $ref: "#/parameters/Cursor" }
+      responses: *result
+    post:
+      summary: 活动全局超管验证 MFA 后发起模拟银行申请
+      parameters:
+        - { $ref: "#/parameters/IdempotencyKey" }
+        - { name: body, in: body, required: true, schema: { $ref: "#/definitions/BankRequest" } }
+      responses: *result
+  /ops/bank/approvals/detail:
+    get:
+      summary: 查看模拟银行审批详情
+      parameters:
+        - { name: approvalId, in: query, required: true, type: string }
+      responses: *result
+  /ops/bank/approvals/decide:
+    post:
+      summary: 不同的活动全局超管验证 MFA 后批准或拒绝
+      parameters:
+        - { $ref: "#/parameters/IdempotencyKey" }
+        - { name: body, in: body, required: true, schema: { $ref: "#/definitions/BankDecision" } }
+      responses: *result
+parameters:
+  Cursor: { name: cursor, in: query, type: string, description: 只用于同主体同筛选条件，服务端生成。 }
+  OrderID: { name: orderId, in: query, required: true, type: string }
+  PaymentID: { name: paymentId, in: query, required: true, type: string }
+  ShopID: { name: shopId, in: query, required: true, type: string }
+  IdempotencyKey: { name: Idempotency-Key, in: header, type: string, description: 可选；提供时须与正文 requestId 一致。 }
+responses:
+  Success:
+    description: 权威结果，载荷字段和阶段终态见 API.md。
+    schema:
+      type: object
+      required: [code, message, data, trace_id]
+      properties:
+        code: { type: integer, enum: [200] }
+        message: { type: string }
+        data: { description: 端点返回的对象或 null；金额和版本使用十进制字符串。 }
+        trace_id: { type: string }
+  Failure:
+    description: 请求失败，优先判断稳定业务码；兼容规则见 API.md。
+    schema:
+      type: object
+      required: [code, error, message, data, trace_id]
+      properties:
+        code: { type: integer }
+        error: { type: string }
+        message: { type: string }
+        data: { x-nullable: true, description: v2 失败时固定为 null。 }
+        trace_id: { type: string }
+definitions:
+  PINChange:
+    type: object
+    required: [currentPassword, mfaCode, newPin]
+    properties:
+      currentPassword: { type: string, format: password }
+      mfaCode: { type: string, format: password }
+      newPin: { type: string, format: password, pattern: '^[0-9]{6}$' }
+  QuoteInput:
+    type: object
+    required: [productId, skuId, addressId, quantity]
+    properties:
+      productId: { type: string }
+      skuId: { type: string }
+      addressId: { type: string }
+      quantity: { type: integer, minimum: 1, maximum: 10 }
+  CreateOrder:
+    type: object
+    required: [quoteId, requestId]
+    properties:
+      quoteId: { type: string }
+      requestId: { type: string }
+      remark: { type: string, maxLength: 200 }
+  OrderRef:
+    type: object
+    required: [orderId]
+    properties:
+      orderId: { type: string }
+  ShopOrder:
+    type: object
+    required: [shopId, orderId]
+    properties:
+      shopId: { type: string }
+      orderId: { type: string }
+  PaymentCard:
+    type: object
+    required: [paymentId, cardId]
+    properties:
+      paymentId: { type: string }
+      cardId: { type: string }
+  ConfirmPayment:
+    allOf:
+      - $ref: "#/definitions/PaymentCard"
+      - type: object
+        required: [challengeId, attemptId, pin]
+        properties:
+          challengeId: { type: string, minLength: 64, maxLength: 64 }
+          attemptId: { type: string }
+          pin: { type: string, format: password, pattern: '^[0-9]{6}$' }
+  ConfirmReceipt:
+    allOf:
+      - $ref: "#/definitions/OrderRef"
+      - type: object
+        required: [version]
+        properties:
+          version: { type: string, pattern: '^[0-9]+$' }
+  Fulfillment:
+    allOf:
+      - $ref: "#/definitions/ShopOrder"
+      - type: object
+        required: [version, requestId]
+        properties:
+          version: { type: string, pattern: '^[0-9]+$' }
+          requestId: { type: string }
+          shipmentId: { type: string }
+          waybillNo: { type: string }
+          windowStart: { type: string, format: date-time }
+          windowEnd: { type: string, format: date-time }
+  LogisticsEvent:
+    type: object
+    required: [eventId, shipmentId, carrierCode, waybillNo, type, occurredAt]
+    properties:
+      eventId: { type: string }
+      shipmentId: { type: string }
+      carrierCode: { type: string, enum: [MLC_DEMO, MLC_MANUAL] }
+      waybillNo: { type: string }
+      type: { type: string, enum: [CARRIER_ACCEPTED, IN_TRANSIT, OUT_FOR_DELIVERY, DELIVERED] }
+      occurredAt: { type: string, format: date-time }
+  AfterSale:
+    allOf:
+      - $ref: "#/definitions/OrderRef"
+      - type: object
+        required: [requestId, quantity, reason]
+        properties:
+          requestId: { type: string }
+          quantity: { type: integer, minimum: 1, maximum: 10 }
+          reason: { type: string, minLength: 1, maxLength: 240 }
+  ReviewAfterSale:
+    type: object
+    required: [shopId, afterSaleId, requestId, version, decision]
+    properties:
+      shopId: { type: string }
+      afterSaleId: { type: string }
+      requestId: { type: string }
+      version: { type: string, pattern: '^[0-9]+$' }
+      decision: { type: string, enum: [approve, receiveReturn, reject] }
+      proofRef: { type: string }
+      reason: { type: string }
+  BankRequest:
+    type: object
+    required: [kind, ticket, reason, valueMinor, expectedVersion, expectedControlVersion, requestId, currentPassword, mfaCode]
+    properties:
+      kind: { type: string, enum: [ADJUST, POLICY, FREEZE] }
+      accountId: { type: string }
+      ticket: { type: string }
+      reason: { type: string }
+      valueMinor: { type: string, pattern: '^-?[0-9]+$', description: 服务端按申请类型校验的模拟人民币分。 }
+      flag: { type: boolean }
+      expectedVersion: { type: string, pattern: '^[0-9]+$' }
+      expectedControlVersion: { type: string, pattern: '^[0-9]+$' }
+      requestId: { type: string }
+      currentPassword: { type: string, format: password }
+      mfaCode: { type: string, format: password }
+  BankDecision:
+    type: object
+    required: [approvalId, requestId, decision, currentPassword, mfaCode]
+    properties:
+      approvalId: { type: string }
+      requestId: { type: string }
+      decision: { type: string, enum: [approve, reject] }
+      currentPassword: { type: string, format: password }
+      mfaCode: { type: string, format: password }

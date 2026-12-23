@@ -22,7 +22,7 @@
 | A14 | PASS | 未签收或售后冻结拒绝；自动与手动竞争只完成一次 | `TestHGSimReceiptAndSettlementMySQL`、`TestHGSimStaffBrowserHTTPMySQL` |
 | A15 | PASS | 真实分录、担保归零、退款按件/原卡、结算与退款竞争、已结算进人工；停新仍可查已付并退款 | `TestHGSimReceiptAndSettlementMySQL`、`TestHGSimRefundAndSettlementMySQL`、`TestHGSimReconcileHoldsAndResumesMySQL` |
 | A16 | PASS | 独立超管 MFA，禁止自批、负余额及重复调账，初始化策略只影响之后的新卡 | `TestHGSimBankSeparateApprovalMySQL`、`TestHGSimStaffBrowserHTTPMySQL` |
-| A17 | PASS（连接与消费者恢复） | Outbox 保存原字节、Kafka 传输错误、DB 连接故障不越过位点，真实 broker/Centrifugo 接管补读；Redis 重连恢复原挑战；账实复核后才结算 | `TestHGSimProjectionKafkaMySQL`、`TestHGSimPaymentAtomicMySQL`、`TestHGSimReconcileHoldsAndResumesMySQL`；基础设施进程重启及共享 SKU 历史全量合账见下方未验证范围 |
+| A17 | PASS（本机） | Outbox 保存原字节、Kafka 传输错误、DB 连接故障不越过位点，真实 broker/Centrifugo 接管补读；Redis 重连恢复原挑战；账实复核后才结算 | `TestHGSimProjectionKafkaMySQL`、`TestHGSimPaymentAtomicMySQL`、`TestHGSimReconcileHoldsAndResumesMySQL`；本机依赖重启和隔离数据离线核对另见交付演练 |
 | A18 | PASS（Chrome） | 买家与商家/运营、320/390/768/1024/1440px、键盘、错误、响应丢失、刷新、双标签、PIN 不留存 | 两个 Browser 用例及 React `tests/responsive/hg_browser_interactions.mjs`；iOS Safari 真机 `NOT_RUN` |
 | A19 | PASS（定向） | 旧商城、正式支付适配器、M 币钱包、通知、路由和新旧错误封装回归 | 定向 Go/Node/Chrome；已独立复现的既有导航测试故障见实施记录 |
 | A20 | PASS（基线） | 单机阶梯、短稳态混合、库存突刺、真实 SQL 游标计划、连接池与 KDF 限流 | `TestHGSimCapacityBaselineMySQL`、`TestHGSimInventoryConcurrencyMySQL`；亿级数据 `NOT_RUN` |
@@ -49,6 +49,13 @@ Apple M2 Pro（10 逻辑核、32 GiB RAM），macOS 同机运行 Go 1.26.4 单�
 
 投影单独使用隔离 Kafka 3.7.1（一 broker、一分区、副本数 1）及 Centrifugo 6.2.4。消费接管时 broker 实测提交位点 `1 → 5`、lag `4 → 0`，从四条待补记录开始发布到位点提交为 115 ms；无长期事件流或多分区压测。
 
+## 交付演练
+
+- **停新与恢复：** 本机真实 MySQL/Redis 中，Chrome 下单和付款成功后丢失响应，补读原结果，随后用生产 Commerce 装配器在同库重建 HTTP 路由及连接池，按允许新增、停新、普通实例、恢复新增的顺序演练。停新阶段拒绝新开户、新报价、消费旧报价及未付款确认；原建单请求、付款和尝试仍可查证，授权售后由工作者原卡退款 `599900` 分，分录两条且净额零，原卡回到 `5000000` 分，关单及退款后库存 `10/0/0`。对账工作者在维护期推进，普通配置路径返回 `404`，恢复新增后原售后仍为 `REFUNDED`。演练使用本机 HTTP 路由和真实依赖；未执行集群滚动部署。
+- **进程重启：** 本机独占 MySQL 和 Redis 优雅停启，独占 Kafka、Centrifugo 容器重启。MySQL 借助同数据目录恢复，`131 dirty=false`，重启前后 838 条分录净额 `0`，129 个库存行的可售/预占/已售合计 `54478/4126/191` 一致。首次重启漏带 UTC 参数时，可信物流拒绝错时事件；恢复 `+00:00` 后重跑整套通过，并加上启动门禁与非 UTC 会话负例。服务恢复后投影复测 lag `4 → 0`（122 ms）。依赖进程停启和消费位点接管均实测；未做带流量断电或主从切换。
+- **离线核对：** 全套及容量复跑结束后，对小型隔离库取同一只读 MySQL 快照。6480 单、6480 条预占，170 个库存 SKU 按预占状态重算保留/已售（扣除成功部分退款）差异均为零；600 个模拟账户按分录数及净额复算无差异，1150 条分录总净额 `0`，测试登记已清理。此项核对当前隔离数据，不代表生产可售入库历史的全量合账。
+- **交付物：** [部署及停新手册](DEPLOYMENT.md)、[Swagger 2.0 路由及请求契约](swagger.yaml)、Shell 验收入口。`TestHGSimSwaggerRoutes` 对照 47 个真实 HTTP 操作、成功/错误响应封装及本地引用。Shell 入口的正确性及容量模式均真实执行，非 debug 拒绝验证通过。容量复跑 4 路付款 27.7 笔/秒、p99 153.34 ms；热点 100 成功、900 售罄、p99 411.59 ms，非预期错误率均为 `0%`。
+
 ## 复跑命令
 
 容量命令在 MLC_GO 根执行。`HG_TRADE_FIXTURE_CONFIG` 是已迁至 `000131` 的独占 debug 配置根；`HG_TRADE_FIXTURE_REDIS` 是隔离回环 Redis，不能用默认实例。从应用账号测请求，死锁全局值应由有读权限的隔离监控连接在测试前后单独采样，无须为应用加权限。
@@ -62,4 +69,4 @@ env -u MLC_DEBUG_MYSQL_PASSWORD SERVER_ENV=debug MLC_COMMERCE_INTEGRATION=1 MLC_
 
 ## 发布边界
 
-测试物流仅为 `MLC_DEMO` 与手工模拟运单。`NOT_RUN`：基础设施进程中断及主从切换、生产硬件上的亿级代表性数据及长稳压测、共享 SKU 跨历史渠道全量合账、真实承运商及 iOS Safari 真机。资金或库存发现失衡时按 [对账和恢复](RECONCILIATION.md) 停止新增承诺并核对相关单据。
+测试物流仅为 `MLC_DEMO` 与手工模拟运单。`NOT_RUN`：实际 pre/prod 模拟集群部署、带流量断电和主从切换、生产硬件上的亿级代表性数据及长稳压测、生产共享 SKU 可售入库历史全量合账、真实承运商及 iOS Safari 真机。资金或库存发现失衡时按 [对账和恢复](RECONCILIATION.md) 停止新增承诺并核对相关单据。
