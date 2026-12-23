@@ -127,7 +127,9 @@ func hgSimShopSettlementAccount(shop, order string) string {
 
 // hgSimSettleOrder 只对已确认且未冻结的订单拨款；退款也持有同一订单锁。
 func (s *HGSimTradeStore) hgSimSettleOrder(ctx context.Context, id string) error {
-	return s.hgTransact(ctx, func(tx *sql.Tx) error {
+	blocked := false
+	err := s.hgTransact(ctx, func(tx *sql.Tx) error {
+		blocked = false
 		row, err := hgSimLockOrder(ctx, tx, "", id)
 		if err != nil {
 			return err
@@ -142,6 +144,18 @@ func (s *HGSimTradeStore) hgSimSettleOrder(ctx context.Context, id string) error
 		if row.Status != trade.HGSimCompleted || row.PaymentStatus != trade.HGSimPaid || view.DueAt.After(row.ServerNow) ||
 			view.ShopID != row.ShopID || view.Gross != row.AmountMinor || view.Net <= 0 {
 			return hgerrors.New(hgerrors.HGMallOrderStatusConflict)
+		}
+		reason, err := hgSimAuditOrderReason(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			// 持有同一订单锁，独立持久化阻断证据；本事务不产生任何拨款。
+			blocked = true
+			return hgSimSaveFinding(ctx, tx, hgSimAuditOrder, hgSimAuditFinding{subject: id, reason: reason})
+		}
+		if err := tx.QueryRowContext(ctx, q.HGSimAuditOpenOrderSQL, id).Scan(&blocked); err != nil || blocked {
+			return err // 等待对账从主库复核恢复，再自动重试原结算。
 		}
 		var escrow, originalAccount string
 		var balance int64
@@ -166,6 +180,10 @@ func (s *HGSimTradeStore) hgSimSettleOrder(ctx context.Context, id string) error
 		}
 		return s.hgSimTouchOrder(ctx, tx, row, row.Status, "system:settlement", view.ID, "settlement.completed")
 	})
+	if err == nil && blocked {
+		return hgerrors.New(hgerrors.HGMallOrderStatusConflict)
+	}
+	return err
 }
 
 func (s *HGSimTradeStore) hgSimMerchantSettlements(ctx context.Context, actor, shop, cursor string) (hgSimSettlementPage, error) {

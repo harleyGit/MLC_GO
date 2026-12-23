@@ -108,6 +108,7 @@ type MLCApplication struct {
 	commercePickup             *commerce.HGExpiryWorker // 独立模拟订单的预约任务；未启用隔离部署为空。
 	commerceSettlement         *commerce.HGExpiryWorker // 自动确认与模拟结算，须在清理数据库前停止。
 	commerceRefund             *commerce.HGExpiryWorker // 已获审核的模拟原路退款任务，停机前等待当前批次。
+	commerceReconcile          *commerce.HGExpiryWorker // 独占模拟对账，关停时先停止新增周期检查。
 	correctionRecovery         *OpsTaskPackage.HGCorrectionRecovery
 	videoCommentMaintenance    *VideoCommentTaskPackage.HGVideoCommentMaintenance
 	videoDanmakuRealtime       *VideoDanmakuRealtimePackage.Server
@@ -765,7 +766,7 @@ func buildMLCApplication(hgCommerceAdapters ...commerce.HGFormalCheckoutConfig) 
 	// ⑨ 注册管理端口
 	managementMux := HGHandlerPackage.NewManagementHandler(HGHandlerPackage.HealthCheckConfig{
 		ReadyCheck:     newReadyCheck(redisService, sqlManager, kafkaCloser != nil, kafkaRuntime, videoDanmakuComponents.Realtime, imRuntime, mediaRuntime),
-		MetricsHandler: HGKafkaPackage.HGKafkaMetricsHandler(hgresponse.HGWritePrometheusMetrics, apiGateway.HGWritePrometheusMetrics, StatisticConsumerPackage.HGWritePrometheusMetrics, VideoInteractionRepositoryPackage.HGWritePrometheusMetrics, VideoInteractionTaskPackage.HGWritePrometheusMetrics, CoinRepositoryPackage.HGWritePrometheusMetrics, CoinTaskPackage.HGWritePrometheusMetrics, OpsRepositoryPackage.HGWritePrometheusMetrics, VideoCommentTaskPackage.HGWritePrometheusMetrics, videoDanmakuComponents.Realtime.HGWritePrometheusMetrics, imRuntime.HGWritePrometheusMetrics),
+		MetricsHandler: HGKafkaPackage.HGKafkaMetricsHandler(hgresponse.HGWritePrometheusMetrics, apiGateway.HGWritePrometheusMetrics, StatisticConsumerPackage.HGWritePrometheusMetrics, VideoInteractionRepositoryPackage.HGWritePrometheusMetrics, VideoInteractionTaskPackage.HGWritePrometheusMetrics, CoinRepositoryPackage.HGWritePrometheusMetrics, CoinTaskPackage.HGWritePrometheusMetrics, OpsRepositoryPackage.HGWritePrometheusMetrics, VideoCommentTaskPackage.HGWritePrometheusMetrics, videoDanmakuComponents.Realtime.HGWritePrometheusMetrics, imRuntime.HGWritePrometheusMetrics, hgSimTrade.HGWriteSimReconcileMetrics),
 	})
 	imRuntime.HGMountManagement(managementMux)
 	// ⑨ 创建 HTTP Server ，srv 业务服务器
@@ -843,6 +844,7 @@ func buildMLCApplication(hgCommerceAdapters ...commerce.HGFormalCheckoutConfig) 
 		commercePickup:             commerce.HGStartSimPickupWorker(hgSimTrade),
 		commerceSettlement:         commerce.HGStartSimSettlementWorker(hgSimTrade),
 		commerceRefund:             commerce.HGStartSimRefundWorker(hgSimTrade),
+		commerceReconcile:          commerce.HGStartSimReconcileWorker(hgSimTrade, imKafkaConfig.Business.Consumers.CommerceSimulation.Enabled),
 		correctionRecovery:         correctionRecovery,
 		videoCommentMaintenance:    videoCommentComponents.Maintenance,
 		videoDanmakuRealtime:       videoDanmakuComponents.Realtime,
@@ -1061,6 +1063,9 @@ func (app *MLCApplication) Close() {
 	}
 	if app.commerceRefund != nil {
 		app.commerceRefund.Close()
+	}
+	if app.commerceReconcile != nil {
+		app.commerceReconcile.Close()
 	}
 	if app.correctionRecovery != nil {
 		app.correctionRecovery.Close()

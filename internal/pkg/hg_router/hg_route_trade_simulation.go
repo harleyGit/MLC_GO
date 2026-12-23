@@ -14,7 +14,7 @@ func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
 	var quote, create, orders, detail, byRequest, cancel http.HandlerFunc
 	var cashier, payment, attempt, confirm http.HandlerFunc
 	var receipt, settlements http.HandlerFunc
-	var requestSale, sale, reviewSale, merchantSales, opsSale http.HandlerFunc
+	var requestSale, sale, reviewSale, merchantSales, opsSale, reconcile http.HandlerFunc
 	if h != nil {
 		if !h.HGHasSimTrade() {
 			return nil
@@ -27,6 +27,7 @@ func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
 		receipt, settlements = h.HGSimConfirmReceipt, h.HGSimMerchantSettlements
 		requestSale, sale, reviewSale = h.HGSimRequestAfterSale, h.HGSimReadAfterSale, h.HGSimReviewAfterSale
 		merchantSales, opsSale = h.HGSimMerchantAfterSales, h.HGSimOpsAfterSale
+		reconcile = h.HGSimReconcileCases
 	} else {
 		cfg, err := config.HGLoadTradeSimulationConfig()
 		if err != nil || !cfg.Isolated() {
@@ -59,6 +60,7 @@ func hgCommerceSimulationRoutes(h *commerce.HGHandler) []RouteSpec {
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/merchant/after-sales", true, "本店模拟售后列表", merchantSales, permission.HGMallOrderRead),
 		NewRouteSpec("commerce", http.MethodPost, HGCommerceBasePath, "/simulation/merchant/after-sales/review", true, "核验本店模拟售后和退货", reviewSale, permission.HGSimTradeAfterSaleReview),
 		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/ops/after-sales/detail", true, "核对模拟售后工单", opsSale, permission.HGSimTradeOpsRead),
+		NewRouteSpec("commerce", http.MethodGet, HGCommerceBasePath, "/simulation/ops/reconcile/cases", true, "读取模拟交易对账异常", reconcile, permission.HGSimTradeOpsRead),
 	}
 	routes = append(routes, hgSimFulfillmentRoutes(h)...)
 	return append(routes, hgSimBankAdminRoutes(h)...)

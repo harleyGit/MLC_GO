@@ -225,6 +225,14 @@ func hgSimPostCheckedTransfer(ctx context.Context, tx *sql.Tx, command hgSimTran
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
+	if command.kind == "SETTLEMENT" || command.kind == "ADJUST" {
+		if err := hgSimCheckAccountAudit(ctx, tx, first); err != nil {
+			return "", err
+		}
+		if err := hgSimCheckAccountAudit(ctx, tx, second); err != nil {
+			return "", err
+		}
+	}
 	debitAfter, creditAfter, err := hgSimTransferAmounts(debit, credit, command.amount)
 	if err != nil {
 		return "", err

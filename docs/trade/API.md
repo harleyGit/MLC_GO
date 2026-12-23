@@ -76,3 +76,7 @@
 | `POST /ops/bank/approvals/decide` | `approvalId`、`requestId`、`decision`、`currentPassword`、`mfaCode` | 独立活动超级管理员另需 `mall:sim_bank:approve`。只能 `approve` 或 `reject`；申请过期、目标版本改变或申请授权失效进入 `STALE`。 |
 
 审批有效期 24 小时，增量绝对值上限 5,000,000 分，开户策略用 0–5,000,000 分的版本快照。审批资金变更与 MFA 消费、持久幂等、复式分录、审计及通知 Outbox 同事务；原命令重放可查询原终态。TOTP、密码不写入审计、事件或请求摘要。冻结推进单独的风控版本，仍可接收原路退款。新增权限默认无角色授权，独立部署经 IAM 另行授权；普通资金部署无这些路由。
+
+## 对账异常
+
+`GET /ops/reconcile/cases` 需要 `mall:sim_trade:read`。可传 `cursor`；每页最多 50 条未复核恢复的异常，返回 `scope`、`subject`、`reason`、`firstAt`、`lastAt`、`nextCursor`。`subject` 是该范围的内部业务主键；`EVENT` 使用 Outbox 的内部行号。异常由数据库事实确认，接口不接受直接关闭或修改账本。待处理订单存在资金、库存或履约差异时暂停相关结算；关联账户差异同时暂停相应拨款和调账。恢复与告警见 [RECONCILIATION.md](RECONCILIATION.md)。

@@ -1,0 +1,29 @@
+# 独立模拟实例才暴露这些指标；资产不一致单独升级，事件延迟留给投影恢复。
+groups:
+  - name: mlc-simulation-trade
+    rules:
+      - alert: MLCSimulationTradeReconcileFundingMismatch
+        expr: max by (service, environment, scope) (mlc_sim_reconcile_open_cases{scope=~"ORDER|ACCOUNT|LEDGER"}) > 0
+        for: 30s
+        labels:
+          severity: critical
+          component: simulation-trade
+        annotations:
+          summary: 模拟交易对账发现订单或账本异常
+          description: 检查模拟交易对账工单并核对相关拨款或调账。
+      - alert: MLCSimulationTradeReconcileEventGap
+        expr: max by (service, environment) (mlc_sim_reconcile_open_cases{scope="EVENT"}) > 0
+        for: 2m
+        labels:
+          severity: warning
+          component: simulation-trade
+        annotations:
+          summary: 模拟交易事件存在投递或消费缺口
+      - alert: MLCSimulationTradeReconcileLag
+        expr: time() - max by (service, environment, scope) (mlc_sim_reconcile_last_success_timestamp_seconds) > 120
+        for: 2m
+        labels:
+          severity: warning
+          component: simulation-trade
+        annotations:
+          summary: 模拟交易对账扫描未推进

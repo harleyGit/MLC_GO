@@ -1,6 +1,7 @@
 package commerce
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -84,6 +85,19 @@ func TestHGSimProjectionKafkaMySQL(t *testing.T) {
 		}
 		worker.Start()
 		return worker
+	}
+	// 先切断本次 Kafka 客户端的连接，再向同一独占 broker 发送已提交的原始事件。
+	disconnected, err := kgo.NewClient(kgo.SeedBrokers(address), kgo.RecordRetries(0),
+		kgo.Dialer(func(context.Context, string, string) (net.Conn, error) { return nil, net.ErrClosed }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken, stopBroken := context.WithTimeout(ctx, time.Second)
+	sendErr := disconnected.ProduceSync(broken, &kgo.Record{Topic: topic, Key: []byte(order.OrderID), Value: older}).FirstErr()
+	stopBroken()
+	disconnected.Close()
+	if sendErr == nil || !bytes.Equal(hgSimProjectionPayloads(t, ctx, db, order.OrderID)[0], older) {
+		t.Fatal("Kafka 传输故障必须保留同一已提交的 Outbox 事件")
 	}
 	send(order.OrderID, older) // 新组在待消费事件发布后启动。
 	down, err := sql.Open("mysql", "")

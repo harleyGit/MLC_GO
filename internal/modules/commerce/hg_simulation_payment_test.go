@@ -192,4 +192,27 @@ func TestHGSimPaymentAtomicMySQL(t *testing.T) {
 	if err != nil || expired.Status != trade.HGSimClosed || expired.CloseReason != "EXPIRED" {
 		t.Fatalf("超时单未按权威状态关闭：%+v %v", expired, err)
 	}
+
+	// 用独立的低价 SKU 验证 Redis 重连，不改变前面的同尝试和跨单竞态。
+	recoveryProduct, recoverySKU, _, _ := hgSimFixtureCatalog(t, ctx, db, 1)
+	recovery := hgSimFixtureOrder(t, ctx, store, buyer, recoveryProduct, recoverySKU)
+	recoveryInput, _ := hgSimFixturePayment(t, ctx, store, actor, recovery, card, pin)
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.hgConfirmSimPayment(ctx, actor, recoveryInput); hgerrors.Resolve(err).Code != hgerrors.HGCommonUnavailable {
+		t.Fatalf("Redis 不可用时不得扣款：%v", err)
+	}
+	if _, err := store.hgSimAttemptView(ctx, buyer, recovery.PaymentID, recoveryInput.AttemptID); hgerrors.Resolve(err).Code != hgerrors.HGCommonNotFound {
+		t.Fatalf("保护设施不可用时不应持久化付款尝试：%v", err)
+	}
+	reconnected := redis.NewClient(&redis.Options{Addr: address, DB: 9})
+	t.Cleanup(func() { _ = reconnected.Close() })
+	store.pin.redis = reconnected
+	if result, err := store.hgConfirmSimPayment(ctx, actor, recoveryInput); err != nil || result.Status != trade.HGSimPaid {
+		t.Fatalf("Redis 恢复后原挑战应成功扣款：%s %v", result.Status, err)
+	}
+	if err = db.QueryRowContext(ctx, q.HGSimFixtureOrderPaymentSumSQL, recovery.PaymentID).Scan(&ledgerLines, &netMinor); err != nil || ledgerLines != 2 || netMinor != 0 {
+		t.Fatalf("恢复路径的复式分录不符：%d/%d %v", ledgerLines, netMinor, err)
+	}
 }
