@@ -205,7 +205,7 @@ func initKafkaWithDependencies(redisService *PersistenceRedisPackage.RedisServic
 			simulation, simErr := ConfigPackage.HGLoadTradeSimulationConfig()
 			if simErr == nil {
 				check, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				runtimeDeps.CommerceSimulation, simErr = CommercePackage.HGNewSimProjection(check, sqlManager.GetSQLDB(), topic, simulation, runtimeDeps.NotificationService)
+				runtimeDeps.CommerceSimulation, simErr = CommercePackage.HGNewSimProjection(check, sqlManager.HGSimulationDB(), topic, simulation, runtimeDeps.NotificationService)
 				cancel()
 			}
 			if simErr != nil {

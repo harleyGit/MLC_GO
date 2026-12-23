@@ -32,8 +32,7 @@
         // 联合调试由独立 crawler 进程采集，避免主服务同时运行另一份 Bilibili worker。
         "CRAWLER_BILIBILI_ENABLED": "false",
         "CRAWLER_VIDEO_PIPELINE_ENABLED": "true",
-        // 仅隔离 debug 显式开启；模拟充值会写真实平台币余额。
-        "MLC_WALLET_DEBUG_PAYMENT_ENABLED": "true",
+        // 模拟商城和旧钱包充值互斥，由本机 debug 配置选择，避免强制启用旧通道。
         "KAFKA_REQUIRED": "false"
       },
       "showLog": true, // 显示调试日志

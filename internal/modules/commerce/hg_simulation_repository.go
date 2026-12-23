@@ -46,7 +46,7 @@ func HGNewSimTradeStore(ctx context.Context, db *sql.DB, topic string, cfg confi
 	if !cfg.Isolated() {
 		return nil, nil
 	}
-	if db == nil || topic == "" {
+	if cfg.Environment != config.EnvDebug || db == nil || topic == "" {
 		return nil, hgerrors.New(hgerrors.HGPaymentChannelUnavailable)
 	}
 	var version uint64
@@ -60,7 +60,7 @@ func HGNewSimTradeStore(ctx context.Context, db *sql.DB, topic string, cfg confi
 	}
 	var utc bool
 	if err := db.QueryRowContext(ctx, q.HGSimUTCConfigSQL).Scan(&utc); err != nil || !utc {
-		return nil, errors.New("模拟交易要求 MySQL 实例及连接时区显式配置为 UTC")
+		return nil, errors.New("模拟交易要求 MySQL 连接时区显式配置为 UTC")
 	}
 	return &HGSimTradeStore{db: db, outbox: outbox.NewRepository(db, topic), acceptNew: cfg.AcceptNew, pickup: hgSimDemoPickup{},
 		shopIAM: iam.NewHGService(iam.NewHGRepository(db)), receiptAfter: 7 * 24 * time.Hour}, nil

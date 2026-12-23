@@ -1,13 +1,21 @@
 # 模拟交易独立部署与停新手册
 
-适用于 `debug`、`pre`、`prod` 各自的**独占模拟实例**。`SERVER_ENV` 决定配置阶段，Go 的 `production` tag 选择业务入口。普通正式资金实例保持独占声明、模拟部署登记和模拟投影组关闭。模拟人民币不可兑换；网站和 API 应使用单独域名、测试账号与授权渠道。
+虚拟卡、模拟承运商和模拟售后仅允许 `SERVER_ENV=debug`。`production` 是 Go 业务入口构建标签。`pre` 与 `prod` 使用 [正式结算接口](API.md#正式结算渠道预留)，拒绝模拟部署声明；不得沿用调试数据库、商户或密钥。模拟人民币不可兑换。
+
+## 本机 VS Code 调试
+
+1. 选择 `MLC_GO Debug（主服务进程）`。在仓库外备份 `config/debug/trade.local.env`，此文件由本机管理，不进入 Git 和镜像。仅显式 `SERVER_ENV=debug` 时启动入口读取，进程环境与已有 `config/MLC.local.env` 优先。更改配置后先停止当前调试，再重新启动；仅刷新 Web 无法重新装配 Go 路由。
+2. 新开发机在既有独立 debug 环境中准备上述文件，使用下方模板里的模拟声明、稳定 ID、3 个独立随机 32 字节十六进制密钥和 `MLC_TRADE_SIMULATION_ACCEPT_NEW=true`；旧钱包调试充值、旧 CNY 沙箱及旧商城模拟收款须同时关闭。JWT、API 签名、MFA 等公共配置继续使用本机已有值。不要把示例文件里的空密钥覆盖到现有配置中。
+3. 先核对仅供开发、无正式资金的目标库已迁到 131 且 clean。新环境在该库的同一个 MySQL 客户端会话中执行 `SET @hg_deployment='<本机模拟部署标识>';` 和 `SOURCE deployments/trade/hg_debug_access.sql;`。该脚本将登记与超管三个菜单权限在同一事务中补齐；返回 `debug_registered=1` 才可继续，重复运行新增授权数应为 0。若 ID 不符，恢复本机原登记对应的配置，勿改写已有登记。
+4. 登录后进入 **运维管理 → 商城**。有效全局超管可以查看虚拟银行卡管理、模拟承运商、模拟售后核对。权限仍受单条绑定限制。独立银行申请和批准权限不随菜单开放；店主操作仍须本店资格。模拟承运商权限包括登记模拟轨迹，操作前需核对有效运单。
+5. 仅核验本机授权时，可设置 `SERVER_ENV=debug`、`MLC_CONFIG_DIR`（配置根目录绝对路径）及 `MLC_DEBUG_TRADE_CHECK_USER`（本人业务 ID），运行 `go test -tags production -count=1 -v -run '^TestHGSimDebugMenuAccess$' ./internal/modules/commerce/module`。该用例检查真实连接、装配和授权，不创建会话及业务单据。日常库不执行隔离压测脚本。
 
 ## 1. 配置与迁移
 
 1. 为该阶段准备独立 MySQL、Redis、Kafka 和 Centrifugo，以及单独的 Web/API 入口与管理网。复用单体基础配置结构（`base/` 和 `<stage>/`），通过 `MLC_CONFIG_DIR` 选独占目录。核对其他模块生效的外部客户端与后台任务：对象存储、通知、采集、分析服务等用同一隔离环境资源，非演练所需的集成按现有开关关闭。业务监听由负载均衡或容器网络限制，管理 `/healthz`、`/readyz`、`/metrics` 仅开放给探针和监控。
 2. 以 [`simulation.env.example`](../../deployments/trade/simulation.env.example) 为独占实例配置模板，初次保持 `MLC_TRADE_SIMULATION_ACCEPT_NEW=false`。从密钥管理注入独立 JWT、API 签名、MFA、PIN pepper、地址与物流密钥。Web `VITE_SIGN_SECRET` 与此部署的 `MLC_API_SIGN_SECRET` 一致；API 签名材料会进入前端构建，物流、地址、MFA、PIN 和 JWT 密钥留在对应服务。部署 ID 必须稳定，长度 16–64，字符为字母、数字、`_` 或 `-`；各阶段不能共用库或发布身份。
 3. 合并/替换 `<stage>/kafka.yaml` 时参考 [`kafka.yaml.example`](../../deployments/trade/kafka.yaml.example)。必须填入独占 broker；`mlc.domain.events` 保留为首个业务 topic，模拟投影订阅同一项，消费组在此集群唯一且跨重启保持不变。由发布系统在独占集群创建业务 topic 和既有 DLQ，分区数、复制因子和保留期按环境验证。使用私有 Centrifugo 和站内信通道，不跨环境复用项目或凭据。
-4. 升级前确认独占连接目标、备份与恢复演练、MySQL 8.4 和 DDL 锁预算。在独占 MySQL 的持久配置中设置 `[mysqld]` 下 `default-time-zone='+00:00'`；托管实例使用对应的数据库参数。`SELECT @@global.time_zone,@@session.time_zone` 都应为 `+00:00`、`UTC` 或 `Etc/UTC`，即使宿主机当前为 UTC 也不要留 `SYSTEM`。应用启动会校验，防止运单创建时间、支付截止和 worker 时间口径分离。已有错误时区写入的记录先复核单笔事实，避免批量重写时间。
+4. 升级前确认独占连接目标、备份与恢复演练、MySQL 8.4 和 DDL 锁预算。模拟业务和投影使用同一主库的独立连接池（上限为 12 与主池最大连接数的较小者），驱动对每个会话设置 `+00:00` 并在装配时校验。无需修改其他模块或 MySQL 全局时区。直接使用独占测试库的集成夹具仍要求该测试实例默认时区为 UTC。已有错误时区写入的记录先复核单笔事实，避免批量重写时间。
 5. 正常走仓库迁移工具，模拟路由要求 `migration_version>=131` 且 `dirty=false`；新库须依次应用全量仓库迁移，已有库只升待应用版本。在 MLC_GO 根目录执行，`HG_STAGE` 为相应阶段，`HG_SIM_CONFIG` 为此环境的绝对配置根。
 
 ```bash
@@ -21,13 +29,7 @@ go run -tags production ./cmd/hg_config_check --env="$HG_STAGE" --config-dir="$H
 go run -tags production ./cmd/hg_config_check --env="$HG_STAGE" --config-dir="$HG_SIM_CONFIG" --check=migration-version
 ```
 
-6. 运维账号在核实库的独占归属后，只登记一次稳定标识。用受限 MySQL 客户端执行下例，替换成实际部署 ID 与阶段，DB 连接材料由发布系统注入。若已存在行，比较 ID 与阶段；不覆盖旧部署。应用运行账号只需读取登记，不给它登记管理权限。
-
-```sql
-SELECT id,deployment_id,environment FROM commerce_sim_deployment WHERE id=1;
-INSERT INTO commerce_sim_deployment (id,deployment_id,environment)
-VALUES (1,'replace-with-unique-sim-id','debug');
-```
+6. 运维账号按前述本机调试步骤使用 [debug 登记及菜单授权 SQL](../../deployments/trade/hg_debug_access.sql)，仅在隔离的 debug 数据库执行。应用运行账号只需读取登记，不给它登记管理权限。
 
 7. 部署生产标签构建，业务入口按独占配置启动。先检查服务就绪，使用测试 JWT 按 [API 契约](API.md) 查 `GET /capabilities` 应返回 `simulation=true`、`acceptNew=false`。核对旧正式收款未装配、模拟投影进组以及 `mlc_sim_reconcile_pages_total` 随轮扫增长。普通实例上同一路径为 404。
 
@@ -44,7 +46,7 @@ env SERVER_ENV="$HG_STAGE" MLC_CONFIG_DIR="$HG_SIM_CONFIG" "$HG_SIM_BINARY"
 验收入口写入**一次性、未常驻登记的本机 debug 库**。Go 夹具在用例内创建随机化账号、隔离店铺、SKU、收货地址和 IAM 绑定；通过真实开卡、报价、预占、付款、预约、签收、退款和结算生成账本与单据。测试只清理本次授权和登记；资金记录保留给对账。用例不可对已登记的常驻部署运行。
 
 - 先在隔离 MySQL 与 Redis 上准备项目迁移。两者用非默认回环端口；`MLC_COMMERCE_TEST_CONFIG_DIR` 使用按本节准备的**完整** debug 配置根，包含 `video_comment` 本地存储和有效 Kafka 配置。Kafka、Centrifugo 使用独占非默认回环端口。
-- 在 MLC_React 根执行仓库 `build:pre`，给 `VITE_API_BASE`、`VITE_API_URL` 空值，注入一次性 `VITE_SIGN_SECRET` 并用 `--outDir` 指向测试目录。将 `MLC_SIM_TRADE_BROWSER_BUILD` 指向构建、`MLC_SIM_TRADE_BROWSER_TEST` 指向 React 仓的 `tests/responsive/hg_browser_interactions.mjs`；Go 接收相同签名材料、`HG_TMP_DIR` 及网关需要的两项隔离凭据。Chrome 和现有 Node 工具链必须可用。
+- 在 MLC_React 根执行 `node_modules/.bin/vite build --mode debug --outDir "$HG_SIM_WEB_DIR"`，给 `VITE_API_BASE`、`VITE_API_URL` 空值，注入一次性 `VITE_SIGN_SECRET`，输出到仓库外的测试目录。将 `MLC_SIM_TRADE_BROWSER_BUILD` 指向构建、`MLC_SIM_TRADE_BROWSER_TEST` 指向 React 仓的 `tests/responsive/hg_browser_interactions.mjs`；Go 接收相同签名材料、`HG_TMP_DIR` 及网关需要的两项隔离凭据。Chrome 和现有 Node 工具链必须可用。
 - 在 MLC_GO 根由当前 shell 或秘密管理注入 `SERVER_ENV=debug`、`MLC_COMMERCE_INTEGRATION=1`，以及 `MLC_COMMERCE_TEST_REDIS_ADDR`、`MLC_COMMERCE_TEST_KAFKA_ADDR`、`MLC_COMMERCE_TEST_CENTRIFUGO_ADDR`。确保本机日常 `MLC_DEBUG_MYSQL_PASSWORD` 不覆盖隔离配置，或显式使用隔离值。两个模式按顺序使用同一库。
 
 ```bash

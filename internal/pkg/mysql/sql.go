@@ -17,6 +17,7 @@ import (
 	SQLQueriesPackage "MLC_GO/internal/pkg/mysql/queries"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -30,7 +31,8 @@ var (
 )
 
 type HGSQLManager struct {
-	db *sql.DB
+	db           *sql.DB // 现有业务连接池，保持原会话设置。
+	hgSimulation *sql.DB // 仅 debug 虚拟卡使用，连接同一主库，每条连接显式 UTC。
 }
 
 const (
@@ -48,7 +50,11 @@ const (
 )
 
 func buildSQLDSN(cfg ConfigPackage.HGMySQLConfig) string {
-	return (&mysql.Config{
+	return hgMySQLDriverConfig(cfg).FormatDSN()
+}
+
+func hgMySQLDriverConfig(cfg ConfigPackage.HGMySQLConfig) *mysql.Config {
+	return &mysql.Config{
 		User:      cfg.User,
 		Passwd:    cfg.Password,
 		Net:       "tcp",
@@ -57,17 +63,43 @@ func buildSQLDSN(cfg ConfigPackage.HGMySQLConfig) string {
 		ParseTime: true,
 		Loc:       time.UTC,
 		Collation: "utf8mb4_general_ci",
-	}).FormatDSN()
+	}
 }
 
 func NewSQLManager() (*HGSQLManager, error) {
-	// db1, err : = NewSQLDB()
+	hgTrade, err := ConfigPackage.HGLoadTradeSimulationConfig()
+	if err != nil {
+		return nil, err
+	}
 	db, err := NewSQLDB()
 	if err != nil {
 		return nil, err
 	}
 	sqlManager := &HGSQLManager{db: db}
+	if hgTrade.Isolated() {
+		// 虚拟卡、履约和投影使用同库专用池，不改变其余业务对本地时间的解释。
+		hgCfg, err := ConfigPackage.GetMySQLConfig()
+		if err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		hgDriver := hgMySQLDriverConfig(hgCfg)
+		hgDriver.Params = map[string]string{"time_zone": "'+00:00'"}
+		hgPool, err := sql.Open("mysql", hgDriver.FormatDSN())
+		if err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		configureSQLPool(hgPool)
+		hgPool.SetMaxOpenConns(min(12, db.Stats().MaxOpenConnections))
+		sqlManager.hgSimulation = hgPool
+	}
 	return sqlManager, nil
+}
+
+// HGSimulationDB 返回仅供已登记 debug 模拟交易使用的 UTC 主库连接池，未启用时为空。
+func (sqlManager *HGSQLManager) HGSimulationDB() *sql.DB {
+	return sqlManager.hgSimulation
 }
 
 func NewSQLDB() (*sql.DB, error) {
@@ -115,6 +147,9 @@ func (sqlManger *HGSQLManager) GetSQLDB() *sql.DB {
 func (sqlManger *HGSQLManager) Close() error {
 	if sqlManger == nil || sqlManger.db == nil {
 		return nil
+	}
+	if sqlManger.hgSimulation != nil {
+		return errors.Join(sqlManger.hgSimulation.Close(), sqlManger.db.Close())
 	}
 	return sqlManger.db.Close()
 }

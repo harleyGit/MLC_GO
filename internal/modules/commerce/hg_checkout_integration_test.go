@@ -39,6 +39,13 @@ func (hgFixtureGateway) HGRefund(_ context.Context, charge HGFormalCharge, refun
 }
 
 func TestHGFormalCheckoutMySQL(t *testing.T) {
+	for _, hgChannel := range []string{HGFormalChannelAlipay, HGFormalChannelWeChat} {
+		t.Run(hgChannel, func(t *testing.T) { hgCheckFormalGatewayMySQL(t, hgChannel) })
+	}
+}
+
+// hgCheckFormalGatewayMySQL 使用相同用例验证两种正式渠道契约，所有外部事实来自测试适配器。
+func hgCheckFormalGatewayMySQL(t *testing.T, hgChannel string) {
 	db, ctx := hgCommerceLocalDB(t, 98)
 	// 先验证并连接本机 debug 数据库，再在测试进程内切换纯逻辑闸门；不加载 pre 凭据、不启 HTTP/Kafka。
 	before := viper.GetString("runtime.loaded_env")
@@ -46,7 +53,7 @@ func TestHGFormalCheckoutMySQL(t *testing.T) {
 	t.Setenv("SERVER_ENV", "pre")
 	viper.Set("runtime.loaded_env", "pre")
 	s, err := HGNewFormalCheckout(db, "fixture-not-dispatched", HGFormalCheckoutConfig{
-		Gateway: hgFixtureGateway{}, Channel: "ALIPAY", MerchantID: "fixture-channel", RedirectHost: "checkout.example.invalid",
+		Gateway: hgFixtureGateway{}, Channel: hgChannel, MerchantID: "fixture-channel", RedirectHost: "checkout.example.invalid",
 		CoinsPerCent: 2, CoinCapBPS: 1000,
 	})
 	if err != nil || s == nil {
@@ -153,6 +160,17 @@ func TestHGFormalCheckoutMySQL(t *testing.T) {
 	original, err := hgReadFormalRow(ctx, db, first.OrderID, users[0], false)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if original.charge.Channel != hgChannel {
+		t.Fatal("订单没有冻结部署指定的正式渠道")
+	}
+	hgWrong := hgFixtureProof(original.charge, "PAID", "WRONG-CHANNEL")
+	hgWrong.Channel = HGFormalChannelWeChat
+	if hgChannel == HGFormalChannelWeChat {
+		hgWrong.Channel = HGFormalChannelAlipay
+	}
+	if err = s.hgApplyCharge(ctx, users[0], first.OrderID, hgWrong, false); err == nil {
+		t.Fatal("另一渠道的收款凭证不得推进原订单")
 	}
 	bad := hgFixtureProof(original.charge, "PAID", "NOT-A-MATCHING-PROOF")
 	bad.AmountCent++

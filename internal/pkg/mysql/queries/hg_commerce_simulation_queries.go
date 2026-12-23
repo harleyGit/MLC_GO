@@ -3,9 +3,8 @@ package SQLQueriesPackage
 const (
 	// HGSimDeploymentSQL 在启用服务前点查单例部署标记，不能把相同环境名当作独占库证明。
 	HGSimDeploymentSQL = `SELECT 1 FROM commerce_sim_deployment WHERE id=1 AND deployment_id=? AND environment=?`
-	// 表的 CURRENT_TIMESTAMP 与命令中的 UTC_TIMESTAMP 必须同口径；全局值影响连接池随后打开的会话。
-	HGSimUTCConfigSQL = `SELECT @@GLOBAL.time_zone IN ('+00:00','UTC','Etc/UTC')
-		AND @@SESSION.time_zone IN ('+00:00','UTC','Etc/UTC')`
+	// 模拟专用池在每条新连接上固定 UTC，检查驱动实际生效的会话值，不修改日常调试库全局时区。
+	HGSimUTCConfigSQL = `SELECT @@SESSION.time_zone IN ('+00:00','UTC','Etc/UTC')`
 
 	// HGSimCommandReadSQL 按主体/操作/请求唯一键读取已提交的首次结果，避免异参重放。
 	HGSimCommandReadSQL = `SELECT request_hash,resource_id FROM commerce_sim_command WHERE actor_id=? AND operation=? AND request_id=?`

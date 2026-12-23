@@ -147,7 +147,7 @@ func mlc_main() {
 
 // loadRuntimeConfig 负责按当前 SERVER_ENV 加载对应的业务配置文件。
 func loadRuntimeConfig() error {
-	if err := ConfigPackage.InitRuntimeEnv(); err != nil {
+	if err := ConfigPackage.HGInitBusinessRuntimeEnv(); err != nil {
 		return err
 	}
 	env := ConfigPackage.GetEnv()

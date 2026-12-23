@@ -18,10 +18,15 @@ func (h *HGHandler) HGCheckoutCapabilities(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	enabled := h.formal.hgEnabled()
+	hgChannel := ""
+	if enabled {
+		hgChannel = h.formal.cfg.Channel
+	}
 	resp.SuccessResult(w, r, struct {
-		Enabled bool `json:"enabled"` // 有匹配的正式渠道时才为 true。
-		Coins   bool `json:"coins"`   // 已配置正式抵扣比例时可选 M 币。
-	}{enabled, enabled && h.formal.cfg.CoinsPerCent > 0})
+		Enabled bool   `json:"enabled"`           // 有匹配的正式渠道时才为 true。
+		Coins   bool   `json:"coins"`             // 已配置正式抵扣比例时可选 M 币。
+		Channel string `json:"channel,omitempty"` // 部署已装配的 WECHAT 或 ALIPAY，关闭时省略。
+	}{enabled, enabled && h.formal.cfg.CoinsPerCent > 0, hgChannel})
 }
 
 func (h *HGHandler) hgCheckoutUser(w http.ResponseWriter, r *http.Request) (string, bool) {

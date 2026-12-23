@@ -40,6 +40,14 @@ func GetKafkaConfig() (HGKafkaPackage.HGKafkaClusterConfig, bool, error) {
 	}
 
 	hgConfigureCrawlerConsumers(&cfg.Business)
+	// 本机虚拟卡与普通 debug 使用相同配置目录，仅已声明的模拟进程启动专属投影组。
+	if simulation, err := HGLoadTradeSimulationConfig(); err != nil {
+		return cfg, false, err
+	} else if simulation.Isolated() && cfg.Business.Consumers.CommerceSimulation.GroupID == "" {
+		cfg.Business.Consumers.CommerceSimulation = HGKafkaPackage.HGConsumerConfig{
+			Enabled: true, GroupID: "mlc-go-debug-commerce-simulation-" + simulation.DeploymentID,
+		}
+	}
 	// 去除每个 broker 两侧空白并丢弃空字符串，避免 YAML 中的 " " 被当成有效地址。
 	cfg.Business.Brokers = trimKafkaBrokers(cfg.Business.Brokers)
 	cfg.Log.Brokers = trimKafkaBrokers(cfg.Log.Brokers)

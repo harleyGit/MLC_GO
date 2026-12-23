@@ -52,6 +52,15 @@ func hgLoadLocalRuntimeEnv(configDir string) error {
 // InitRuntimeEnv 依次加载可选的 MLC.local.env 和共享的 MLC.env。
 // godotenv.Load 不覆盖进程已有变量，因此优先级为外部注入、本机覆盖、共享默认值。
 func InitRuntimeEnv() error {
+	return hgInitRuntimeEnv(false)
+}
+
+// HGInitBusinessRuntimeEnv 仅供主站入口使用，避免采集和其他工具读取模拟支付密钥。
+func HGInitBusinessRuntimeEnv() error {
+	return hgInitRuntimeEnv(os.Getenv("SERVER_ENV") == string(EnvDebug))
+}
+
+func hgInitRuntimeEnv(hgDebugTrade bool) error {
 	configDir := os.Getenv(hgConfigDirEnv)
 	if configDir == "" {
 		configDir = hgDefaultConfigDir
@@ -61,7 +70,12 @@ func InitRuntimeEnv() error {
 	}
 
 	envFile := filepath.Join(configDir, "MLC.env")
-	// godotenv.Load: 读取指定的 .env 文件，将里面的键值对加载到当前进程的环境变量中，之后可以通过 os.Getenv() 获取。
+	// 只有显式 debug 主进程加载本机模拟密钥。pre/prod 和只读配置工具不继承此文件。
+	if hgDebugTrade {
+		if err := godotenv.Load(filepath.Join(configDir, "debug", "trade.local.env")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("本机模拟交易环境文件加载失败")
+		}
+	}
 	if err := godotenv.Load(envFile); err != nil {
 		return fmt.Errorf("加载运行环境文件 %q 失败: %w", envFile, err)
 	}

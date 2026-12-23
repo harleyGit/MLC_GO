@@ -36,9 +36,22 @@
 
 旧 Commerce、M 币和钱包 API 保留原签名与响应语义。PIN 和动态码只出现在有界请求正文，不能写日志、URL 或持久化请求摘要。错误码增量见 [`../error-codes.v3.delta.json`](../error-codes.v3.delta.json)。
 
+## 正式结算渠道预留
+
+仅 `SERVER_ENV` 与加载配置同为 `pre` 或同为 `prod` 时使用 `/api/v1/commerce/checkout`。`GET /capabilities` 返回 `enabled`、`coins`，在部署已提供正式网关时另含 `channel`（`WECHAT` 或 `ALIPAY`）。前端据此显示微信支付或支付宝支付。尚未配置网关时返回 `enabled=false`，不接受新正式订单或换用虚拟卡。
+
+| 现有正式 API | 受信任的渠道适配器契约 |
+| --- | --- |
+| `POST /preview`、`POST /orders` | 由服务端核价，绑定商户、币种、金额和部署渠道。 |
+| `POST /orders/payment` | `HGFormalGateway.HGStart` 使用原支付 ID 请求渠道，只允许白名单内的 HTTPS 托管付款页。 |
+| `POST /orders/refresh`、`POST /orders/cancel` | `HGCheck` 向渠道查证并按需关闭；异渠道、商户、金额或支付 ID 不匹配时不得入账。 |
+| `POST /orders/refund` | `HGRefund` 以原支付和稳定退款单 ID 执行原路全额退款。 |
+
+`internal/modules/commerce/hg_checkout.go` 保留 `HGFormalCheckoutConfig` 和 `HGFormalGateway`。当前每个实例只允许注入一个正式适配器；支付中和退款中的订单不能通过切换渠道接管。上线前仍需对接微信或支付宝的商户凭据、渠道验签、查单及退款实现，并在对应沙箱联调。本次没有启用真实收款。
+
 ## 状态通知
 
-隔离实例的 `kafka.business.consumers.commerce_simulation` 可显式设置 `enabled: true` 和独立的 `group_id`，省略 `topics` 时复用 `kafka.business.topics` 的首项。事务 Outbox 中 `mall.sim_trade.changed` 按 `orderId` 路由，消费者从主库读取当前事实，Inbox 去重并只提高投影版本。两个写入阶段可重放：先按事件、本人和类别幂等入现有站内信，再持久化消费 Inbox 和版本投影。
+debug 模拟实例未指定消费组时，默认以部署 ID 区分专用模拟投影组。也可以在 `kafka.business.consumers.commerce_simulation` 显式设置 `enabled: true` 和独立的 `group_id`，省略 `topics` 时复用 `kafka.business.topics` 的首项。事务 Outbox 中 `mall.sim_trade.changed` 按 `orderId` 路由，消费者从主库读取当前事实，Inbox 去重并只提高投影版本。两个写入阶段可重放：先按事件、本人和类别幂等入现有站内信，再持久化消费 Inbox 和版本投影。
 
 站内信 `category=trade`，`targetType=sim_trade`，`targetId` 为订单 ID。Centrifugo 复用既有私有用户频道，`notification.inbox.updated.v1` 只含事件类别，无订单号、状态值或正文。客户端收到提示、断线重连或返回可见页时重查本人权威接口；收件箱偏好或网关故障不影响订单事实。
 
@@ -88,7 +101,7 @@
 | `POST /ops/bank/approvals` | `kind`、`accountId`、`ticket`、`reason`、`valueMinor`、`flag`、`expectedVersion`、`expectedControlVersion`、`requestId`、`currentPassword`、`mfaCode` | 活动全局超级管理员另需 `mall:sim_bank:request`。`ADJUST` 是非零正负增量，不传 `flag`；`POLICY` 不传账户、风控版本为 `"0"`；`FREEZE` 金额为 `"0"`。后两项 `flag` 表示是否启用开户或冻结。 |
 | `POST /ops/bank/approvals/decide` | `approvalId`、`requestId`、`decision`、`currentPassword`、`mfaCode` | 独立活动超级管理员另需 `mall:sim_bank:approve`。只能 `approve` 或 `reject`；申请过期、目标版本改变或申请授权失效进入 `STALE`。 |
 
-审批有效期 24 小时，增量绝对值上限 5,000,000 分，开户策略用 0–5,000,000 分的版本快照。审批资金变更与 MFA 消费、持久幂等、复式分录、审计及通知 Outbox 同事务；原命令重放可查询原终态。TOTP、密码不写入审计、事件或请求摘要。冻结推进单独的风控版本，仍可接收原路退款。新增权限默认无角色授权，独立部署经 IAM 另行授权；普通资金部署无这些路由。
+审批有效期 24 小时，增量绝对值上限 5,000,000 分，开户策略用 0–5,000,000 分的版本快照。审批资金变更与 MFA 消费、持久幂等、复式分录、审计及通知 Outbox 同事务；原命令重放可查询原终态。TOTP、密码不写入审计、事件或请求摘要。冻结推进单独的风控版本，仍可接收原路退款。迁移只登记权限定义。debug 部署脚本为内置超管补齐模拟卡读取、承运商登记和售后核对；模拟银行申请、审批与商家审核仍独立授权。正式资金部署无模拟路由。
 
 ## 对账异常
 

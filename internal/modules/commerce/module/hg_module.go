@@ -84,7 +84,7 @@ func HGRegisterModules(manager *mysql.HGSQLManager, redis *hgredis.RedisService,
 			panic("独立模拟交易部署禁止装配正式收款渠道")
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		simulation, err = commerce.HGNewSimTradeStore(ctx, db, eventConfig.Business.Topics[0], simulationConfig)
+		simulation, err = commerce.HGNewSimTradeStore(ctx, manager.HGSimulationDB(), eventConfig.Business.Topics[0], simulationConfig)
 		cancel()
 		if err != nil {
 			panic(err)

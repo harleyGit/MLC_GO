@@ -430,7 +430,7 @@ func hgBrowserStaffFixture(t *testing.T, ctx context.Context, db *sql.DB, client
 	}
 	return hgBrowserStaffSessions{Seller: hgIssue(seller),
 		Requester: hgAdmin(permission.HGSimBankRead, permission.HGSimBankAdjustRequest, permission.HGSimBankAdjustApprove,
-			permission.HGSimTradeCarrierWrite),
+			permission.HGSimTradeCarrierWrite, permission.HGSimTradeOpsRead),
 		Approver: hgAdmin(permission.HGSimBankRead, permission.HGSimBankAdjustApprove, permission.HGSimTradeOpsRead)}
 }
 

@@ -1,6 +1,6 @@
 # MLC 商城交易履约 · 实施状态
 
-更新日期：2026-12-23。当前 **T00–T16 `DONE`（本机隔离验收范围）**。依据、接口、证据和部署步骤分别见 [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md)、[API.md](API.md)、[VERIFICATION.md](VERIFICATION.md) 和 [DEPLOYMENT.md](DEPLOYMENT.md)。
+更新日期：2026-12-23。当前 **T00–T16 `DONE`（本机隔离验收范围），T17 日常 debug 菜单与正式支付接口已配置，原 VS Code 进程待重启**。依据、接口、证据和部署步骤分别见 [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md)、[API.md](API.md)、[VERIFICATION.md](VERIFICATION.md) 和 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
 ## 续作坐标
 
@@ -65,6 +65,7 @@ node --test src/api/hg_sign_path.test.js src/modules/pages/user/address/hg_addre
 | T14 可靠性、可观测、对账 | DONE `7a342f0` | `000131` 仅应用隔离 MySQL，`131 dirty=false`。真实集成注入一分担保漂移：异常单拒绝拨款并保留单一工单，健康单照常结算；复原后须游标工作者核验才放款，未重复入账。验证实际工作者指标、Inbox 缺口与恢复、DB 连接池失效后续作、Redis 客户端断开后原付款尝试和实际 Kafka/Centrifugo 同组接管。故障在客户端连接和消费者层注入，未进行基础设施进程重启或亿级全量合账。管理指标及 3 条规则通过 `promtool check rules`；Go 生产标签构建和相关包回归通过。 |
 | T15 端到端与容量基线 | DONE，Go `e5908c0` / React `560f481` | 真实浏览器签名回调通过权限、缺签、过期、正文变更、乱序、换单、同 ID 异内容和重放；签收后完成收货与结算。100/1000 同原建单命令均只预占一次；1000 请求争抢 100 件无超卖。维护期权威付款查询和原卡退款仍可用。商家游标修复后由 51 条候选驱动，真实 72 笔分成 50＋22。容量、Kafka lag `4→0`、A01–A20 和未验证边界见 [VERIFICATION.md](VERIFICATION.md)。Commerce `-race`、Chrome 及生产标签构建通过。 |
 | T16 交付与灰度 | DONE（本机演练） | 交付独占环境、Kafka 示例、47 个 HTTP 操作的 Swagger、种子及验收入口、迁移与前向修复手册。真实生产 Commerce 装配停新后保留原付款和尝试，拒绝跨用户付款及运单查询，关单及原卡退款后库存 `10/0/0`、原卡 `5000000` 分，两条退款分录净额零；对账工作者继续推进。重启隔离 MySQL/Redis/Kafka/Centrifugo 后全套通过，发现并加入 MySQL 显式 UTC 启动门禁，迁移仍为 `131 dirty=false`。本机离线核对 170 个 SKU、600 个账户及 1150 条分录无数量或余额差异。实际 pre/prod 模拟集群部署、负载下容灾及规模验收未执行。 |
+| T17 日常 debug 超管菜单与正式渠道预留 | 已配置，待 VS Code 重新启动主服务 | React `aa820f8`。本机 debug 全局超管的虚拟银行卡管理、模拟承运商、模拟售后核对已通过 IAM 权威核验。模拟交易限定在 debug，采用同库专用 UTC 连接池。微信、支付宝的受信网关契约已在隔离 MySQL 各自验证，未接真实商户。日常账号核对和隔离 Chrome 证据见 [VERIFICATION.md](VERIFICATION.md)。 |
 
 ## 下一步与恢复
 

@@ -28,9 +28,9 @@ func HGLoadTradeSimulationConfig() (HGTradeSimulationConfig, error) {
 		return HGTradeSimulationConfig{}, nil
 	}
 	stage, id := os.Getenv("SERVER_ENV"), os.Getenv("MLC_TRADE_SIMULATION_ID")
-	if deployment != "isolated" || !hgIsSupportedEnv(Env(stage)) || viper.GetString(hgLoadedEnvKey) != stage ||
+	if deployment != "isolated" || stage != string(EnvDebug) || viper.GetString(hgLoadedEnvKey) != stage ||
 		!hgTradeSimulationID.MatchString(id) || (accept != "" && accept != "true" && accept != "false") {
-		return HGTradeSimulationConfig{}, fmt.Errorf("模拟交易要求明确的独立部署、匹配环境及有效部署标识")
+		return HGTradeSimulationConfig{}, fmt.Errorf("模拟交易仅允许显式 debug、独立部署及有效部署标识")
 	}
 	if IsCommerceDebugTradingEnabled() || IsMallCNYSandboxEnabled() || IsWalletDebugPaymentEnabled() {
 		return HGTradeSimulationConfig{}, fmt.Errorf("虚拟卡部署与既有模拟收款通道互斥")

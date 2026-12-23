@@ -67,6 +67,12 @@ env -u MLC_DEBUG_MYSQL_PASSWORD SERVER_ENV=debug MLC_COMMERCE_INTEGRATION=1 MLC_
 
 正确性验证使用实施记录中的隔离变量并开启 `-race`，容量测时不启用 `-race`。两个包的真实测试共用单例部署登记，同一个库上须分开执行。
 
+## T17 日常 debug 与支付渠道预留
+
+- 已在日常 debug 库用稳定部署 ID 登记，按内置 `super_admin` 角色补齐三项菜单权限并更新策略修订号。首次增加 3 项，重复运行 0 项；银行调账发起和审批权限未增加。`TestHGSimDebugMenuAccess` 在日常库通过实际 IAM 快照、活动管理员鉴权、两个独立 UTC 会话、模拟仓储及投影配置核查；不读取用户登录凭证。
+- React `aa820f8` 的 debug 构建使用隔离测试超管，Chrome 真实展开商城菜单并分别打开虚拟银行卡管理、模拟售后核对和模拟承运商。`TestHGSim(Buyer|Staff)BrowserHTTPMySQL -race` 通过。旧调试进程按用户选择保留，日常 8080 尚需在 VS Code 停止并重新启动后确认。
+- `TestHGFormalCheckoutMySQL -race` 使用同一组隔离 MySQL 用例分别验证 `ALIPAY`、`WECHAT` 适配器契约和跨渠道错误凭证拒绝。真实商户联调尚未执行。`pre`、`prod` 的模拟配置拒绝由 `TestHGTradeSimulationIsolation` 覆盖。
+
 ## 发布边界
 
-测试物流仅为 `MLC_DEMO` 与手工模拟运单。`NOT_RUN`：实际 pre/prod 模拟集群部署、带流量断电和主从切换、生产硬件上的亿级代表性数据及长稳压测、生产共享 SKU 可售入库历史全量合账、真实承运商及 iOS Safari 真机。资金或库存发现失衡时按 [对账和恢复](RECONCILIATION.md) 停止新增承诺并核对相关单据。
+测试物流仅为 `MLC_DEMO` 与手工模拟运单。`NOT_RUN`：微信/支付宝实际商户联调及 pre/prod 真实部署、带流量断电和主从切换、生产硬件上的亿级代表性数据及长稳压测、生产共享 SKU 可售入库历史全量合账、真实承运商及 iOS Safari 真机。资金或库存发现失衡时按 [对账和恢复](RECONCILIATION.md) 停止新增承诺并核对相关单据。

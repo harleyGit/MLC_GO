@@ -18,6 +18,11 @@ import (
 	"time"
 )
 
+const (
+	HGFormalChannelWeChat = "WECHAT" // 微信支付，只有对应正式适配器就绪后才能发起。
+	HGFormalChannelAlipay = "ALIPAY" // 支付宝，订单创建时冻结渠道和商户号。
+)
+
 // HGFormalGateway 是正式收款渠道接口。实现者必须查询或验签渠道事实，不能转发客户端自报的成功。
 // 同一 PaymentID、RefundID 必须能安全重放；Close=true 只有在确认不可能再扣款时才可返回 CLOSED。
 // 支付截止时间、商户、币种及金额须在渠道侧校验；方法不得在 MySQL 事务内调用。
@@ -82,7 +87,7 @@ func HGNewFormalCheckout(db *sql.DB, topic string, cfg HGFormalCheckoutConfig) (
 		cfg.GroupLifetime = 24 * time.Hour
 	}
 	origin, err := url.Parse("https://" + cfg.RedirectHost)
-	if db == nil || topic == "" || (cfg.Channel != "ALIPAY" && cfg.Channel != "WECHAT") ||
+	if db == nil || topic == "" || (cfg.Channel != HGFormalChannelAlipay && cfg.Channel != HGFormalChannelWeChat) ||
 		!hgID(cfg.MerchantID) || err != nil || origin.Host != cfg.RedirectHost || !strings.Contains(origin.Hostname(), ".") ||
 		origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" ||
 		cfg.GroupMembers < 2 || cfg.GroupMembers > 10 || cfg.GroupLifetime < 15*time.Minute || cfg.GroupLifetime > 24*time.Hour ||
