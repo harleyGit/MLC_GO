@@ -55,6 +55,14 @@ func TestHGSimRefundAndSettlementMySQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	hgSimPayFixtureOrder(t, ctx, store, buyer, order)
+	// 维护窗口先关闭新增承诺；已付款查询、原卡退款和库存回补继续走同一事务。
+	store.acceptNew = false
+	if payment, err := store.hgSimCashier(ctx, buyer, order.PaymentID); err != nil || payment.AcceptNew || payment.Status != trade.HGSimPaid {
+		t.Fatalf("维护期不可丢失已付款结果：%s %v", payment.Status, err)
+	}
+	if _, err := store.HGQuoteSimOrder(ctx, buyer, trade.HGSimQuoteInput{ProductID: product, SKUID: sku, AddressID: addr, Quantity: 1}); hgerrors.Resolve(err).Code != hgerrors.HGPaymentChannelUnavailable {
+		t.Fatalf("维护期必须拒绝新报价：%v", err)
+	}
 	get := func() trade.HGSimOrderView {
 		t.Helper()
 		view, err := store.HGSimOrder(ctx, buyer, order.OrderID)
@@ -129,6 +137,7 @@ func TestHGSimRefundAndSettlementMySQL(t *testing.T) {
 		t.Fatalf("退款回补不守恒：%+v %v", stock, err)
 	}
 
+	store.acceptNew = true // 后续并发场景需要准备新的测试订单。
 	receivedBuyer := hgSimFixtureBuyer(t, ctx, db)
 	received := hgSimFixtureCompleteOrder(t, ctx, store, receivedBuyer, seller, shop, product, sku)
 	claim := hgSimSaleInput{OrderID: received.OrderID, RequestID: util.GenerateBusinessID("SALE"), Quantity: 1, Reason: "已收货退回"}

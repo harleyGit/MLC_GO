@@ -161,4 +161,8 @@ const (
 	HGSimFixtureAuditOutboxFindSQL      = `SELECT id,event_id FROM outbox_event WHERE event_key=? AND event_name='mall.sim_trade.changed' ORDER BY id DESC LIMIT 1`
 	HGSimFixtureAuditOutboxPublishedSQL = `UPDATE outbox_event SET status='published',published_at=UTC_TIMESTAMP(3)-INTERVAL 2 MINUTE
 		WHERE id=? AND event_id=? AND event_key=?`
+	// 只读独占性能夹具应用账号可见的计数；实例死锁计数由隔离监控账号另行采样。
+	HGSimFixtureCapacityCountersSQL = `SHOW GLOBAL STATUS WHERE Variable_name IN ('Com_commit','Innodb_row_lock_waits')`
+	HGSimFixtureBuyerPagePlanSQL    = `EXPLAIN ANALYZE ` + HGSimBuyerOrderPageSQL
+	HGSimFixtureShopPagePlanSQL     = `EXPLAIN ANALYZE ` + HGSimMerchantOrdersSQL
 )

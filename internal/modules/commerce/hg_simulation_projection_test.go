@@ -169,9 +169,15 @@ func TestHGSimProjectionKafkaMySQL(t *testing.T) {
 	}
 	newer := hgSimProjectionPayloads(t, ctx, db, order.OrderID)
 	outOfOrder := hgSimProjectionPayloads(t, ctx, db, otherOrder.OrderID)
+	replayStart := time.Now()
 	send(order.OrderID, newer[1])
 	for _, raw := range [][]byte{outOfOrder[1], outOfOrder[0], outOfOrder[0]} {
 		send(otherOrder.OrderID, raw)
+	}
+	end := hgSimProjectionEndOffset(t, ctx, topic)
+	behind := end - hgSimProjectionOffset(t, ctx, topic)
+	if end != 5 || behind != 4 {
+		t.Fatalf("接管前应有四条实际积压：末位点=%d lag=%d", end, behind)
 	}
 	var handled atomic.Int32
 	restarted := start(hgSimProjectionProbe(func(ctx context.Context, envelope events.EventEnvelope) error {
@@ -179,7 +185,8 @@ func TestHGSimProjectionKafkaMySQL(t *testing.T) {
 		return projector.Handle(ctx, envelope)
 	}))
 	defer restarted.Close()
-	hgSimAwaitOffset(t, ctx, topic, 5)
+	hgSimAwaitOffset(t, ctx, topic, end)
+	t.Logf("Kafka 单分区接管：提交位点 1→%d，lag %d→0，发布至提交耗时 %s", end, behind, time.Since(replayStart).Round(time.Millisecond))
 	if count := handled.Load(); count != 4 {
 		t.Fatalf("接管后应从已提交位点续读四条，实际=%d", count)
 	}
@@ -205,6 +212,23 @@ func TestHGSimProjectionKafkaMySQL(t *testing.T) {
 	if err != nil || len(notices) != 0 {
 		t.Fatalf("店铺不能看到未付款的交易消息：%d %v", len(notices), err)
 	}
+}
+
+func hgSimProjectionEndOffset(t *testing.T, ctx context.Context, topic string) int64 {
+	t.Helper()
+	request := kmsg.NewPtrListOffsetsRequest()
+	request.ReplicaID = -1
+	request.Topics = []kmsg.ListOffsetsRequestTopic{{Topic: topic, Partitions: []kmsg.ListOffsetsRequestTopicPartition{
+		{Partition: 0, Timestamp: -1}, // Kafka 约定 -1 查询末位点。
+	}}}
+	result, err := request.RequestWith(ctx, hgkafka.HGClient())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Topics) != 1 || len(result.Topics[0].Partitions) != 1 || result.Topics[0].Partitions[0].ErrorCode != 0 {
+		t.Fatal("无法读取隔离测试分区末位点")
+	}
+	return result.Topics[0].Partitions[0].Offset
 }
 
 func hgSimProjectionPayloads(t *testing.T, ctx context.Context, db *sql.DB, orderID string) [][]byte {

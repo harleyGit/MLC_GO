@@ -1,6 +1,6 @@
 # MLC 商城交易履约 · 实施状态
 
-更新日期：2026-12-23。当前 **T00–T14 `DONE`，T15 待开始**。依据和计划见 [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md)，已实现接口见 [API.md](API.md)。
+更新日期：2026-12-23。当前 **T00–T15 `DONE`（本机验收范围），T16 待开始**。依据、接口和证据分别见 [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md)、[API.md](API.md) 和 [VERIFICATION.md](VERIFICATION.md)。
 
 ## 续作坐标
 
@@ -62,8 +62,8 @@ node --test src/api/hg_sign_path.test.js src/modules/pages/user/address/hg_addre
 | T11 银行运营监管 | DONE `2340bef` | `000130` 隔离 MySQL `130 dirty=false`。`TestHGSimBankSeparateApprovalMySQL -race` 使用真实 IAM、MySQL、Redis 和 TOTP，从两名活动超管独立审批，验证自批、错误 MFA、越权、申请过期、版本变化、禁止负余额、重复裁决、冻结风控版本；新增 1000 分仅一笔，开户策略只影响新卡，实际审批事件重复投影仅一条卡主通知。真实开户 100/1000、退款和 Kafka/Centrifugo 投影回归及生产标签构建通过。 |
 | T12 React 买家闭环 | DONE，React `e61aa24` | `TestHGSimBuyerBrowserHTTPMySQL -race` 由 Chrome 走真实签名、JWT 会话、MySQL、Redis 和 IAM TOTP：确认页、开卡及设 PIN、错误 PIN、真实建单及付款成功后截断 HTTP 正文、刷新和两标签补读、不提前确认收货、无运单空态和售后申请。只创建一单，付款命令共两次（错误 PIN 一次、正确 PIN 一次），实扣 599900 分，余额 4400100，账本两条净额零，库存 `9/0/1`。独立 UI 夹具覆盖 320/390/768/1024/1440px、Escape 清空 PIN、丢响应恢复及原商城响应式回归。定向 ESLint、预发布构建、134 项 Node 用例、Go 标签构建与回归通过。可信签收后的浏览器收货已由 T13 验证。 |
 | T13 React 商家与运营闭环 | DONE，React `ec7e1f0` | `TestHGSimStaffBrowserHTTPMySQL -race` 通过：真实 shop 作用域及买家直达负向、店主拒绝售后和审计解封、批量打包、后台预约、授权承运商四阶段、买家确认收货、结算账本两条净额零及担保归零、两名运营 TOTP 发起/审批、无自批入口、原卡模拟增量 1000 分。Chrome 覆盖 320/390/1024/1440px 店主视图；UI 夹具另验证批量部分成功/冲突与空游标页。93 项定向 Node、ESLint、预发布构建、Go Commerce/Router/响应回归通过。扩大到 `hg_navigation_integration.test.js`、`hg_page_registry.test.js` 的两项失败在 React `e61aa24` 归档独立复现；真实 Chromium 路由回归通过。 |
-| T14 可靠性、可观测、对账 | DONE | `000131` 仅应用隔离 MySQL，`131 dirty=false`。真实集成注入一分担保漂移：异常单拒绝拨款并保留单一工单，健康单照常结算；复原后须游标工作者核验才放款，未重复入账。验证实际工作者指标、Inbox 缺口与恢复、DB 连接池失效后续作、Redis 客户端断开后原付款尝试和实际 Kafka/Centrifugo 同组接管。故障在客户端连接和消费者层注入，未进行基础设施进程重启或亿级全量合账。管理指标及 3 条规则通过 `promtool check rules`；Go 生产标签构建和相关包回归通过。 |
-| T15 端到端与容量基线 | TODO | 等待 T00–T14。 |
+| T14 可靠性、可观测、对账 | DONE `7a342f0` | `000131` 仅应用隔离 MySQL，`131 dirty=false`。真实集成注入一分担保漂移：异常单拒绝拨款并保留单一工单，健康单照常结算；复原后须游标工作者核验才放款，未重复入账。验证实际工作者指标、Inbox 缺口与恢复、DB 连接池失效后续作、Redis 客户端断开后原付款尝试和实际 Kafka/Centrifugo 同组接管。故障在客户端连接和消费者层注入，未进行基础设施进程重启或亿级全量合账。管理指标及 3 条规则通过 `promtool check rules`；Go 生产标签构建和相关包回归通过。 |
+| T15 端到端与容量基线 | DONE，React `560f481` | 真实浏览器签名回调通过权限、缺签、过期、正文变更、乱序、换单、同 ID 异内容和重放；签收后完成收货与结算。100/1000 同原建单命令均只预占一次；1000 请求争抢 100 件无超卖。维护期权威付款查询和原卡退款仍可用。商家游标修复后由 51 条候选驱动，真实 72 笔分成 50＋22。容量、Kafka lag `4→0`、A01–A20 和未验证边界见 [VERIFICATION.md](VERIFICATION.md)。Commerce `-race`、Chrome 及生产标签构建通过。 |
 | T16 交付与灰度 | TODO | 等待 T15。 |
 
 ## 下一步与恢复
@@ -77,4 +77,5 @@ node --test src/api/hg_sign_path.test.js src/modules/pages/user/address/hg_addre
 7. T11 使用第 3 步变量，执行 `go test -race -tags production -count=1 -v -run '^TestHGSim(BankSeparateApprovalMySQL|BankRequestBounds|BankActivationMySQL|RefundAndSettlementMySQL|ProjectionKafkaMySQL)$' ./internal/modules/commerce`。运营夹具的 IAM 授权、MFA 与密码只存在于隔离环境；策略用第二次有效审批复原。
 8. T12/T13 真实浏览器集成在 React 仓以 `VITE_API_BASE='' VITE_API_URL='' VITE_SIGN_SECRET=<本次隔离签名材料> npm run build:pre -- --outDir <隔离目录>/web-staff` 构建；Go 复用第 2 步隔离变量，传相同 `VITE_SIGN_SECRET`、`MLC_SIM_TRADE_BROWSER_BUILD=<隔离目录>/web-staff`、`MLC_SIM_TRADE_BROWSER_TEST=<React仓>/tests/responsive/hg_browser_interactions.mjs`、`HG_TMP_DIR=<批准的临时目录>`，执行 `go test -race -tags production -count=1 -v -run '^TestHGSim(Buyer|Staff)BrowserHTTPMySQL$' ./internal/modules/commerce/module`。同包测试复用生产 Commerce 的 IAM 授权器。夹具套件另运行 `node tests/responsive/hg_browser_interactions.mjs <隔离目录>/web-staff`。真实用例在成功提交后发送响应头并截断正文；测试流水留在隔离库。
 9. T14 用第 2 步变量执行 `go test -race -tags production -count=1 -v -run '^TestHGSim(ReconcileHoldsAndResumesMySQL|PaymentAtomicMySQL|BankSeparateApprovalMySQL|RefundAndSettlementMySQL|ReceiptAndSettlementMySQL)$' ./internal/modules/commerce`；用第 3 步变量复跑 `TestHGSimProjectionKafkaMySQL`。两组分开通过。`000131` 的运维和全量扫描边界见 [RECONCILIATION.md](RECONCILIATION.md)。
-10. 继续 T15：运行签名物流 HTTP 正反例、模拟关闭新交易时的存量通道、阶梯及热点容量基线；补 A01–A20 矩阵及未执行证据。
+10. T15 用前述隔离变量，执行买家/商家浏览器、Commerce 正确性测试及 [容量命令](VERIFICATION.md#复跑命令)。钱包、通知、Router、响应、配置及迁移包通过。根包扩检的两个 IM 用例 `TestHGIMPrivateUploadCannotSignSealedOrUnboundedObjects`、`TestHGIMCallTokenRechecksAuthorityAfterRoomCreation` 在 Go `aede1e6` 归档复现同一失败，与本阶段改动无关。
+11. 继续 T16：提供独占部署模板、隔离种子与验收入口、迁移与前向恢复步骤，验证关闭新增承诺及存量查询、退款和对账。

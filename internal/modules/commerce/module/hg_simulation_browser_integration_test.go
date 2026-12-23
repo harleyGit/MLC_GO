@@ -130,6 +130,10 @@ func hgSimBrowserHTTPMySQL(t *testing.T, staff bool) {
 	if err = store.HGConfigureSimAddressKey(hgKey()); err != nil {
 		t.Fatal(err)
 	}
+	logisticsKey := hgKey()
+	if err = store.HGConfigureSimLogisticsKey(logisticsKey); err != nil {
+		t.Fatal(err)
+	}
 	buyer, seller := util.GenerateBusinessID("BROWSERBUYER"), util.GenerateBusinessID("BROWSERSELLER")
 	password, salt := rand.Text(), rand.Text()
 	hgWrite(q.HGCommerceFixtureUserSQL, buyer, buyer, util.HashPassword(password, salt), salt)
@@ -194,6 +198,25 @@ func hgSimBrowserHTTPMySQL(t *testing.T, staff bool) {
 	var hgHoldReads atomic.Bool
 	var hgCreated, hgConfirmations atomic.Int32
 	var hgLostPayment atomic.Pointer[string]
+	var hgServer *httptest.Server
+	var staffSessions hgBrowserStaffSessions
+	if staff {
+		staffSessions = hgBrowserStaffFixture(t, ctx, db, client, authority, seller, shop)
+		mux.HandleFunc("POST /__hg_trade_signed_delivery", func(w http.ResponseWriter, r *http.Request) {
+			payment := hgLostPayment.Load() // 仅可为本次成功付款的夹具测试签名回调。
+			if payment == nil {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			err := hgExerciseSimLogisticsHTTP(r.Context(), db, hgServer, *payment, buyer, session.AccessToken, staffSessions.Requester.Token, logisticsKey)
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}
 	mux.HandleFunc("GET /__hg_trade_committed", func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("operation") {
 		case "order":
@@ -213,7 +236,7 @@ func hgSimBrowserHTTPMySQL(t *testing.T, staff bool) {
 		hgHoldReads.Store(false)
 		w.WriteHeader(http.StatusNoContent)
 	})
-	hgServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	hgServer = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		if hgHoldReads.Load() && (path == hgPrefix+"/payments/cashier" || path == hgPrefix+"/payments/detail") {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -251,13 +274,14 @@ func hgSimBrowserHTTPMySQL(t *testing.T, staff bool) {
 		w.WriteHeader(hgBuffer.Code)
 		_, _ = w.Write(hgBuffer.Body.Bytes())
 	}))
+	hgServer.Start()
 	defer hgServer.Close()
 
 	hgInputs := map[string]any{"origin": hgServer.URL, "product": product, "sku": sku, "buyer": buyer,
 		"token": session.AccessToken, "password": password, "mfa": hgBrowserTOTP(hgSecret, time.Now().Unix()/30), "pin": "314159"}
 	hgTicket := util.GenerateBusinessID("SIMWEBTICKET")
 	if staff {
-		hgInputs["staff"] = hgBrowserStaffFixture(t, ctx, db, client, authority, seller, shop)
+		hgInputs["staff"] = staffSessions
 		hgInputs["ticket"] = hgTicket
 		hgPickup, hgSettle := commerce.HGStartSimPickupWorker(store), commerce.HGStartSimSettlementWorker(store)
 		defer hgPickup.Close()
@@ -300,8 +324,20 @@ func hgSimBrowserHTTPMySQL(t *testing.T, staff bool) {
 	}
 }
 
+type hgBrowserOpsSession struct {
+	Token    string `json:"token"`    // 本次隔离运营 JWT，测试过程结束即失效。
+	Password string `json:"password"` // 一次性隔离主体的登录密码。
+	Seed     string `json:"seed"`     // 浏览器验收时在测试进程生成 TOTP 的临时种子，不写入仓库。
+}
+
+type hgBrowserStaffSessions struct {
+	Seller    string              `json:"seller"`    // 获本店作用域授权的已审核店主 JWT。
+	Requester hgBrowserOpsSession `json:"requester"` // 发起人及本次签名物流验收身份。
+	Approver  hgBrowserOpsSession `json:"approver"`  // 另一位独立审批人。
+}
+
 // hgBrowserStaffFixture 注册活动的店主和不同的运营账号，模拟资金操作仍走实际 IAM 与当前 TOTP。
-func hgBrowserStaffFixture(t *testing.T, ctx context.Context, db *sql.DB, client *redis.Client, authority *iam.HGService, seller, shop string) map[string]any {
+func hgBrowserStaffFixture(t *testing.T, ctx context.Context, db *sql.DB, client *redis.Client, authority *iam.HGService, seller, shop string) hgBrowserStaffSessions {
 	t.Helper()
 	hgWrite := func(query string, args ...any) sql.Result {
 		t.Helper()
@@ -344,7 +380,7 @@ func hgBrowserStaffFixture(t *testing.T, ctx context.Context, db *sql.DB, client
 		}
 		return session.AccessToken
 	}
-	hgAdmin := func(super bool, codes ...permission.HGPermission) map[string]string {
+	hgAdmin := func(codes ...permission.HGPermission) hgBrowserOpsSession {
 		t.Helper()
 		actor, password, salt := util.GenerateBusinessID("SIMWEBOPS"), rand.Text(), rand.Text()
 		mobile := "SWB" + actor[len(actor)-8:] // 仅本次隔离管理员记录用的唯一占位。
@@ -361,9 +397,7 @@ func hgBrowserStaffFixture(t *testing.T, ctx context.Context, db *sql.DB, client
 			}
 		})
 		hgBind(actor, "global", "", codes...)
-		if super {
-			hgWrite(q.HGCommerceFixtureAdminGrantSQL, actor, actor)
-		}
+		hgWrite(q.HGCommerceFixtureAdminGrantSQL, actor, actor)
 		factor, _, err := authority.HGEnrollOwnMFA(ctx, actor, password)
 		if err != nil {
 			t.Fatal("隔离运营无法启用 MFA")
@@ -372,24 +406,19 @@ func hgBrowserStaffFixture(t *testing.T, ctx context.Context, db *sql.DB, client
 		if err != nil || authority.HGConfirmOwnMFA(ctx, actor, hgBrowserTOTP(seed, time.Now().Unix()/30-1)) != nil {
 			t.Fatal("隔离运营 MFA 无法确认")
 		}
-		return map[string]string{"token": hgIssue(actor), "password": password, "seed": hex.EncodeToString(seed)}
+		return hgBrowserOpsSession{Token: hgIssue(actor), Password: password, Seed: hex.EncodeToString(seed)}
 	}
-	return map[string]any{"seller": hgIssue(seller),
-		"requester": hgAdmin(true, permission.HGSimBankRead, permission.HGSimBankAdjustRequest, permission.HGSimBankAdjustApprove,
+	return hgBrowserStaffSessions{Seller: hgIssue(seller),
+		Requester: hgAdmin(permission.HGSimBankRead, permission.HGSimBankAdjustRequest, permission.HGSimBankAdjustApprove,
 			permission.HGSimTradeCarrierWrite),
-		"approver": hgAdmin(true, permission.HGSimBankRead, permission.HGSimBankAdjustApprove)}
+		Approver: hgAdmin(permission.HGSimBankRead, permission.HGSimBankAdjustApprove)}
 }
 
 // hgVerifyBrowserSettlement 从支付对应订单点查结算分录及账户，不以内存页面状态代替守恒校验。
 func hgVerifyBrowserSettlement(t *testing.T, ctx context.Context, db *sql.DB, payment, buyer string) {
 	t.Helper()
-	var order, currency string
-	var version uint64
-	var amount int64
-	var status uint8
-	var expires, now time.Time
-	if err := db.QueryRowContext(ctx, q.HGSimPaymentReadSQL, payment, buyer, buyer).
-		Scan(&order, &version, &amount, &currency, &status, &expires, &now); err != nil {
+	order, err := hgBrowserPaidOrder(ctx, db, payment, buyer)
+	if err != nil {
 		t.Fatal(err)
 	}
 	var settlement, shop, phase string

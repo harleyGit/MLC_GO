@@ -3,11 +3,13 @@ package commerce
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"MLC_GO/internal/modules/trade"
 	q "MLC_GO/internal/pkg/mysql/queries"
@@ -49,9 +51,16 @@ func TestHGSimQuoteReplayCancelMySQL(t *testing.T) {
 	db, ctx := hgSimTestDB(t, hgSimSchemaVersion)
 	store := hgSimTestStore(t, db, ctx)
 	product, sku, _, _ := hgSimFixtureCatalog(t, ctx, db, 1)
+	const specs = `{"颜色":"冰川白","容量":"256GB"}`
+	hgSimExecFixture(t, ctx, db, q.HGCommerceFixtureSKUSpecsSQL, specs, specs, sku, product)
 	buyer, other := hgSimFixtureBuyer(t, ctx, db), hgSimFixtureBuyer(t, ctx, db)
 	address := hgSimFixtureAddress(t, ctx, db, buyer)
 	input := trade.HGSimQuoteInput{ProductID: product, SKUID: sku, Quantity: 1, AddressID: address}
+	invalidQuantity := input
+	invalidQuantity.Quantity = 11
+	if _, err := store.HGQuoteSimOrder(ctx, buyer, invalidQuantity); hgerrors.Resolve(err).Code != hgerrors.HGCommonInvalidParam {
+		t.Fatalf("超出数量上限的报价必须拒绝：%v", err)
+	}
 	if _, err := store.HGQuoteSimOrder(ctx, other, input); hgerrors.Resolve(err).Code != hgerrors.HGCommonNotFound {
 		t.Fatalf("其他买家不得使用此地址：%v", err)
 	}
@@ -82,6 +91,15 @@ func TestHGSimQuoteReplayCancelMySQL(t *testing.T) {
 	if err != nil || order.Status != trade.HGSimPendingPayment || order.PaymentID == "" || order.AmountMinor != 120 {
 		t.Fatalf("建单结果不符：%+v %v", order, err)
 	}
+	wantSpecs := func(raw json.RawMessage) {
+		t.Helper()
+		var values map[string]string
+		if err := json.Unmarshal(raw, &values); err != nil || values["颜色"] != "冰川白" || values["容量"] != "256GB" {
+			t.Fatalf("报价或订单没有保留成交 SKU 快照：%v", err)
+		}
+	}
+	wantSpecs(quote.Specs)
+	wantSpecs(order.Specs)
 	if duplicate, err := store.HGCreateSimOrder(ctx, buyer, command); err != nil || duplicate.OrderID != order.OrderID {
 		t.Fatalf("同请求未恢复原订单：%v", err)
 	}
@@ -103,6 +121,49 @@ func TestHGSimQuoteReplayCancelMySQL(t *testing.T) {
 		closed, err := store.HGCancelSimOrder(ctx, buyer, order.OrderID)
 		if err != nil || closed.Status != trade.HGSimClosed || closed.Version != 2 {
 			t.Fatalf("关闭只应发生一次：%+v %v", closed, err)
+		}
+	}
+}
+
+func TestHGSimCreateSameRequestConcurrencyMySQL(t *testing.T) {
+	db, ctx := hgSimTestDB(t, hgSimSchemaVersion)
+	store := hgSimTestStore(t, db, ctx)
+	for _, requests := range []int{100, 1000} {
+		product, sku, _, seller := hgSimFixtureCatalog(t, ctx, db, 1)
+		buyer := hgSimFixtureBuyer(t, ctx, db)
+		address := hgSimFixtureAddress(t, ctx, db, buyer)
+		quote, err := store.HGQuoteSimOrder(ctx, buyer, trade.HGSimQuoteInput{ProductID: product, SKUID: sku, AddressID: address, Quantity: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		command := trade.HGSimCreateInput{QuoteID: quote.ID, RequestID: util.GenerateBusinessID("SIMSAME")}
+		type hgResult struct {
+			order trade.HGSimOrderView // 同一请求的权威订单及支付单。
+			err   error                // 原请求必须成功回放，不能返回售罄。
+		}
+		start := make(chan struct{})
+		results := make(chan hgResult, requests)
+		for range requests {
+			go func() {
+				<-start
+				order, err := store.HGCreateSimOrder(ctx, buyer, command)
+				results <- hgResult{order, err}
+			}()
+		}
+		close(start)
+		first := <-results
+		if first.err != nil || first.order.OrderID == "" || first.order.PaymentID == "" {
+			t.Fatalf("同原请求未生成权威单据：%v", first.err)
+		}
+		for range requests - 1 {
+			replay := <-results
+			if replay.err != nil || replay.order.OrderID != first.order.OrderID || replay.order.PaymentID != first.order.PaymentID {
+				t.Errorf("并发相同请求未恢复同一单据：%v", replay.err)
+			}
+		}
+		stock, err := HGNewOrderStore(db).HGStock(ctx, seller, product, "BLACK")
+		if err != nil || stock.Available != 0 || stock.Reserved != 1 || stock.Sold != 0 {
+			t.Fatalf("同原请求只允许一次预占：%+v %v", stock, err)
 		}
 	}
 }
@@ -183,12 +244,16 @@ func TestHGSimInventoryConcurrencyMySQL(t *testing.T) {
 	var running sync.WaitGroup
 	failures := make(chan error, requests)
 	start := make(chan struct{})
+	latencies := make([]time.Duration, requests) // 阶梯基线外单独测量的单 SKU 突刺，每请求一个槽。
+	before := db.Stats()
 	for i, input := range quotes {
 		running.Add(1)
-		go func(buyer string, request trade.HGSimCreateInput) {
+		go func(index int, buyer string, request trade.HGSimCreateInput) {
 			defer running.Done()
 			<-start
+			began := time.Now()
 			_, err := store.HGCreateSimOrder(ctx, buyer, request)
+			latencies[index] = time.Since(began)
 			switch {
 			case err == nil:
 				success.Add(1)
@@ -197,10 +262,12 @@ func TestHGSimInventoryConcurrencyMySQL(t *testing.T) {
 			default:
 				failures <- err
 			}
-		}(owners[i%buyers], input)
+		}(i, owners[i%buyers], input)
 	}
+	began := time.Now()
 	close(start)
 	running.Wait()
+	elapsed := time.Since(began)
 	close(failures)
 	if err := <-failures; err != nil {
 		t.Fatal(err)
@@ -209,4 +276,9 @@ func TestHGSimInventoryConcurrencyMySQL(t *testing.T) {
 	if err != nil || success.Load() != 100 || exhausted.Load() != 900 || stock.Available != 0 || stock.Reserved != 100 || stock.Sold != 0 {
 		t.Fatalf("库存竞争不守恒：成功=%d 售罄=%d 库存=%+v 错误=%v", success.Load(), exhausted.Load(), stock, err)
 	}
+	slices.Sort(latencies)
+	after := db.Stats()
+	t.Logf("热点 sku: 请求=%d 成功=%d 售罄=%d 非预期错误=0 吞吐=%.1f/s p95=%s p99=%s 池等待=%d/%s",
+		requests, success.Load(), exhausted.Load(), float64(requests)/elapsed.Seconds(), latencies[949], latencies[989],
+		after.WaitCount-before.WaitCount, after.WaitDuration-before.WaitDuration)
 }

@@ -25,6 +25,7 @@ const (
 	HGCommerceFixtureProductSQL                = `INSERT INTO commerce_product(product_id,merchant_id,category_id,audit_status,sale_status,published_version) VALUES(?,?,?,'APPROVED','ON_SHELF',1)`
 	HGCommerceFixtureVersionSQL                = `INSERT INTO commerce_product_version(product_id,content_version,title,images_json) VALUES(?,1,?,JSON_ARRAY())`
 	HGCommerceFixtureSKUSQL                    = `INSERT INTO commerce_sku(sku_id,product_id,content_version,sku_code,specs_json,spec_hash,price_cent,initial_stock) VALUES(?,?,1,'BLACK',JSON_OBJECT(),UNHEX(SHA2('{}',256)),100,10)`
+	HGCommerceFixtureSKUSpecsSQL               = `UPDATE commerce_sku SET specs_json=CAST(? AS JSON),spec_hash=UNHEX(SHA2(?,256)) WHERE sku_id=? AND product_id=?`
 	HGCommerceFixtureStockSQL                  = `INSERT INTO commerce_inventory(product_id,sku_code,available) VALUES(?,'BLACK',10)`
 	HGCommerceFixtureAddressSQL                = `INSERT INTO user_addresses(address_id,user_id,receiver_name,receiver_phone,region,province_code,city_code,detail_address) VALUES(?,?,?,?,?,?,?,?)`
 	HGCommerceFixtureMediaSQL                  = `INSERT INTO commerce_media(user_id,image_url,storage_key,status) VALUES(?,?,?,1)`

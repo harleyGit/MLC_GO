@@ -32,13 +32,13 @@ const (
 	HGSimOrderDetailSQL = `SELECT ` + hgSimOrderColumns + hgSimOrderJoin + `
 		WHERE o.checkout_mode=2 AND o.trade_order_id=?`
 	HGSimOwnerOrderSQL = HGSimOrderDetailSQL + ` AND o.user_id=? AND BINARY o.user_id=?`
-	// 主查询只读 (user_id,checkout_mode,id) 游标索引，最多 51 行；不返回地址、买家凭证。
+	// 按 (user_id,checkout_mode,id) 索引取最多 51 笔游标候选后再点查；不返回地址、买家凭证。
 	HGSimBuyerOrderPageSQL = `SELECT ` + hgSimOrderColumns + `
 		FROM (SELECT id FROM commerce_order FORCE INDEX (idx_commerce_buyer_mode_cursor)
 			WHERE user_id=? AND BINARY user_id=? AND checkout_mode=2 AND id<=? ORDER BY id DESC LIMIT 51) AS page
 		STRAIGHT_JOIN commerce_order o ON o.id=page.id
-		JOIN commerce_sim_order s ON s.order_id=o.trade_order_id
-		JOIN payment_order p ON p.payment_id=s.payment_id AND p.trade_order_id=s.order_id AND BINARY p.user_id=BINARY o.user_id
+		STRAIGHT_JOIN commerce_sim_order s ON s.order_id=o.trade_order_id
+		STRAIGHT_JOIN payment_order p ON p.payment_id=s.payment_id AND p.trade_order_id=s.order_id AND BINARY p.user_id=BINARY o.user_id
 			AND p.payment_type='VIRTUAL_CARD' AND p.channel='MLC_VIRTUAL_BANK' AND p.amount=o.total_cent AND p.currency='CNY'
 		LEFT JOIN commerce_sim_fulfillment f ON f.order_id=s.order_id AND f.merchant_id=o.merchant_id
 		LEFT JOIN commerce_sim_settlement z ON z.order_id=s.order_id AND z.merchant_id=o.merchant_id

@@ -9,12 +9,13 @@ const (
 	// 先按 (merchant_id,order_id) 定位已付款履约行，再点查订单、支付和扩展，扫描最多 51 个订单。
 	HGSimMerchantOrderIDsSQL = `SELECT order_id FROM commerce_sim_fulfillment FORCE INDEX (idx_commerce_sim_active_shop)
 		WHERE merchant_id=? AND order_id<? ORDER BY order_id DESC LIMIT 51`
+	// 固定由已限页的 CTE 驱动，避免优化器先扫描店铺的全部履约行。
 	hgSimMerchantPageJoin = ` FROM page
 		STRAIGHT_JOIN commerce_order o ON o.trade_order_id=page.order_id AND o.merchant_id=? AND o.checkout_mode=2
-		JOIN commerce_sim_order s ON s.order_id=page.order_id
-		JOIN payment_order p ON p.payment_id=s.payment_id AND p.trade_order_id=s.order_id AND BINARY p.user_id=BINARY o.user_id
+		STRAIGHT_JOIN commerce_sim_order s ON s.order_id=page.order_id
+		STRAIGHT_JOIN payment_order p ON p.payment_id=s.payment_id AND p.trade_order_id=s.order_id AND BINARY p.user_id=BINARY o.user_id
 			AND p.payment_type='VIRTUAL_CARD' AND p.channel='MLC_VIRTUAL_BANK' AND p.amount=o.total_cent AND p.currency='CNY' AND p.payment_status=2
-		JOIN commerce_sim_fulfillment f ON f.order_id=s.order_id AND f.merchant_id=o.merchant_id
+		STRAIGHT_JOIN commerce_sim_fulfillment f ON f.order_id=s.order_id AND f.merchant_id=o.merchant_id
 		LEFT JOIN commerce_sim_settlement z ON z.order_id=s.order_id AND z.merchant_id=o.merchant_id
 		ORDER BY page.order_id DESC`
 	HGSimMerchantOrdersSQL = `WITH page AS (` + HGSimMerchantOrderIDsSQL + `) SELECT ` + hgSimOrderColumns + hgSimMerchantPageJoin
@@ -56,4 +57,10 @@ const (
 	HGSimTrackingPageSQL = `SELECT id,event_id,stage,occurred_at,received_at FROM commerce_sim_tracking FORCE INDEX (idx_commerce_sim_tracking_page)
 		WHERE shipment_id=? AND (occurred_at<? OR (occurred_at=? AND id<?)) AND inactive=FALSE AND stage<=?
 		ORDER BY occurred_at DESC,id DESC LIMIT 51`
+	// 独立签名验收只核对本次隔离夹具生成的订单、两封运单及事件。
+	HGSimFixtureActiveShipmentSQL = `SELECT f.state,f.active_shipment_id,f.refund_blocked,f.delivered_at,s.version
+		FROM commerce_sim_fulfillment f JOIN commerce_sim_order s ON s.order_id=f.order_id WHERE f.order_id=?`
+	HGSimFixtureCancelledShipmentSQL = `SELECT shipment_id,carrier_code,waybill_no FROM commerce_sim_shipment
+		WHERE order_id=? AND pickup_status='CANCELLED' AND waybill_no IS NOT NULL ORDER BY created_at DESC,shipment_id DESC LIMIT 1`
+	HGSimFixtureTrackingActiveSQL = `SELECT inactive FROM commerce_sim_tracking WHERE shipment_id=? AND event_id=?`
 )
