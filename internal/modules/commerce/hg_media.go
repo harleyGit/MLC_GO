@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"time"
 )
 
@@ -202,6 +203,75 @@ func (s *HGMediaStore) HGUnused(ctx context.Context, user string, workspace ...b
 		urls = append(urls, url)
 	}
 	return urls, rows.Err()
+}
+
+// HGUnusedImage 是商家未使用商品图管理页的展示数据，仅返回可公开的图片信息。
+type HGUnusedImage struct {
+	ID        string               `json:"id"`                  // commerce_media.id 的十进制字符串，避免浏览器整数精度丢失。
+	ImageURL  string               `json:"imageURL"`            // 原图 URL，清理时由服务端重新校验归属和状态。
+	CreatedAt time.Time            `json:"createdAt"`           // 登记时间，UTC 毫秒精度。
+	UpdatedAt *time.Time           `json:"updatedAt"`           // 最近变更时间，UTC 毫秒精度；历史记录无更新时间时为 null。
+	Deleting  bool                 `json:"deleting"`            // true 表示删除中，可重试清理；false 表示可绑定。
+	ImageInfo *HGCommerceImageInfo `json:"imageInfo,omitempty"` // 原图尺寸及衍生 URL；旧图或删除中的图片省略。
+}
+
+// HGUnusedImagePage 对应未使用图片接口的 view=page，按登记 ID 倒序返回。
+type HGUnusedImagePage struct {
+	List       []HGUnusedImage `json:"list"`       // 本人未绑定图片，每页最多 20 张，空页为 []。
+	NextCursor string          `json:"nextCursor"` // 末行 ID 的十进制字符串；末页为空。
+	HasMore    bool            `json:"hasMore"`    // 是否存在下一页。
+}
+
+// HGUnusedPage 只读取本人未绑定的图片。旧的选图接口仍通过 HGUnused 返回 URL 数组。
+func (s *HGMediaStore) HGUnusedPage(ctx context.Context, user, cursor string) (HGUnusedImagePage, error) {
+	if user == "" {
+		return HGUnusedImagePage{}, ErrHGForbidden
+	}
+	hgAfter, err := hgCursor(cursor)
+	if err != nil {
+		return HGUnusedImagePage{}, err
+	}
+	hgRows, err := s.db.QueryContext(ctx, q.HGCommerceMediaUnusedPageSQL, user, hgAfter)
+	if err != nil {
+		return HGUnusedImagePage{}, err
+	}
+	defer hgRows.Close()
+	const hgPageSize = 20 // SQL 多读一条判断是否有下一页。
+	hgPage := HGUnusedImagePage{List: make([]HGUnusedImage, 0, hgPageSize)}
+	for hgRows.Next() {
+		if len(hgPage.List) == hgPageSize {
+			hgPage.HasMore = true
+			hgPage.NextCursor = hgPage.List[hgPageSize-1].ID
+			break
+		}
+		var hgItem HGUnusedImage
+		var hgID uint64
+		var hgStatus int
+		var hgUpdatedMS sql.NullInt64
+		var hgMeta []byte
+		if err = hgRows.Scan(&hgID, &hgItem.ImageURL, &hgStatus, &hgItem.CreatedAt, &hgUpdatedMS, &hgMeta); err != nil {
+			return HGUnusedImagePage{}, err
+		}
+		hgItem.ID = strconv.FormatUint(hgID, 10)
+		hgItem.Deleting = hgStatus == 3
+		if hgUpdatedMS.Valid {
+			hgUpdated := time.UnixMilli(hgUpdatedMS.Int64).UTC()
+			hgItem.UpdatedAt = &hgUpdated
+		}
+		if !hgItem.Deleting && len(hgMeta) > 0 {
+			var hgImage hgStoredCommerceImage
+			if err = json.Unmarshal(hgMeta, &hgImage); err != nil {
+				return HGUnusedImagePage{}, err
+			}
+			// 只投影公开信息，存储键和失败上传的衍生地址均不出库。
+			hgItem.ImageInfo = &hgImage.Info
+		}
+		hgPage.List = append(hgPage.List, hgItem)
+	}
+	if err = hgRows.Err(); err != nil {
+		return HGUnusedImagePage{}, err
+	}
+	return hgPage, nil
 }
 
 // HGDeleteUnused 按图片 URL 哈希及本人身份抢占删除权；已绑定图片不会被清理。

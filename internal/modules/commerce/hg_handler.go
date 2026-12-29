@@ -683,7 +683,7 @@ func (h *HGHandler) HGImage(w http.ResponseWriter, r *http.Request) {
 	}{url})
 }
 
-// HGUnusedImages 本人尚未绑定的图片列表，避免上传失败或离开页面后占满额度。
+// HGUnusedImages 默认返回本人未绑定图片 URL，view=workspace 用于选图，view=page 用于管理和清理。
 func (h *HGHandler) HGUnusedImages(w http.ResponseWriter, r *http.Request) {
 	id, ok := hgAuth(w, r)
 	if !ok {
@@ -691,7 +691,17 @@ func (h *HGHandler) HGUnusedImages(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := hgContext(r)
 	defer cancel()
-	urls, err := h.media.HGUnused(ctx, id, r.URL.Query().Get("view") == "workspace")
+	hgParams := r.URL.Query()
+	if hgParams.Get("view") == "page" {
+		hgPage, err := h.media.HGUnusedPage(ctx, id, hgParams.Get("cursor"))
+		if err != nil {
+			hgError(w, r, err)
+			return
+		}
+		resp.SuccessResult(w, r, hgPage)
+		return
+	}
+	urls, err := h.media.HGUnused(ctx, id, hgParams.Get("view") == "workspace")
 	if err != nil {
 		hgError(w, r, err)
 		return

@@ -96,4 +96,9 @@ const (
 	HGCommerceMediaFinishDeleteSQL = `DELETE FROM commerce_media WHERE image_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=3`
 	HGCommerceMediaUndoDeleteSQL   = `UPDATE commerce_media SET status=1 WHERE image_hash=UNHEX(SHA2(?,256)) AND image_url=? AND user_id=? AND status=3`
 	HGCommerceMediaUnusedSQL       = `SELECT image_url FROM commerce_media WHERE user_id=? AND status IN (1,3) ORDER BY id DESC LIMIT 20`
+	// 商家图片管理按 idx_commerce_media_owner(user_id,status,id) 限定本人两个未绑定状态，按 ID 倒序取 20+1 条。
+	// 工作台额度限制候选集，两个状态合并排序。TIMESTAMP 转为 Unix 毫秒，避免受连接时区影响。
+	HGCommerceMediaUnusedPageSQL = `SELECT id,image_url,status,created_at,CAST(UNIX_TIMESTAMP(updated_at)*1000 AS UNSIGNED),image_meta
+		FROM commerce_media WHERE user_id=? AND status IN (1,3) AND product_id IS NULL AND id<?
+		ORDER BY id DESC LIMIT 21`
 )
