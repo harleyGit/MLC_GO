@@ -3,135 +3,138 @@ package membership_test
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"MLC_GO/internal/events"
-	membershipevents "MLC_GO/internal/events/membership"
-	HGKafkaRuntime "MLC_GO/internal/infrastructure/kafka"
+	member "MLC_GO/internal/events/membership"
+	runtime "MLC_GO/internal/infrastructure/kafka"
 	"MLC_GO/internal/modules/membership/repository"
+	"MLC_GO/internal/outbox"
 	kafka "MLC_GO/internal/pkg/kafka"
 	q "MLC_GO/internal/pkg/mysql/queries"
+	util "MLC_GO/internal/pkg/utils"
 	"github.com/go-sql-driver/mysql"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
-const hgKafkaFixtureUser = "HGUSR_01JZ4M9T5P4P4CH7B4Y4QXAK8B"
+type hgOutboxKafkaProducer struct{}
 
-func hgKafkaQualifiedEvent(source string) (events.EventEnvelope, membershipevents.HGGrowthQualified) {
-	fact := membershipevents.HGGrowthQualified{
-		EventMeta: events.EventMeta{Version: events.EventVersionV1, SourceService: events.SourceServiceMLC, Timestamp: time.Now().UnixMilli()},
-		UserID:    hgKafkaFixtureUser, RuleCode: "video_like", SourceType: "VIDEO",
-		SourceID: source, OccurredAt: time.Date(2026, 12, 30, 1, 2, 3, 0, time.UTC),
-	}
-	envelope, err := events.NewEnvelope(fact)
-	if err != nil {
-		panic(err)
-	}
-	return envelope, fact
+func (hgOutboxKafkaProducer) Send(ctx context.Context, topic, key string, payload []byte) error {
+	return kafka.HGSendBusinessEventBytes(ctx, topic, key, payload)
 }
 
-// TestHGGrowthConsumerKafkaRecovery 由专用隔离进程执行：真实 broker 重复事件、消费者重启和 MySQL 权威恢复。
+// TestHGGrowthConsumerKafkaRecovery 用独立用户及会话临时表验证真实投递、重启和重放。
 func TestHGGrowthConsumerKafkaRecovery(t *testing.T) {
 	if os.Getenv("MLC_MEMBERSHIP_KAFKA_INTEGRATION") != "1" {
-		t.Skip("只有专用隔离 Kafka 验收进程调用")
+		t.Skip("需要专用隔离 Kafka")
 	}
-	broker, group, socket := os.Getenv("MLC_MEMBERSHIP_TEST_KAFKA_ADDR"), os.Getenv("MLC_MEMBERSHIP_TEST_KAFKA_GROUP"), os.Getenv("MLC_MEMBERSHIP_TEST_SOCKET")
-	if broker == "" || group == "" || socket == "" || kafka.HGClient() != nil {
-		t.Fatal("需要专用隔离 broker、socket 与消费组")
+	socket, err := filepath.EvalSymlinks(os.Getenv("MLC_MEMBERSHIP_TEST_SOCKET"))
+	broker := os.Getenv("MLC_MEMBERSHIP_TEST_KAFKA_ADDR")
+	if err != nil || filepath.Base(socket) != "m.sock" || !strings.HasPrefix(filepath.Base(filepath.Dir(socket)), "mlc-membership.") || broker != "127.0.0.1:49195" || kafka.HGClient() != nil {
+		t.Fatal("需要独立 MySQL 和 Kafka 验收环境")
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
 	dsn := mysql.Config{User: "root", Net: "unix", Addr: socket, DBName: "HG_MLC_DB", ParseTime: true, Loc: time.UTC}
 	db, err := sql.Open("mysql", dsn.FormatDSN())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	cfg := kafka.HGKafkaClusterConfig{Business: kafka.HGClusterConfig{
-		Brokers: []string{broker}, Topics: []string{"mlc-membership-kafka"}, Acks: kafka.HGAcksAll,
-		Consumers: kafka.HGConsumerGroupConfigs{MembershipGrowth: kafka.HGConsumerConfig{Enabled: true, GroupID: group}},
-	}}
-	if err := kafka.HGInitKafka(cfg); err != nil {
+	db.SetMaxOpenConns(1)
+	var isolated bool
+	if err := db.QueryRowContext(ctx, q.HGMembershipFixtureIsolatedSQL, filepath.Join(filepath.Dir(socket), "mysql")+"/").Scan(&isolated); err != nil || !isolated {
+		t.Fatal("未确认隔离实例", err)
+	}
+	user := util.GenerateBusinessID("HG_KAFKA_USER")
+	if _, err := db.ExecContext(ctx, q.InsertUserSQL, user, user, nil, nil, "fixture", "fixture"); err != nil {
 		t.Fatal(err)
 	}
-	defer kafka.HGCloseKafka()
-	zone := time.FixedZone("Asia/Shanghai", 8*3600)
-	switch os.Getenv("MLC_MEMBERSHIP_KAFKA_STAGE") {
-	case "produce":
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		envelope, fact := hgKafkaQualifiedEvent("kafka-video-source-one")
-		for range 2 {
-			if err := kafka.HGClient().ProduceSync(ctx, &kgo.Record{Topic: "mlc-membership-kafka", Key: []byte(envelope.EventKey), Value: mustJSON(t, envelope)}).FirstErr(); err != nil {
-				t.Fatal(err)
-			}
-		}
-		fact.SourceID = "kafka-video-source-two"
-		envelope, _ = hgKafkaQualifiedEvent(fact.SourceID)
-		for range 2 {
-			if err := kafka.HGClient().ProduceSync(ctx, &kgo.Record{Topic: "mlc-membership-kafka", Key: []byte(envelope.EventKey), Value: mustJSON(t, envelope)}).FirstErr(); err != nil {
-				t.Fatal(err)
-			}
-		}
-		t.Log("已向隔离 broker 投递两笔业务及两次重复事件")
-	case "consume":
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		defer cancel()
-		repo := repository.HGNewRepository(db, "mlc-membership-kafka")
-		var baseLedgers, baseInbox int
-		_ = db.QueryRowContext(ctx, q.HGMembershipKafkaFixtureLedgerCountSQL, hgKafkaFixtureUser).Scan(&baseLedgers)
-		_ = db.QueryRowContext(ctx, q.HGMembershipKafkaFixtureInboxCountSQL, hgKafkaFixtureUser).Scan(&baseInbox)
-		// 使用主应用同一个 Runtime，顺序启动两个独立消费进程上下文，并在第一个提交第一笔后停掉。
-		for restart := 0; restart < 2; restart++ {
-			consumerCfg := cfg.Business
-			consumerCfg.Consumers.MembershipGrowth.GroupID = group
-			worker, err := HGKafkaRuntime.NewRuntime(ctx, consumerCfg, HGKafkaRuntime.RuntimeDependencies{MembershipGrowth: repo, MembershipZone: zone})
-			if err != nil {
-				t.Fatal(err)
-			}
-			worker.Start()
-			var ledgers, inbox, counters int
-			deadline := time.Now().Add(12 * time.Second)
-			want := baseLedgers + 2
-			if restart == 0 {
-				want = baseLedgers + 1
-			}
-			for time.Now().Before(deadline) {
-				err = db.QueryRowContext(ctx, q.HGMembershipKafkaFixtureLedgerCountSQL, hgKafkaFixtureUser).Scan(&ledgers)
-				if err == nil && ledgers >= want {
-					break
-				}
-				time.Sleep(200 * time.Millisecond)
-			}
-			// 首个实例读到两笔后关闭，第二个重启实例必须识别已提交业务。
-			if restart == 0 {
-				deadline = time.Now().Add(6 * time.Second)
-				for time.Now().Before(deadline) {
-					_ = db.QueryRowContext(ctx, q.HGMembershipKafkaFixtureLedgerCountSQL, hgKafkaFixtureUser).Scan(&ledgers)
-					if ledgers >= baseLedgers+2 {
-						break
-					}
-					time.Sleep(200 * time.Millisecond)
-				}
-			}
-			worker.Close()
-			err = db.QueryRowContext(ctx, q.HGMembershipFixtureCountsSQL, hgKafkaFixtureUser, hgKafkaFixtureUser, hgKafkaFixtureUser, hgKafkaFixtureUser).
-				Scan(&ledgers, &inbox, &counters, new(int))
-			// 两个独立视频点赞各发 1 EXP，同日该规则累计发放不超过上限 5；第二次重放不再增加。
-			if err != nil || ledgers != baseLedgers+2 || inbox != baseInbox+2 || counters != 1 {
-				t.Fatalf("重启 %d 后成长事实重复或丢失：流水=%d Inbox=%d 日计数=%d err=%v", restart, ledgers, inbox, counters, err)
-			}
-			t.Logf("消费者实例 %d 退出后：流水=%d Inbox=%d 日计数=%d", restart+1, ledgers, inbox, counters)
+	// 临时表只对这个连接可见，关闭连接自动释放。消费端使用独立连接写入真实 Outbox。
+	for _, ddl := range []string{q.HGMembershipKafkaFixtureTemplateSQL, q.HGMembershipKafkaFixtureTemporaryOutboxSQL} {
+		if _, err := db.ExecContext(ctx, ddl); err != nil {
+			t.Fatal(err)
 		}
 	}
-}
-
-func mustJSON(t *testing.T, value any) []byte {
-	t.Helper()
-	raw, err := json.Marshal(value)
+	authority, err := sql.Open("mysql", dsn.FormatDSN())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return raw
+	defer authority.Close()
+	const topic = "mlc-membership-outbox-p04"
+	cfg := kafka.HGClusterConfig{Brokers: []string{broker}, Topics: []string{topic}, Acks: kafka.HGAcksAll, Consumers: kafka.HGConsumerGroupConfigs{MembershipGrowth: kafka.HGConsumerConfig{Enabled: true, GroupID: util.GenerateBusinessID("hg-member-group")}}}
+	if err := kafka.HGInitKafka(kafka.HGKafkaClusterConfig{Business: cfg}); err != nil {
+		t.Fatal(err)
+	}
+	defer kafka.HGCloseKafka()
+	box := outbox.NewRepository(db, topic)
+	dispatcher := outbox.NewDispatcher(box, hgOutboxKafkaProducer{})
+	repo := repository.HGNewRepository(authority, topic)
+	send := func(source string) *kgo.Record {
+		t.Helper()
+		fact := member.HGGrowthQualified{EventMeta: events.NewEventMeta(ctx), UserID: user, RuleCode: "video_like", SourceType: "VIDEO", SourceID: source, OccurredAt: time.Now().UTC()}
+		if err := box.Save(ctx, fact); err != nil {
+			t.Fatal(err)
+		}
+		if err := dispatcher.DispatchOnce(ctx, 1); err != nil {
+			t.Fatal(err)
+		}
+		var raw []byte
+		if err := db.QueryRowContext(ctx, q.HGMembershipKafkaFixturePublishedSQL, user).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		record, err := kafka.HGClient().ProduceSync(ctx, &kgo.Record{Topic: topic, Key: []byte(user), Value: raw}).First()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return record
+	}
+	for iteration := 1; iteration <= 2; iteration++ {
+		record := send(util.GenerateBusinessID("VIDEO"))
+		worker, err := runtime.NewRuntime(ctx, cfg, runtime.RuntimeDependencies{MembershipGrowth: repo, MembershipZone: time.UTC})
+		if err != nil {
+			t.Fatal(err)
+		}
+		worker.Start()
+		deadline := time.Now().Add(12 * time.Second)
+		request := kmsg.NewPtrOffsetFetchRequest()
+		request.Group = cfg.Consumers.MembershipGrowth.GroupID
+		request.Topics = []kmsg.OffsetFetchRequestTopic{{Topic: topic, Partitions: []int32{record.Partition}}}
+		var committed bool
+		for time.Now().Before(deadline) {
+			response, err := request.RequestWith(ctx, kafka.HGClient())
+			if err != nil {
+				worker.Close()
+				t.Fatal(err)
+			}
+			var offset int64 = -1
+			if len(response.Groups) == 1 && response.Groups[0].ErrorCode == 0 {
+				topics := response.Groups[0].Topics
+				if len(topics) == 1 && len(topics[0].Partitions) == 1 && topics[0].Partitions[0].ErrorCode == 0 {
+					offset = topics[0].Partitions[0].Offset
+				}
+			} else if len(response.Topics) == 1 && len(response.Topics[0].Partitions) == 1 && response.Topics[0].Partitions[0].ErrorCode == 0 {
+				offset = response.Topics[0].Partitions[0].Offset
+			}
+			if offset > record.Offset {
+				committed = true
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		worker.Close()
+		if !committed {
+			t.Fatal("重放事件的消费位点未提交")
+		}
+		var ledgers, inbox, counters, emitted int
+		if err := authority.QueryRowContext(ctx, q.HGMembershipFixtureCountsSQL, user, user, user, user).Scan(&ledgers, &inbox, &counters, &emitted); err != nil || ledgers != iteration || inbox != iteration || emitted != iteration || counters != 1 {
+			t.Fatalf("消费实例 %d：流水 %d，Inbox %d，计数 %d，事件 %d，错误 %v", iteration, ledgers, inbox, counters, emitted, err)
+		}
+		t.Logf("同组第 %d 个实例已消费，累计 %d 笔奖励", iteration, ledgers)
+	}
 }
