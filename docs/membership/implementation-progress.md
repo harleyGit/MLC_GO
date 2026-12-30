@@ -1,0 +1,65 @@
+# 平台会员实施与验收记录
+
+规格见 [30_1会员等级设计.md](../30_1会员等级设计.md) 第 17.1 节和第十八节。阶段通过后再进入下一阶段。表内状态只记录实际完成的验收。
+
+## Phase 01 工程分析与接口契约
+
+基线为 Go `b9dbefe`、Web `304cb0b`。日常 debug 库为 `131 dirty=false`，`000132` 属于商品图片。会员数据库验收使用独立 MySQL 8.4 数据目录和 Unix socket，合成数据供测试使用。
+
+### 工程映射与冲突处理
+
+| 范围 | 现行入口 | 实施约束 |
+| --- | --- | --- |
+| 账户和 IAM | Go `internal/modules/user`、`internal/modules/iam`、`internal/pkg/hg_router`，由 `main_mlc_project.go` 装配 | 成长等级、平台付费会员、M 币、IAM 独立保存。使用 JWT 用户标识、现有签名守卫与权限目录。会员模块统一放在 `internal/modules/membership/`。历史用户按权威身份补齐初始状态，避免大表迁移回填。 |
+| 既有店铺会员 | Go `000096`、`internal/modules/commerce/hg_membership.go`，Web 个人资料 `hg_memberships` 与商家权益方案 | 旧 SKU 继续绑定同店版本化方案，保留已购店铺权益和原折扣口径。平台会员套餐及权益使用独立稳定标识，商品发布权限不允许商家授予平台会员。 |
+| 商品、订单、支付 | `hg_simulated_payment.go` 支持旧店铺会员虚拟履约。`hg_simulation_order.go` 的统一收银台链路当前只接受实物且必须有地址 | Phase 05 将平台套餐快照和免地址订单接入现有 MLC 银行卡付款链，保留实物地址校验及旧店铺会员路径。支付事实通过服务端交易和事件确认。四个机构渠道仍为占位，机构联调取决于实际适配器、签约产品和授权环境。 |
+| 钱包 | `internal/modules/wallet`、`internal/modules/coin` | 充值继续走现有钱包和 M 币账本，充值事件不授予 EXP。只有已完成、符合规则的商品交易才参与订单成长奖励。 |
+| 数据 | `migrations`、`internal/pkg/mysql/queries`、`internal/pkg/redis`、`internal/pkg/clickhouse` | MySQL 保存权威状态与流水。按真实 `users.user_id` 的长度和排序规则定义兼容的关联键。Redis 仅用于读取和限流，权益资格在交易内查权威状态。按用户索引进行游标查询，ClickHouse 用于已核验流水的分析投影。 |
+| 事件 | `internal/events`、`internal/outbox`、`internal/consumer`、`internal/infrastructure/kafka` | 复用 `EventEnvelope` 和 `outbox_event`，通过稳定的事件名与版本路由。消息确认依赖 MySQL 提交，事件 Inbox 和业务唯一键各自防重。 |
+| 实时与 Web | Go `internal/modules/im`、`internal/modules/notification`，Web `hg_iam_provider.jsx`、`hg_business_realtime.jsx`、`hg_router.jsx` | 复用签名请求、导航、鉴权及 `im:iam:<user>`。实时提示沿用带 `.v1` 后缀的 `event_type`，断线恢复时补读会员快照。`/member` 懒加载，公开标识按页批量加载，会员运维权限同时进入外层路由和子菜单门禁。 |
+
+### 会员接口契约
+
+统一前缀 `/api/v1/membership`，沿用项目现有响应信封、签名、JWT、限流和错误语义。本人接口从鉴权上下文取用户，批量接口只公开用户 ID、等级和当前会员类型。整分、EXP、流水 ID 和版本使用整数存储，超出 JavaScript 安全整数的字段使用十进制字符串。业务时间使用 UTC，区间采用左闭右开。签到日界线按独立业务配置，初始为 `Asia/Shanghai`。
+
+| 方法与路径 | 契约 |
+| --- | --- |
+| `GET /me/overview`、`GET /me/profile`、`GET /levels` | 首页聚合结果含成长、付费状态、任务与权益。成长进度使用万分比，封顶等级没有下一等级。等级阈值来自 MySQL 生效配置版本。 |
+| `GET /me/tasks`、`POST /me/checkin` | 读取本人任务与当天签到结果。签到日期由服务端计算，重复签到返回当天已提交事实。客户端不能提交 EXP、日期或规则版本。 |
+| `GET /me/experience/ledgers` | 当前用户倒序游标，默认 20 条，探测下一页只多取一条。流水只追加，冲正引用原业务事实。 |
+| `GET /me/subscription`、`GET /me/subscription/records` | 返回有效期、状态与历史游标。仅 `effective_at <= now < expire_at` 且状态有效时可以使用付费权益。 |
+| `GET /me/benefits`、`POST /me/benefits/{id}/claim` | 本人权益与可领取实例。领取、核销、取消和退款由服务端按快照、归属和原业务键确认。 |
+| `GET /plans`、`POST /purchase/quote`、`POST /purchase/orders` | 受控套餐 SKU、服务端报价与稳定请求号下单。冻结套餐、SKU、版本、金额、权益与有效期规则。支付状态和会员履约状态各自可查。 |
+| `POST /profiles/batch` | 请求 `user_ids`，输入最多 100 条，去重后有界批量读取。仅返回已存在的用户及公开字段。 |
+
+### 数据与事件契约
+
+- 基础表先建立版本化等级与规则、成长快照、追加流水、每日计数、业务 Inbox。套餐、订阅及权益表随所需阶段增量迁移。初始等级与 EXP 参考规格配置种子，运营改动走版本审批。所有用户成长变更按 `user_id` 固定锁序，以 `(user_id, grant_key)` 保证首次业务发放。相同事件 ID 重投由 Inbox 拦截。
+- 业务事件使用 `EventEnvelope`，会员事件以 `user_id` 为分区键。状态事件携带权威版本，成长变更携带变更前后等级和 EXP，订阅变更携带原交易关联、类型和有效期。支付、退款与通知均按各自业务键去重，不假定跨 Topic 有序。
+- `user.registered` 目前仅有事件定义，注册服务调用 `repo.Insert` 后清理用户列表缓存。创建会员初始状态需要接入真实注册写路径。首期读路径通过权威用户记录识别未物化的 LV0，历史用户在首次会员写入时初始化。认证成功、内容审核和订单状态的奖励事实由对应服务发出。观看达标、实名及商评等入口须逐一确认权威来源后启用。
+- 现有 IAM 审批处理的是授权与角色权限，不承接任意业务操作。会员运营高风险动作采用已有 IAM、MFA 校验及审计模型，并使会员审批、执行、重放有可追溯的业务键。
+- 交易奖励仅从已确认完成的商品交易计算，并以退款累计状态计算应撤销的 EXP。重复退款事件不得重复撤销。会员履约以原订单项和已核验的支付事实入账。会员折扣及权益核销必须与订单报价校验、权益预占或使用同一权威顺序，缓存不会决定交易价格。
+- 日常 debug 与隔离验收分开。机构支付、未选定的运营政策、真实数据分片迁移与生产容量各自在对应阶段确认和验证。规格里的价格、分区数和容量为建议值。
+
+### 实施任务清单
+
+| 阶段 | 交付 | 验收门槛 | 状态 |
+| --- | --- | --- | --- |
+| 01 | 工程清点、接口及事件契约、基线 | 核对 Go／Web 调用链、迁移、权限、消息、缓存及测试入口 | 通过 |
+| 02 | 成长数据模型、迁移、种子和仓储 | 独立 MySQL 执行增量、回退及再应用，核对 LV0～LV6 数据、唯一约束和索引 | 待执行 |
+| 03 | 成长引擎、签到、个人读接口 | 阈值边界、并发 100 签到、重复 100 事件、事务回滚、流水分页 | 待执行 |
+| 04 | 注册/业务成长事件及退款补偿 | 真注册 LV0，服务端业务事实校验，每日/终身上限，退款补偿，消费重启 | 待执行 |
+| 05 | 付费套餐、虚拟订单履约和订阅 | 支付重复 100 次、并行续费、升级/过期、原路退款和履约补偿 | 待执行 |
+| 06 | 会员折扣、领券、运费券及核销 | 到期瞬间用权校验、报价变化、核销并发、失败回滚和退款撤销 | 待执行 |
+| 07 | 运营管理、IAM、MFA、审批、审计 | 普通用户与越权管理员均拒绝，审核职责分离，审批重放无副作用 | 待执行 |
+| 08 | React 会员中心、公共标识、商城与视频联动 | Go 实际接口，对比桌面/平板/手机，覆盖空态、失败、重试及授权 | 待执行 |
+| 09 | 实时通知及消息中心 | 重复事件和断线重连，旧版本不得覆盖新快照，离线通知补读 | 待执行 |
+| 10 | 缓存、分片、分析、归档与可观测性 | Redis 清空/故障后重建，验证有界回源、游标和分析水位，量化实际容量 | 待执行 |
+| 11 | 全链路与故障压测 | 逐项核对第十八节，记录吞吐、P95/P99、错误率、测试数据量和环境 | 待执行 |
+
+### 基线实测
+
+- Go `go test -tags production ./internal/modules/commerce/... ./internal/modules/trade ./internal/pkg/hg_router ./migrations -count=1` 通过 6 包。
+- Go 根包 `go test -tags production . -count=1` 在变更前复现两个 IM 测试失败，分别为 `TestHGIMPrivateUploadCannotSignSealedOrUnboundedObjects` 和 `TestHGIMCallTokenRechecksAuthorityAfterRoomCreation`。
+- Web 在 Node `v24.7.0` 跑菜单、商城订单、收银台模型及钱包 Node 测试，47 项通过。本机未使用项目声明的 Node `20.19.0`。
+- 日常 debug 库只读检查为 `131 dirty=false`。独立 MySQL 8.4.0 以 UTC、仅 Unix socket 启动，按文件顺序实际执行了 `000001`–`000132`，全部成功。此检查覆盖 SQL 执行，日常库的迁移记录未改动。
