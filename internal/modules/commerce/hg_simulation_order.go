@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	membermodel "MLC_GO/internal/modules/membership/model"
+	membersvc "MLC_GO/internal/modules/membership/service"
 	"MLC_GO/internal/modules/trade"
 	q "MLC_GO/internal/pkg/mysql/queries"
 	util "MLC_GO/internal/pkg/utils"
@@ -45,10 +47,11 @@ type hgSimAddress struct {
 }
 
 type hgSimQuote struct {
-	trade.HGSimQuoteView              // 客户端可见的已核验报价。
-	skuCode              string       // 稳定库存键，在同商品跨内容修订保持不变。
-	productVersion       uint64       // 报价时内容版本，价格不变但属性变化时也重报。
-	address              hgSimAddress // 仅用于本次报价版本计算与成交快照。
+	trade.HGSimQuoteView                           // 客户端可见的已核验报价。
+	skuCode              string                    // 稳定库存键，在同商品跨内容修订保持不变。
+	productVersion       uint64                    // 报价时内容版本，价格不变但属性变化时也重报。
+	address              hgSimAddress              // 仅用于本次报价版本计算与成交快照。
+	membership           *membermodel.HGPriceQuote // 平台会员卡快照；实物单为 nil。
 }
 
 func (s *HGSimTradeStore) hgSimPrivacyDigest(domain string, data []byte) []byte {
@@ -63,8 +66,15 @@ func (s *HGSimTradeStore) hgSimQuoteRead(ctx context.Context, db hgTemplateQueri
 	var available, unit int64
 	var specs []byte
 	quote.HGSimQuoteInput, quote.Currency, quote.Simulation = input, trade.HGSimCurrency, true
-	err := db.QueryRowContext(ctx, q.HGSimQuoteCatalogSQL, input.SKUID, input.ProductID).Scan(
-		&quote.ShopID, &quote.Title, &quote.skuCode, &specs, &unit, &available, &quote.productVersion, &quote.PriceVersion, &quote.ServerNow)
+	var planCode string
+	var err error
+	if input.AddressID == "" && s.membershipGrowth {
+		err = db.QueryRowContext(ctx, q.HGSimMembershipQuoteCatalogSQL, input.SKUID, input.ProductID).Scan(
+			&quote.ShopID, &quote.Title, &quote.skuCode, &specs, &unit, &available, &quote.productVersion, &quote.PriceVersion, &quote.ServerNow, &planCode)
+	} else {
+		err = db.QueryRowContext(ctx, q.HGSimQuoteCatalogSQL, input.SKUID, input.ProductID).Scan(
+			&quote.ShopID, &quote.Title, &quote.skuCode, &specs, &unit, &available, &quote.productVersion, &quote.PriceVersion, &quote.ServerNow)
+	}
 	if errors.Is(err, sql.ErrNoRows) || err == nil && available < int64(input.Quantity) {
 		return quote, hgerrors.New(hgerrors.HGMallStockInsufficient)
 	}
@@ -72,7 +82,30 @@ func (s *HGSimTradeStore) hgSimQuoteRead(ctx context.Context, db hgTemplateQueri
 		return quote, err
 	}
 	quote.Specs = specs
-	quote.Breakdown, err = trade.HGSimAmount(trade.HGSimCurrency, unit, input.Quantity, 0, 0)
+	if planCode != "" {
+		if input.Quantity != 1 || input.AddressID != "" {
+			return quote, hgerrors.New(hgerrors.HGCommonInvalidParam)
+		}
+		svc := membersvc.HGNewSubscriptionService(s.db, "")
+		price, err := svc.HGQuoteForSKU(ctx, db, buyer, input.SKUID, quote.ServerNow)
+		if errors.Is(err, membermodel.HGErrSVIPActiveBuyVIP) || errors.Is(err, membermodel.HGErrUpgradePendingPolicy) {
+			return quote, hgerrors.Wrap(hgerrors.HGCommonConflict, err)
+		}
+		if errors.Is(err, membermodel.HGErrPlanUnavailable) {
+			return quote, hgerrors.New(hgerrors.HGMallQuoteChanged)
+		}
+		if err != nil {
+			return quote, err
+		}
+		if price.PlanCode != planCode || price.ListCent != unit {
+			return quote, hgerrors.New(hgerrors.HGMallQuoteChanged)
+		}
+		quote.membership = &price
+		quote.PriceVersion = price.PlanVer
+		quote.Breakdown, err = trade.HGSimAmount(trade.HGSimCurrency, price.ListCent, 1, 0, price.CreditCent)
+	} else {
+		quote.Breakdown, err = trade.HGSimAmount(trade.HGSimCurrency, unit, input.Quantity, 0, 0)
+	}
 	if err != nil {
 		return quote, err
 	}
@@ -83,6 +116,10 @@ func (s *HGSimTradeStore) hgSimQuoteRead(ctx context.Context, db hgTemplateQueri
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return quote, err
+	}
+	if quote.membership != nil {
+		// 平台会员卡是单件虚拟商品，无地址、无物流；实物始终继续走本人地址校验。
+		return quote, nil
 	}
 	addressSQL := q.HGSimOrderAddressSQL
 	if lockAddress {
@@ -101,7 +138,8 @@ func (s *HGSimTradeStore) HGQuoteSimOrder(ctx context.Context, buyer string, inp
 	if !s.acceptNew || !s.channels.HGAllowsCard() || s.addressBox == nil {
 		return trade.HGSimQuoteView{}, hgerrors.New(hgerrors.HGPaymentChannelUnavailable)
 	}
-	if buyer == "" || !hgID(input.ProductID) || !hgID(input.SKUID) || !hgID(input.AddressID) || input.Quantity < 1 || input.Quantity > trade.HGSimMaxQuantity {
+	if buyer == "" || !hgID(input.ProductID) || !hgID(input.SKUID) || input.Quantity < 1 || input.Quantity > trade.HGSimMaxQuantity ||
+		(input.AddressID == "" && (!s.membershipGrowth || input.Quantity != 1)) || (input.AddressID != "" && !hgID(input.AddressID)) {
 		return trade.HGSimQuoteView{}, hgerrors.New(hgerrors.HGCommonInvalidParam)
 	}
 	quote, err := s.hgSimQuoteRead(ctx, s.db, buyer, input, false)
@@ -111,6 +149,10 @@ func (s *HGSimTradeStore) HGQuoteSimOrder(ctx context.Context, buyer string, inp
 	quote.ID = util.GenerateBusinessID("SIMQUOTE")
 	quote.ExpiresAt = quote.ServerNow.Add(5 * time.Minute)
 	address, _ := json.Marshal(quote.address)
+	// 平台会员报价冻结套餐版本、时长和升级口径，使用原有地址摘要字段保存服务端快照摘要。
+	if quote.membership != nil {
+		address, _ = json.Marshal(quote.membership)
+	}
 	_, err = s.db.ExecContext(ctx, q.HGSimQuoteInsertSQL, quote.ID, buyer, input.ProductID, input.SKUID, input.AddressID,
 		s.hgSimPrivacyDigest("quote-address", address), input.Quantity, quote.productVersion, quote.PriceVersion, quote.Breakdown.Payable, quote.ExpiresAt)
 	return quote.HGSimQuoteView, err
@@ -187,6 +229,9 @@ func (s *HGSimTradeStore) hgReserveSimOrder(ctx context.Context, tx *sql.Tx, com
 	}
 	quote.ID = input.QuoteID
 	address, _ := json.Marshal(quote.address)
+	if quote.membership != nil {
+		address, _ = json.Marshal(quote.membership)
+	}
 	if quote.productVersion != productVersion || quote.PriceVersion != priceVersion || quote.Breakdown.Payable != amount ||
 		!hmac.Equal(addressRevision, s.hgSimPrivacyDigest("quote-address", address)) {
 		return hgerrors.New(hgerrors.HGMallQuoteChanged)
@@ -197,8 +242,14 @@ func (s *HGSimTradeStore) hgReserveSimOrder(ctx context.Context, tx *sql.Tx, com
 		}
 		return err
 	}
+	if quote.membership != nil && input.Remark != "" {
+		return hgerrors.New(hgerrors.HGCommonInvalidParam)
+	}
 	quote.address.Remark = input.Remark
 	address, _ = json.Marshal(quote.address)
+	if quote.membership != nil {
+		address = []byte(`{}`)
+	}
 	box := s.addressBox.Seal([]byte{1}, nil, address, []byte(order))
 	if err = hgSimInsertOrder(ctx, tx, command, quote, order, payment, box); err != nil {
 		return err
@@ -215,11 +266,16 @@ func hgSimInsertOrder(ctx context.Context, tx *sql.Tx, command hgSimCommand, quo
 	keyHash := hgSimHash("virtual_card_order", command.key)
 	key := "SIM_" + hex.EncodeToString(keyHash[:28])
 	b := quote.Breakdown
+	orderType := "PRODUCT"
+	if quote.membership != nil {
+		orderType = "MEMBERSHIP"
+	}
 	if _, err := tx.ExecContext(ctx, q.HGCommerceTradeCreateSQL, order, command.actor, key, hex.EncodeToString(command.hash[:]),
-		"PRODUCT", quote.Title, b.Subtotal, b.Discount, b.Payable, expiry); err != nil {
+		orderType, quote.Title, b.Subtotal, b.Discount, b.Payable, expiry); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, q.HGCommerceTradeItemSQL, util.GenerateBusinessID("COMITEM"), order, command.actor,
+	itemID := util.GenerateBusinessID("COMITEM")
+	if _, err := tx.ExecContext(ctx, q.HGCommerceTradeItemSQL, itemID, order, command.actor,
 		quote.ProductID, quote.SKUID, quote.Title, quote.skuCode, quote.Quantity, b.Unit, b.Subtotal); err != nil {
 		return err
 	}
@@ -236,8 +292,13 @@ func hgSimInsertOrder(ctx context.Context, tx *sql.Tx, command hgSimCommand, quo
 	if _, err := tx.ExecContext(ctx, q.HGSimPaymentInsertSQL, payment, order, command.actor, payment, hex.EncodeToString(command.hash[:]), b.Payable, expiry); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, q.HGSimOrderInsertSQL, order, quote.ID, payment, box)
-	return err
+	if _, err := tx.ExecContext(ctx, q.HGSimOrderInsertSQL, order, quote.ID, payment, box); err != nil {
+		return err
+	}
+	if quote.membership != nil {
+		return membersvc.HGCreateFulfillmentTx(ctx, tx, command.actor, order, itemID, *quote.membership)
+	}
+	return nil
 }
 
 type hgSimOrderRow struct {
@@ -257,7 +318,7 @@ func hgSimScanOrder(row interface{ Scan(...any) error }) (hgSimOrderRow, error) 
 	err := row.Scan(&v.id, &v.OrderID, &v.PaymentID, &v.owner, &v.ShopID, &v.ProductID, &v.SKUID, &v.skuCode, &v.Title,
 		&specs, &v.Quantity, &v.AmountMinor, &v.Status, &v.paymentStatus, &v.Version, &v.CloseReason, &v.CreatedAt, &v.PayDeadline, &v.ServerNow,
 		&v.FulfillmentStatus, &v.shipment, &v.refundBlocked, &v.SettlementStatus,
-		&v.refundedQuantity, &v.RefundedMinor, &v.AfterSaleID, &v.AfterSaleStatus)
+		&v.refundedQuantity, &v.RefundedMinor, &v.AfterSaleID, &v.AfterSaleStatus, &v.MembershipCard)
 	if err == nil && (v.refundedQuantity > v.Quantity || v.RefundedMinor > v.AmountMinor) {
 		return v, hgerrors.New(hgerrors.HGCommonUnavailable)
 	}
@@ -289,7 +350,8 @@ func (s *HGSimTradeStore) hgSimBuyerView(row hgSimOrderRow) trade.HGSimOrderView
 	if trade.HGSimMayConfirmReceipt(row.Status, row.FulfillmentStatus, row.refundBlocked) && row.shipment != "" {
 		row.AllowedActions = append(row.AllowedActions, "confirmReceipt")
 	}
-	if row.PaymentStatus == trade.HGSimPaid && row.RemainingQuantity > 0 && !row.refundBlocked {
+	if row.PaymentStatus == trade.HGSimPaid && row.RemainingQuantity > 0 && !row.refundBlocked &&
+		(!row.MembershipCard || row.AfterSaleID == "" || row.AfterSaleStatus == trade.HGSimRejected) {
 		row.AllowedActions = append(row.AllowedActions, "requestAfterSale")
 	}
 	return row.HGSimOrderView
@@ -499,6 +561,11 @@ func (s *HGSimTradeStore) hgCloseSimOrder(ctx context.Context, buyer, id string,
 		}
 		if err = hgExactlyOne(tx.ExecContext(ctx, q.HGSimOrderStateSQL, trade.HGSimClosed, reason, id, row.Version, row.Status)); err != nil {
 			return err
+		}
+		if row.MembershipCard {
+			if err = hgExactlyOne(tx.ExecContext(ctx, q.HGMembershipFulfillmentCloseSQL, id)); err != nil {
+				return err
+			}
 		}
 		return s.hgRecordChange(ctx, tx, hgSimChange{order: id, version: row.Version + 1, action: "order.closed", actor: actor, from: row.Status, to: trade.HGSimClosed})
 	})

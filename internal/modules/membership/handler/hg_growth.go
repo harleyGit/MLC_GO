@@ -14,6 +14,7 @@ import (
 
 	"MLC_GO/internal/modules/membership/model"
 	"MLC_GO/internal/modules/membership/repository"
+	"MLC_GO/internal/modules/membership/service"
 	hgcontext "MLC_GO/internal/pkg/hg_context"
 	response "MLC_GO/internal/response"
 	"MLC_GO/internal/response/hgerrors"
@@ -21,8 +22,10 @@ import (
 
 // HGHandler 将本人 JWT 身份绑定到会员读写接口。
 type HGHandler struct {
-	repo *repository.HGRepository // 成长权威仓储，不接受客户端提交的业务事件。
-	zone *time.Location           // 会员业务日时区，在启动期配置。
+	repo         *repository.HGRepository       // 成长权威仓储，不接受客户端提交的业务事件。
+	zone         *time.Location                 // 会员业务日时区，在启动期配置。
+	subscription *service.HGSubscriptionService // 平台会员订阅与套餐查询。
+	buyer        service.HGTradeBuyer           // 仅隔离收银台开放购买，普通 debug 为空。
 }
 
 // HGNewHandler 装配会员 HTTP 边界，仓储和业务时区由模块提供。

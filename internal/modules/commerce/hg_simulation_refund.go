@@ -9,6 +9,7 @@ import (
 
 	hgevent "MLC_GO/internal/events/membership"
 	memberrepo "MLC_GO/internal/modules/membership/repository"
+	membersvc "MLC_GO/internal/modules/membership/service"
 	"MLC_GO/internal/modules/trade"
 	q "MLC_GO/internal/pkg/mysql/queries"
 	util "MLC_GO/internal/pkg/utils"
@@ -39,7 +40,7 @@ func (s *HGSimTradeStore) hgSimRefundOrder(ctx context.Context, id string) error
 		if err != nil || sale.Status != trade.HGSimRefundPending {
 			return err
 		}
-		if row.AfterSaleID != id || !row.refundBlocked || row.PaymentStatus != trade.HGSimPaid {
+		if row.AfterSaleID != id || !row.refundBlocked && !row.MembershipCard || row.PaymentStatus != trade.HGSimPaid {
 			return hgerrors.New(hgerrors.HGMallOrderStatusConflict)
 		}
 		if row.SettlementStatus == trade.HGSimSettled {
@@ -140,6 +141,9 @@ func (s *HGSimTradeStore) hgSimCommitRefund(ctx context.Context, tx *sql.Tx, row
 	}
 	if err := s.hgSimTouchOrder(ctx, tx, row, next, "system:refund", sale.ID, "after_sale.refunded"); err != nil {
 		return err
+	}
+	if row.MembershipCard {
+		return membersvc.HGRevokeOrderTx(ctx, tx, s.outbox, row.OrderID, sale.Amount)
 	}
 	if s.membershipGrowth {
 		refunded := row.RefundedMinor + sale.Amount

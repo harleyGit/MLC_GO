@@ -19,6 +19,7 @@ import (
 	"MLC_GO/internal/modules/mallcny"
 	MediaModulePackage "MLC_GO/internal/modules/media"
 	MembershipModulePackage "MLC_GO/internal/modules/membership/module"
+	membersvc "MLC_GO/internal/modules/membership/service"
 	NotificationPackage "MLC_GO/internal/modules/notification"
 	NotificationModulePackage "MLC_GO/internal/modules/notification/module"
 	NotificationSendPackage "MLC_GO/internal/modules/notification/send"
@@ -104,12 +105,13 @@ type MLCApplication struct {
 	interactionReprojector     *VideoInteractionTaskPackage.HGReprojector
 	coinJobs                   *CoinTaskPackage.HGJobs
 	mallExpiry                 *product.HGExpiryWorker
-	mallCNYExpiry              *mallcny.HGExpiryWorker  // debug 沙箱有界超时与退款补偿，须先于 MySQL 池关闭。
-	commerceExpiry             *commerce.HGExpiryWorker // 与当前环境匹配的预算内对账或模拟过期任务；须先于 MySQL 关闭。
-	commercePickup             *commerce.HGExpiryWorker // 独立模拟订单的预约任务；未启用隔离部署为空。
-	commerceSettlement         *commerce.HGExpiryWorker // 自动确认与模拟结算，须在清理数据库前停止。
-	commerceRefund             *commerce.HGExpiryWorker // 已获审核的模拟原路退款任务，停机前等待当前批次。
-	commerceReconcile          *commerce.HGExpiryWorker // 独占模拟对账，关停时先停止新增周期检查。
+	mallCNYExpiry              *mallcny.HGExpiryWorker           // debug 沙箱有界超时与退款补偿，须先于 MySQL 池关闭。
+	commerceExpiry             *commerce.HGExpiryWorker          // 与当前环境匹配的预算内对账或模拟过期任务；须先于 MySQL 关闭。
+	commercePickup             *commerce.HGExpiryWorker          // 独立模拟订单的预约任务；未启用隔离部署为空。
+	commerceSettlement         *commerce.HGExpiryWorker          // 自动确认与模拟结算，须在清理数据库前停止。
+	commerceRefund             *commerce.HGExpiryWorker          // 已获审核的模拟原路退款任务，停机前等待当前批次。
+	commerceReconcile          *commerce.HGExpiryWorker          // 独占模拟对账，关停时先停止新增周期检查。
+	membershipWorker           *MembershipModulePackage.HGWorker // 付费会员到期与履约恢复，关闭 MySQL 前停止。
 	correctionRecovery         *OpsTaskPackage.HGCorrectionRecovery
 	videoCommentMaintenance    *VideoCommentTaskPackage.HGVideoCommentMaintenance
 	videoDanmakuRealtime       *VideoDanmakuRealtimePackage.Server
@@ -541,7 +543,11 @@ func buildMLCApplication(hgCommerceAdapters ...commerce.HGFormalCheckoutConfig) 
 		if !gatewayConfig.Enabled {
 			return nil, errors.New("平台会员需要启用 API Gateway 限流")
 		}
-		if err := MembershipModulePackage.HGRegister(sqlManager.GetSQLDB(), imKafkaConfig.Business.Topics[0]); err != nil {
+		var buyer membersvc.HGTradeBuyer
+		if hgSimTrade != nil {
+			buyer = hgSimTrade
+		}
+		if err := MembershipModulePackage.HGRegister(sqlManager.GetSQLDB(), imKafkaConfig.Business.Topics[0], buyer); err != nil {
 			return nil, fmt.Errorf("平台会员装配失败: %w", err)
 		}
 	}
@@ -822,7 +828,13 @@ func buildMLCApplication(hgCommerceAdapters ...commerce.HGFormalCheckoutConfig) 
 		}
 	}
 	imRuntimeOwned = true
+	var hgMemberWorker *MembershipModulePackage.HGWorker
+	if ConfigPackage.HGMembershipEnabled() {
+		hgMemberWorker = MembershipModulePackage.HGNewSubscriptionWorker(membersvc.HGNewSubscriptionService(sqlManager.GetSQLDB(), imKafkaConfig.Business.Topics[0]))
+		hgMemberWorker.Start()
+	}
 	return &MLCApplication{
+		membershipWorker:       hgMemberWorker,
 		server:                 srv,
 		managementServer:       managementServer,
 		redisService:           redisService,
@@ -1075,6 +1087,9 @@ func (app *MLCApplication) Close() {
 	}
 	if app.commerceReconcile != nil {
 		app.commerceReconcile.Close()
+	}
+	if app.membershipWorker != nil {
+		app.membershipWorker.Close()
 	}
 	if app.correctionRecovery != nil {
 		app.correctionRecovery.Close()

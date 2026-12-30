@@ -46,29 +46,30 @@ type HGSimQuoteView struct {
 
 // HGSimOrderView 用于买家和授权商家查询；不同渠道独立过滤，不传可写状态。
 type HGSimOrderView struct {
-	OrderID           string          `json:"orderId"`               // 复用统一交易业务 ID。
-	PaymentID         string          `json:"paymentId,omitempty"`   // 本人可见的虚拟卡支付业务 ID。
-	ShopID            string          `json:"shopId"`                // 已验证店铺 ID。
-	ProductID         string          `json:"productId"`             // 商品 ID 快照。
-	SKUID             string          `json:"skuId"`                 // 选中的规格业务 ID。
-	Title             string          `json:"title"`                 // 商品标题快照。
-	Specs             json.RawMessage `json:"specs"`                 // 下单冻结的规格。
-	Quantity          uint32          `json:"quantity"`              // 成交数量，1–10 件。
-	RemainingQuantity uint32          `json:"remainingQuantity"`     // 扣除已回补件数后的净成交数量，原成交快照仍保留。
-	AmountMinor       int64           `json:"amountMinor,string"`    // 应付模拟人民币分，支付和对账以服务端为准。
-	RefundedMinor     int64           `json:"refundedMinor,string"`  // 已成功原路退回的模拟人民币分。
-	Currency          string          `json:"currency"`              // 固定 CNY。
-	Status            HGTradeState    `json:"status"`                // 订单主状态。
-	PaymentStatus     HGTradeState    `json:"paymentStatus"`         // 支付唯一终态，退款不改已支付事实。
-	FulfillmentStatus HGTradeState    `json:"fulfillmentStatus"`     // 履约状态；未付为空。
-	AfterSaleStatus   HGTradeState    `json:"afterSaleStatus"`       // 当前或最近售后状态；无售后为空。
-	AfterSaleID       string          `json:"afterSaleId,omitempty"` // 当前或最近售后业务 ID；无售后时省略。
-	SettlementStatus  HGTradeState    `json:"settlementStatus"`      // 结算状态，与签收和交易完成区分。
-	CloseReason       string          `json:"closeReason,omitempty"` // 关闭原因；非终止订单不返回。
-	Version           uint64          `json:"version,string"`        // 权威版本，前端事件比较和命令 CAS 使用。
-	CreatedAt         time.Time       `json:"createdAt"`             // 下单时间，UTC。
-	PayDeadline       time.Time       `json:"payDeadline"`           // 数据库支付截止时间，UTC。
-	ServerNow         time.Time       `json:"serverNow"`             // 权威查询时钟，前端倒计时使用。
-	AllowedActions    []string        `json:"allowedActions"`        // 服务端根据归属与状态计算；空时返回空列表。
-	Simulation        bool            `json:"simulation"`            // 模拟资金隔离标识。
+	OrderID           string          `json:"orderId"`                  // 复用统一交易业务 ID。
+	MembershipCard    bool            `json:"membershipCard,omitempty"` // 平台虚拟会员卡，免物流，单独查询开通状态。
+	PaymentID         string          `json:"paymentId,omitempty"`      // 本人可见的虚拟卡支付业务 ID。
+	ShopID            string          `json:"shopId"`                   // 已验证店铺 ID。
+	ProductID         string          `json:"productId"`                // 商品 ID 快照。
+	SKUID             string          `json:"skuId"`                    // 选中的规格业务 ID。
+	Title             string          `json:"title"`                    // 商品标题快照。
+	Specs             json.RawMessage `json:"specs"`                    // 下单冻结的规格。
+	Quantity          uint32          `json:"quantity"`                 // 成交数量，1–10 件。
+	RemainingQuantity uint32          `json:"remainingQuantity"`        // 扣除已回补件数后的净成交数量，原成交快照仍保留。
+	AmountMinor       int64           `json:"amountMinor,string"`       // 应付模拟人民币分，支付和对账以服务端为准。
+	RefundedMinor     int64           `json:"refundedMinor,string"`     // 已成功原路退回的模拟人民币分。
+	Currency          string          `json:"currency"`                 // 固定 CNY。
+	Status            HGTradeState    `json:"status"`                   // 订单主状态。
+	PaymentStatus     HGTradeState    `json:"paymentStatus"`            // 支付唯一终态，退款不改已支付事实。
+	FulfillmentStatus HGTradeState    `json:"fulfillmentStatus"`        // 履约状态；未付为空。
+	AfterSaleStatus   HGTradeState    `json:"afterSaleStatus"`          // 当前或最近售后状态；无售后为空。
+	AfterSaleID       string          `json:"afterSaleId,omitempty"`    // 当前或最近售后业务 ID；无售后时省略。
+	SettlementStatus  HGTradeState    `json:"settlementStatus"`         // 结算状态，与签收和交易完成区分。
+	CloseReason       string          `json:"closeReason,omitempty"`    // 关闭原因；非终止订单不返回。
+	Version           uint64          `json:"version,string"`           // 权威版本，前端事件比较和命令 CAS 使用。
+	CreatedAt         time.Time       `json:"createdAt"`                // 下单时间，UTC。
+	PayDeadline       time.Time       `json:"payDeadline"`              // 数据库支付截止时间，UTC。
+	ServerNow         time.Time       `json:"serverNow"`                // 权威查询时钟，前端倒计时使用。
+	AllowedActions    []string        `json:"allowedActions"`           // 服务端根据归属与状态计算；空时返回空列表。
+	Simulation        bool            `json:"simulation"`               // 模拟资金隔离标识。
 }

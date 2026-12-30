@@ -9,7 +9,7 @@ import (
 )
 
 // hgRequiredMigration 是启用会员读写所必须达到的最低迁移版本。
-const hgRequiredMigration = 135
+const hgRequiredMigration = 136
 
 // HGCheckSchemaVersion 在会员模块或成长交易挂钩启动前校验迁移完整，避免运行期表缺失回滚主交易。
 func HGCheckSchemaVersion(ctx context.Context, db *sql.DB) error {

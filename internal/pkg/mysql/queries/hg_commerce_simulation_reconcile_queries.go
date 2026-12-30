@@ -62,7 +62,7 @@ const (
 			THEN 'INVENTORY_RESERVATION'
 		WHEN totals.total>10 OR totals.total<>totals.refunds OR totals.total<>totals.entries
 			OR totals.qty<>s.refunded_quantity OR totals.qty>o.quantity OR totals.minor<>s.refunded_minor
-			OR totals.minor<>totals.qty*o.unit_price_cent THEN 'REFUND_LEDGER'
+			OR totals.minor*o.quantity<>totals.qty*o.total_cent THEN 'REFUND_LEDGER'
 		WHEN p.payment_status<>2 AND (pay.ledger_tx_id IS NOT NULL OR f.order_id IS NOT NULL OR z.order_id IS NOT NULL) THEN 'UNPAID_FUNDING'
 		WHEN p.payment_status=2 AND (pay.ledger_tx_id IS NULL OR pay.amount_minor<>o.total_cent OR
 			NOT EXISTS(SELECT 1 FROM commerce_sim_ledger_entry WHERE ledger_tx_id=pay.ledger_tx_id AND line_no=1
@@ -71,7 +71,8 @@ const (
 				AND account_id=pay.credit_account_id AND delta_minor=p.amount)) THEN 'PAYMENT_LEDGER'
 		WHEN p.payment_status=2 AND (e.account_id IS NULL OR b.account_id IS NULL OR
 			e.balance_minor<>o.total_cent-s.refunded_minor-IF(z.status='SETTLED',z.net_minor,0)) THEN 'ESCROW_BALANCE'
-		WHEN p.payment_status=2 AND (f.order_id IS NULL OR (f.active_shipment_id<>'' AND h.shipment_id IS NULL)
+		WHEN t.order_type='MEMBERSHIP' AND (o.address_id<>'' OR o.quantity<>1 OR f.order_id IS NOT NULL OR z.order_id IS NOT NULL OR s.state NOT IN ('PENDING_PAYMENT','CLOSED','PAID','REFUNDED')) THEN 'VIRTUAL_FULFILLMENT'
+		WHEN t.order_type<>'MEMBERSHIP' AND p.payment_status=2 AND (f.order_id IS NULL OR (f.active_shipment_id<>'' AND h.shipment_id IS NULL)
 			OR (s.state='PAID' AND (f.state IN ('SHIPPING','DELIVERED') OR COALESCE(h.stage,0)>0))
 			OR (s.state='SHIPPING' AND (f.state<>'SHIPPING' OR h.shipment_id IS NULL OR h.stage NOT BETWEEN 1 AND 3))
 			OR (s.state IN ('DELIVERED','COMPLETED') AND (f.state<>'DELIVERED' OR h.shipment_id IS NULL OR h.stage<>4 OR f.delivered_at IS NULL

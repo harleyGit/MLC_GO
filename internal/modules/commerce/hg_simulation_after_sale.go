@@ -92,9 +92,16 @@ func (s *HGSimTradeStore) hgSimRequestAfterSale(ctx context.Context, buyer strin
 		if err != nil {
 			return err
 		}
-		f, err := hgSimLoadFulfillment(ctx, tx, row)
-		if err != nil {
-			return err
+		var f hgSimFulfillment
+		if row.MembershipCard {
+			if row.Status != trade.HGSimPaid || row.AfterSaleID != "" && row.AfterSaleStatus != trade.HGSimRejected {
+				return hgerrors.New(hgerrors.HGMallAfterSaleBlocked)
+			}
+		} else {
+			f, err = hgSimLoadFulfillment(ctx, tx, row)
+			if err != nil {
+				return err
+			}
 		}
 		if f.blocked {
 			return hgerrors.New(hgerrors.HGMallAfterSaleBlocked)
@@ -116,8 +123,10 @@ func (s *HGSimTradeStore) hgSimRequestAfterSale(ctx context.Context, buyer strin
 			amount, input.Reason, requiresReturn, status, exception); err != nil {
 			return err
 		}
-		if err = hgExactlyOne(tx.ExecContext(ctx, q.HGSimSaleHoldSQL, row.OrderID)); err != nil {
-			return err
+		if !row.MembershipCard {
+			if err = hgExactlyOne(tx.ExecContext(ctx, q.HGSimSaleHoldSQL, row.OrderID)); err != nil {
+				return err
+			}
 		}
 		if err = s.hgSimSaleOrderChange(ctx, tx, row, id, status, buyer, input.RequestID, "after_sale.requested"); err != nil {
 			return err
@@ -188,7 +197,7 @@ func (s *HGSimTradeStore) hgSimReviewAfterSale(ctx context.Context, actor string
 		if _, found, err := hgSimReplayCommand(ctx, tx, cmd); err != nil || found {
 			return err
 		}
-		if row.AfterSaleID != input.SaleID || !row.refundBlocked {
+		if row.AfterSaleID != input.SaleID || !row.refundBlocked && !row.MembershipCard {
 			return hgerrors.New(hgerrors.HGMallOrderStatusConflict)
 		}
 		sale, err := hgSimScanSale(tx.QueryRowContext(ctx, q.HGSimShopSaleSQL, input.SaleID, input.ShopID))
@@ -227,5 +236,8 @@ func (s *HGSimTradeStore) hgSimReviewAfterSale(ctx context.Context, actor string
 }
 
 func (s *HGSimTradeStore) hgSimReleaseSaleHold(ctx context.Context, tx *sql.Tx, row hgSimOrderRow) error {
+	if row.MembershipCard {
+		return nil // 会员卡由订单锁和售后状态保护，无物流冻结行。
+	}
 	return hgExactlyOne(tx.ExecContext(ctx, q.HGSimSaleReleaseSQL, row.ServerNow.Add(s.receiptAfter), row.OrderID))
 }

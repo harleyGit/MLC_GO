@@ -77,7 +77,7 @@ func hgSimShopCanShip(ctx context.Context, authority *iam.HGService, actor, shop
 
 func hgSimMerchantView(row hgSimOrderRow, canShip bool) trade.HGSimOrderView {
 	row.PaymentID = ""
-	if canShip && row.Status == trade.HGSimPaid {
+	if canShip && row.Status == trade.HGSimPaid && !row.MembershipCard {
 		if !row.refundBlocked {
 			switch row.FulfillmentStatus {
 			case trade.HGSimWaitPack:
@@ -184,7 +184,7 @@ func (s *HGSimTradeStore) hgSimMerchantReceiver(ctx context.Context, actor, shop
 		if err != nil {
 			return err
 		}
-		if row.Status != trade.HGSimPaid || row.refundBlocked {
+		if row.MembershipCard || row.Status != trade.HGSimPaid || row.refundBlocked {
 			return hgerrors.New(hgerrors.HGMallOrderStatusConflict)
 		}
 		if err = tx.QueryRowContext(ctx, q.HGSimAddressBoxSQL, id, row.owner, row.owner).Scan(&box); err != nil {
@@ -283,7 +283,7 @@ func (s *HGSimTradeStore) hgSimFulfill(ctx context.Context, actor, action string
 			}
 			return nil
 		}
-		if row.Status != trade.HGSimPaid || row.Version != input.Version {
+		if row.MembershipCard || row.Status != trade.HGSimPaid || row.Version != input.Version {
 			return hgerrors.New(hgerrors.HGMallOrderStatusConflict)
 		}
 		f, err := hgSimLoadFulfillment(ctx, tx, row)

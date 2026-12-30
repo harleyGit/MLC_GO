@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"MLC_GO/internal/modules/commerce/payment"
+	membermodel "MLC_GO/internal/modules/membership/model"
+	membersvc "MLC_GO/internal/modules/membership/service"
 	"MLC_GO/internal/modules/trade"
 	q "MLC_GO/internal/pkg/mysql/queries"
 	"MLC_GO/internal/response/hgerrors"
@@ -159,9 +161,11 @@ func (s *HGSimTradeStore) hgConfirmSimPayment(ctx context.Context, actor hgSimAc
 		if err != nil {
 			return hgSimPaymentView{}, err
 		}
+		s.hgTryVirtualMembershipFulfill(ctx, target.order)
 		return s.hgSimPaymentView(ctx, actor.user, input.PaymentID)
 	}
 	if target.status == 2 {
+		s.hgTryVirtualMembershipFulfill(ctx, target.order)
 		return s.hgSimPaymentView(ctx, actor.user, input.PaymentID)
 	}
 	if !s.acceptNew || s.pin == nil || !s.channels.HGAllowsCard() {
@@ -186,7 +190,24 @@ func (s *HGSimTradeStore) hgConfirmSimPayment(ctx context.Context, actor hgSimAc
 	if err = s.hgCommitSimPayment(ctx, actor, input, target.order, proof); err != nil {
 		return hgSimPaymentView{}, err
 	}
+	s.hgTryVirtualMembershipFulfill(ctx, target.order)
 	return s.hgSimPaymentView(ctx, actor.user, input.PaymentID)
+}
+
+// hgTryVirtualMembershipFulfill 在支付提交后尽力即时开通；即使请求取消或失败也不回滚付款。
+func (s *HGSimTradeStore) hgTryVirtualMembershipFulfill(ctx context.Context, orderID string) {
+	if s.membershipSub == nil {
+		return
+	}
+	var virtual bool
+	if err := s.db.QueryRowContext(ctx, q.HGMembershipIsVirtualOrderSQL, orderID).Scan(&virtual); err == nil && virtual {
+		s.membershipSub.HGFulfillNow(ctx, orderID)
+	}
+}
+
+// HGConfigureMembershipSubscription 在 debug 开启会员时注入虚拟履约服务。
+func (s *HGSimTradeStore) HGConfigureMembershipSubscription(svc *membersvc.HGSubscriptionService) {
+	s.membershipSub = svc
 }
 
 func hgSimCheckAttempt(ctx context.Context, db hgTemplateQuerier, actor hgSimActor, input hgSimConfirmInput) error {
@@ -244,6 +265,17 @@ func (s *HGSimTradeStore) hgApplyCardPayment(ctx context.Context, tx *sql.Tx, ac
 		return 0, err
 	}
 	if code == 200 {
+		if row.MembershipCard {
+			if !s.membershipGrowth {
+				return 0, hgerrors.New(hgerrors.HGPaymentChannelUnavailable)
+			}
+			if err := membersvc.HGCheckOrderPayableTx(ctx, tx, row.OrderID, row.owner, row.AmountMinor); err != nil {
+				if errors.Is(err, membermodel.HGErrQuoteConflict) {
+					return 0, hgerrors.Wrap(hgerrors.HGCommonConflict, err)
+				}
+				return 0, err
+			}
+		}
 		code, err = hgSimPayFromCard(ctx, tx, row, input.CardID)
 		if err != nil {
 			return 0, err
@@ -254,6 +286,12 @@ func (s *HGSimTradeStore) hgApplyCardPayment(ctx context.Context, tx *sql.Tx, ac
 	}
 	if code != 200 {
 		return code, nil
+	}
+	if row.MembershipCard {
+		// 会员卡只进入虚拟履约队列，原支付事实与履约凭证共用一次提交。
+		if err = membersvc.HGMarkOrderPaidTx(ctx, tx, row.OrderID, row.owner, row.AmountMinor); err != nil {
+			return 0, err
+		}
 	}
 	return code, s.hgRecordChange(ctx, tx, hgSimChange{order: row.OrderID, version: row.Version + 1, action: "payment.paid",
 		actor: actor.user, request: input.AttemptID, from: row.Status, to: trade.HGSimPaid})
@@ -298,9 +336,13 @@ func hgSimPayFromCard(ctx context.Context, tx *sql.Tx, row hgSimOrderRow, cardID
 		{q.HGCommerceCheckoutTradePaidSQL, []any{row.ServerNow, row.OrderID}},
 		{q.HGSimCommercePaidSQL, []any{row.OrderID}},
 		{q.HGSimOrderStateSQL, []any{trade.HGSimPaid, "", row.OrderID, row.Version, row.Status}},
-		{q.HGSimFulfillmentInsertSQL, []any{row.OrderID, row.ShopID}},
 	} {
 		if err = hgExactlyOne(tx.ExecContext(ctx, update.query, update.args...)); err != nil {
+			return 0, err
+		}
+	}
+	if !row.MembershipCard {
+		if err = hgExactlyOne(tx.ExecContext(ctx, q.HGSimFulfillmentInsertSQL, row.OrderID, row.ShopID)); err != nil {
 			return 0, err
 		}
 	}

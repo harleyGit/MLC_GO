@@ -4,6 +4,7 @@ import (
 	module "MLC_GO/internal/handler"
 	"MLC_GO/internal/modules/commerce"
 	iam "MLC_GO/internal/modules/iam"
+	memberhgsvc "MLC_GO/internal/modules/membership/service"
 	config "MLC_GO/internal/pkg/config"
 	router "MLC_GO/internal/pkg/hg_router"
 	mysql "MLC_GO/internal/pkg/mysql"
@@ -91,6 +92,9 @@ func HGRegisterModules(manager *mysql.HGSQLManager, redis *hgredis.RedisService,
 		}
 		if err := simulation.HGConfigureMembershipGrowth(config.HGMembershipEnabled(), eventConfig.Business.Topics[0]); err != nil {
 			panic(err)
+		}
+		if config.HGMembershipEnabled() {
+			simulation.HGConfigureMembershipSubscription(memberhgsvc.HGNewSubscriptionService(manager.HGSimulationDB(), eventConfig.Business.Topics[0]))
 		}
 		pinAuthority := iam.NewHGService(iam.NewHGRepository(db).WithHGPermissionCache(redis))
 		if err = simulation.HGConfigureSimPIN(redis.Client(), pinAuthority, os.Getenv("MLC_TRADE_PIN_PEPPER_HEX")); err != nil {

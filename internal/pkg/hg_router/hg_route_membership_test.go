@@ -25,7 +25,7 @@ func TestHGMembershipRouteCatalogGuardAndRootPrefix(t *testing.T) {
 	group := HGNewMembershipRouteGroup(handler.HGNewHandler(repository.HGNewRepository(db, ""), time.UTC))
 	root.Handle(HGMembershipModuleBasePath+"/", http.StripPrefix(HGMembershipModuleBasePath, group))
 	catalog := HGMembershipRouteCatalog()
-	if len(catalog) != 5 {
+	if len(catalog) != 11 {
 		t.Fatalf("会员路由目录数量错误：%d", len(catalog))
 	}
 	for _, item := range catalog {
