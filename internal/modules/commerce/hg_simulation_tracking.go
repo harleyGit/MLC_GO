@@ -42,7 +42,7 @@ type hgSimShipmentView struct {
 	State       trade.HGTradeState `json:"status"`                // 当前权威包裹阶段。
 	Pickup      string             `json:"pickupStatus"`          // 预约独立状态；手工录单为 NONE。
 	Failure     string             `json:"failureCode,omitempty"` // 最近预约失败原因；成功或未预约时为空。
-	Point       string             `json:"pickupPoint,omitempty"` // 仅商家/运营可见的模拟仓库名称。
+	Point       string             `json:"pickupPoint,omitempty"` // 仅商家/运营可见的预约地址 ID 或旧版模拟仓库名称。
 	WindowStart *time.Time         `json:"windowStart,omitempty"` // 预约开始 UTC 时间；手工录单为空。
 	WindowEnd   *time.Time         `json:"windowEnd,omitempty"`   // 预约结束 UTC 时间；手工录单为空。
 }

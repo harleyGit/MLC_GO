@@ -17,6 +17,7 @@ import (
 	util "MLC_GO/internal/pkg/utils"
 	"MLC_GO/internal/response/hgerrors"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/semaphore"
 )
@@ -45,6 +46,51 @@ type hgSimPickupTestAdapter func(context.Context, hgSimShipment) (string, error)
 
 func (adapter hgSimPickupTestAdapter) hgBook(ctx context.Context, item hgSimShipment) (string, error) {
 	return adapter(ctx, item)
+}
+
+func TestHGSimPickupUsesConfirmedDefaultAddress(t *testing.T) {
+	for _, hgDefaultExists := range []bool{false, true} {
+		t.Run(strconv.FormatBool(hgDefaultExists), func(t *testing.T) {
+			hgDB, hgMock, hgErr := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			if hgErr != nil {
+				t.Fatal(hgErr)
+			}
+			defer hgDB.Close()
+			hgNow := time.Now().UTC()
+			hgOrder := hgSimOrderRow{HGSimOrderView: trade.HGSimOrderView{OrderID: "SIMORDER_1", ShopID: "SHOP_1", ServerNow: hgNow}}
+			hgInput := hgSimFulfillmentInput{PickupAddressID: "ADDR_TEST", WindowStart: hgNow.Add(time.Hour), WindowEnd: hgNow.Add(2 * time.Hour)}
+			hgMock.ExpectBegin()
+			hgAddressRows := sqlmock.NewRows([]string{"address_id"})
+			if hgDefaultExists {
+				hgAddressRows.AddRow(hgInput.PickupAddressID)
+			}
+			hgMock.ExpectQuery(q.HGSimDefaultPickupAddressSQL).WithArgs(hgInput.PickupAddressID, "SELLER_1", "SELLER_1").WillReturnRows(hgAddressRows)
+			if hgDefaultExists {
+				hgMock.ExpectExec(q.HGSimShipmentInsertSQL).
+					WithArgs(sqlmock.AnyArg(), hgOrder.OrderID, hgSimDemoCarrier, nil, hgInput.PickupAddressID, hgInput.WindowStart, hgInput.WindowEnd, "REQUESTED", hgNow).
+					WillReturnResult(sqlmock.NewResult(1, 1))
+			}
+			hgMock.ExpectRollback()
+			hgTx, hgErr := hgDB.Begin()
+			if hgErr != nil {
+				t.Fatal(hgErr)
+			}
+			hgNext, hgShipment, hgErr := hgSimCreateShipment(t.Context(), hgTx, hgOrder, hgSimFulfillment{state: trade.HGSimPacked}, "SELLER_1", "pickup", hgInput)
+			if hgRollback := hgTx.Rollback(); hgRollback != nil {
+				t.Fatal(hgRollback)
+			}
+			if hgDefaultExists {
+				if hgErr != nil || hgNext != trade.HGSimPickupRequested || hgShipment == "" {
+					t.Fatalf("默认地址未生成预约：%v", hgErr)
+				}
+			} else if hgErr == nil || hgerrors.Resolve(hgErr).Code != hgerrors.HGMallAddressRequired {
+				t.Fatalf("缺少本人默认地址时应拒绝预约：%v", hgErr)
+			}
+			if hgErr = hgMock.ExpectationsWereMet(); hgErr != nil {
+				t.Fatal(hgErr)
+			}
+		})
+	}
 }
 
 func TestHGSimFulfillmentAndTrackingMySQL(t *testing.T) {
@@ -132,7 +178,23 @@ func TestHGSimFulfillmentAndTrackingMySQL(t *testing.T) {
 		t.Fatalf("超时的预约不得生单：%v", err)
 	}
 	store.pickup = hgSimDemoPickup{}
-	active := pickupResult(pickup())
+	// 新预约只接受店主自己的默认地址，旧版取件标签不能替代指定地址。
+	hgSellerAddress := hgSimFixtureAddress(t, ctx, db, seller)
+	hgPickup := pickup()
+	hgPickup.PickupAddressID = hgSellerAddress
+	_, err = store.hgSimFulfill(ctx, seller, "pickup", hgPickup)
+	requireCode(err, hgerrors.HGMallAddressRequired)
+	hgOtherAddress := hgSimFixtureAddress(t, ctx, db, otherSeller)
+	hgSimExecFixture(t, ctx, db, q.HGAddressPromoteSQL, otherSeller)
+	hgOtherPickup := pickup()
+	hgOtherPickup.PickupAddressID = hgOtherAddress
+	_, err = store.hgSimFulfill(ctx, seller, "pickup", hgOtherPickup)
+	requireCode(err, hgerrors.HGMallAddressRequired)
+	hgSimExecFixture(t, ctx, db, q.HGAddressPromoteSQL, seller)
+	active := pickupResult(hgPickup)
+	if hgShipment, hgErr := hgSimReadShipment(ctx, db, active.ShipmentID); hgErr != nil || hgShipment.point != hgSellerAddress {
+		t.Fatalf("预约未保存默认取件地址标识：%v", hgErr)
+	}
 	workers := make(chan error, 2)
 	for range 2 {
 		go func() { workers <- store.hgSimRunPickup(ctx, active.ShipmentID) }()

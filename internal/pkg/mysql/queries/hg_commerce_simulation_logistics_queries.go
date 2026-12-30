@@ -25,6 +25,8 @@ const (
 		WHERE order_id=? AND state=? AND active_shipment_id=?`
 	HGSimAdvanceOrderVersionSQL  = `UPDATE commerce_sim_order SET version=version+1 WHERE order_id=? AND version=?`
 	HGSimMerchantAddressAuditSQL = `INSERT INTO commerce_sim_receiver_access(order_id,merchant_id,actor_id) VALUES (?,?,?)`
+	// 模拟预约按地址唯一索引点查并校验店主及默认状态，只持久化地址业务 ID。
+	HGSimDefaultPickupAddressSQL = `SELECT address_id FROM user_addresses WHERE address_id=? AND user_id=? AND BINARY user_id=? AND is_default=1`
 	HGSimPickupPointSQL          = `SELECT point_label FROM commerce_sim_pickup_point WHERE merchant_id=?`
 	HGSimSavePickupPointSQL      = `INSERT INTO commerce_sim_pickup_point(merchant_id,point_label) VALUES (?,?) AS incoming
 		ON DUPLICATE KEY UPDATE point_label=incoming.point_label`

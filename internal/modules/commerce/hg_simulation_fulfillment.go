@@ -33,14 +33,15 @@ type hgSimFulfillment struct {
 }
 
 type hgSimFulfillmentInput struct {
-	ShopID      string    `json:"shopId"`                // 请求选择店铺；服务端核对活动资格和所有权。
-	OrderID     string    `json:"orderId"`               // 已支付的本店虚拟卡订单。
-	Version     uint64    `json:"version,string"`        // 操作基于的权威订单版本。
-	RequestID   string    `json:"requestId"`             // 原操作稳定 ID；与可选 Idempotency-Key 相同。
-	ShipmentID  string    `json:"shipmentId,omitempty"`  // 取消时必须等于当前包裹 ID。
-	Waybill     string    `json:"waybillNo,omitempty"`   // 手工录入的模拟单号，1–64 ASCII 字符。
-	WindowStart time.Time `json:"windowStart,omitempty"` // 预约 UTC 开始时刻，精度毫秒。
-	WindowEnd   time.Time `json:"windowEnd,omitempty"`   // 预约 UTC 结束时刻，精度毫秒。
+	ShopID          string    `json:"shopId"`                    // 请求选择店铺；服务端核对活动资格和所有权。
+	OrderID         string    `json:"orderId"`                   // 已支付的本店虚拟卡订单。
+	Version         uint64    `json:"version,string"`            // 操作基于的权威订单版本。
+	RequestID       string    `json:"requestId"`                 // 原操作稳定 ID；与可选 Idempotency-Key 相同。
+	ShipmentID      string    `json:"shipmentId,omitempty"`      // 取消时必须等于当前包裹 ID。
+	Waybill         string    `json:"waybillNo,omitempty"`       // 手工录入的模拟单号，1–64 ASCII 字符。
+	WindowStart     time.Time `json:"windowStart,omitempty"`     // 预约 UTC 开始时刻，精度毫秒。
+	WindowEnd       time.Time `json:"windowEnd,omitempty"`       // 预约 UTC 结束时刻，精度毫秒。
+	PickupAddressID string    `json:"pickupAddressId,omitempty"` // 预约时店主看见的默认地址 ID，空时兼容旧取件标签。
 }
 
 type hgSimFulfillmentResult struct {
@@ -251,11 +252,18 @@ func (s *HGSimTradeStore) hgSimFulfill(ctx context.Context, actor, action string
 	if !hgID(input.OrderID) || !hgID(input.RequestID) || input.Version == 0 {
 		return result, hgerrors.New(hgerrors.HGCommonInvalidParam)
 	}
+	if input.PickupAddressID != "" && (action != "pickup" || !hgID(input.PickupAddressID)) {
+		return result, hgerrors.New(hgerrors.HGCommonInvalidParam)
+	}
 	input.WindowStart = input.WindowStart.UTC().Truncate(time.Millisecond)
 	input.WindowEnd = input.WindowEnd.UTC().Truncate(time.Millisecond)
-	cmd := hgSimCommand{actor: actor, operation: "fulfill_" + action, key: input.RequestID,
-		hash: hgSimHash(input.ShopID, input.OrderID, strconv.FormatUint(input.Version, 10), input.ShipmentID, input.Waybill,
-			input.WindowStart.Format(time.RFC3339Nano), input.WindowEnd.Format(time.RFC3339Nano))}
+	// 旧客户端沿用原幂等摘要；新预约绑定用户确认的地址，避免同一请求键更换取件点。
+	hgCommandFields := []string{input.ShopID, input.OrderID, strconv.FormatUint(input.Version, 10), input.ShipmentID, input.Waybill,
+		input.WindowStart.Format(time.RFC3339Nano), input.WindowEnd.Format(time.RFC3339Nano)}
+	if input.PickupAddressID != "" {
+		hgCommandFields = append(hgCommandFields, input.PickupAddressID)
+	}
+	cmd := hgSimCommand{actor: actor, operation: "fulfill_" + action, key: input.RequestID, hash: hgSimHash(hgCommandFields...)}
 	err := s.hgTransact(ctx, func(tx *sql.Tx) error {
 		if err := hgSimRequireShop(ctx, tx, actor, input.ShopID); err != nil {
 			return err
@@ -285,7 +293,7 @@ func (s *HGSimTradeStore) hgSimFulfill(ctx context.Context, actor, action string
 		if f.blocked && action != "cancel" {
 			return hgerrors.New(hgerrors.HGMallAfterSaleBlocked)
 		}
-		next, shipment, err := s.hgSimFulfillAction(ctx, tx, row, f, action, input)
+		next, shipment, err := s.hgSimFulfillAction(ctx, tx, row, f, actor, action, input)
 		if err != nil {
 			return err
 		}
@@ -305,7 +313,7 @@ func (s *HGSimTradeStore) hgSimFulfill(ctx context.Context, actor, action string
 	return result, err
 }
 
-func (s *HGSimTradeStore) hgSimFulfillAction(ctx context.Context, tx *sql.Tx, row hgSimOrderRow, f hgSimFulfillment, action string,
+func (s *HGSimTradeStore) hgSimFulfillAction(ctx context.Context, tx *sql.Tx, row hgSimOrderRow, f hgSimFulfillment, actor, action string,
 	input hgSimFulfillmentInput) (trade.HGTradeState, string, error) {
 	switch action {
 	case "pack":
@@ -316,13 +324,13 @@ func (s *HGSimTradeStore) hgSimFulfillAction(ctx context.Context, tx *sql.Tx, ro
 		}
 		return trade.HGSimPacked, f.shipment, hgExactlyOne(tx.ExecContext(ctx, q.HGSimShipmentCancelSQL, f.shipment, row.OrderID))
 	case "pickup", "waybill":
-		return hgSimCreateShipment(ctx, tx, row, f, action, input)
+		return hgSimCreateShipment(ctx, tx, row, f, actor, action, input)
 	default:
 		return "", "", hgerrors.New(hgerrors.HGCommonInvalidParam)
 	}
 }
 
-func hgSimCreateShipment(ctx context.Context, tx *sql.Tx, row hgSimOrderRow, f hgSimFulfillment, action string,
+func hgSimCreateShipment(ctx context.Context, tx *sql.Tx, row hgSimOrderRow, f hgSimFulfillment, actor, action string,
 	input hgSimFulfillmentInput) (trade.HGTradeState, string, error) {
 	next, carrier, pickup := trade.HGSimWaitPickup, hgSimManualCarrier, "NONE"
 	var waybill sql.NullString
@@ -334,7 +342,14 @@ func hgSimCreateShipment(ctx context.Context, tx *sql.Tx, row hgSimOrderRow, f h
 			input.WindowEnd.After(row.ServerNow.Add(7*24*time.Hour)) || input.WindowEnd.Sub(input.WindowStart) > 8*time.Hour {
 			return "", "", hgerrors.New(hgerrors.HGCommonInvalidParam)
 		}
-		err := tx.QueryRowContext(ctx, q.HGSimPickupPointSQL, row.ShopID).Scan(&point)
+		// 新预约只保存默认地址标识，模拟物流和商家轨迹无需收件人、电话或门牌原文。
+		hgPickupQuery := q.HGSimPickupPointSQL
+		hgPickupArgs := []any{row.ShopID}
+		if input.PickupAddressID != "" {
+			hgPickupQuery = q.HGSimDefaultPickupAddressSQL
+			hgPickupArgs = []any{input.PickupAddressID, actor, actor}
+		}
+		err := tx.QueryRowContext(ctx, hgPickupQuery, hgPickupArgs...).Scan(&point)
 		if errors.Is(err, sql.ErrNoRows) {
 			err = hgerrors.New(hgerrors.HGMallAddressRequired)
 		}

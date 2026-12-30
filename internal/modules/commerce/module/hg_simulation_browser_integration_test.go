@@ -159,6 +159,10 @@ func hgSimBrowserHTTPMySQL(t *testing.T, staff bool) {
 	hgWrite(q.HGCommerceProjectionRefreshSQL, product)
 	address := util.GenerateBusinessID("BROWSERADDR")
 	hgWrite(q.HGCommerceFixtureAddressSQL, address, buyer, "隔离收件人", "00000000000", "隔离", "test", "test", "本机验收地址")
+	// 店主与买家地址独立，浏览器预约应读取店主自己的默认地址。
+	hgSellerAddress := util.GenerateBusinessID("BROWSERADDR")
+	hgWrite(q.HGCommerceFixtureAddressSQL, hgSellerAddress, seller, "隔离店主", "00000000000", "隔离", "test", "test", "本机验收取件地址")
+	hgWrite(q.HGAddressPromoteSQL, seller)
 
 	hgFactor, _, err := authority.HGEnrollOwnMFA(ctx, buyer, password)
 	if err != nil {
