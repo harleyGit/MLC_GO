@@ -37,3 +37,20 @@ Go `develop` 起点 `acdd444`；Web `master` 起点 `ed80ff3`。Go 工作区已�
 - 原 `commerce_sim_command` 用 `payment.authorize` 绑定买家、尝试号、支付单、方式及卡。签发在订单锁下完成，重试返回同一未失效挑战，不延长有效期。`hg_commerce_simulation_pin_queries.go` 按支付单及过期时间失效上次未使用授权。授权不扣钱，确认复用原有单事务、唯一流水、库存及 Outbox；未知结果用原 `GET /simulation/payments/attempts` 和 `/detail` 补读。
 - `SERVER_ENV=debug MLC_CONFIG_DIR="$PWD/config" MLC_PAYMENT_DEBUG_CHECK=1 go test -tags production ./internal/modules/commerce -run 'TestHG(Payment|SimChallengeBinding|SimPINVerification)' -v -count=1`：6 个顶层测试通过。`hg_payment_debug_test.go` 使用合成标识在当前 debug MySQL 同一回滚事务实测重放、异参冲突、再次授权后原挑战失效。外部渠道及未知渠道均不能发起或确认卡扣款。没有操作用户账户。
 - 机构渠道为占位，不生成测试收款码、跳转、回调或资金流水。跨渠道关单、重启补偿、重复回调及 100 并发实扣未验证。
+
+## P04 Web 统一收银台 — debug 浏览器夹具 PASS
+
+Web `43fba26`：支付、银行卡、买家订单、商家履约及共享交易分别位于 `src/modules/pages/mall/{hg_payment,hg_bank,hg_order,hg_merchant_trade,hg_trade}/`。商品详情及购物车复用已选 SKU、数量和服务端报价；兼容原链接与签名组。单选只切换预览。发起 MLC 银行卡支付时先取授权再打开密码框；未知结果保留尝试号并补读。页面展示支付结果和独立退款金额。
+
+- Web 根目录用 `node_modules/.bin/vite build --mode debug --outDir <工程外空目录>` 构建，`node tests/responsive/hg_browser_interactions.mjs <构建目录> --cashier` 通过。Chrome 夹具覆盖购物车→报价→下单，1440、1024、1023、768、767、390、320 px 无页面横向溢出，四个占位选项无付款写请求、无密码输入，Escape 关闭清空，付款提交响应中断后补读结果，仅提交一次。首轮点击被移动端导航遮挡，测试滚动到可视区中心后重测通过。
+- `node --test src/modules/pages/mall/hg_trade/hg_sim_trade_model.test.js src/modules/pages/mall/hg_mall_order_pages.test.js` 16/16 通过；改动范围 ESLint 通过。使用本机 Node 24.7.0，未安装项目约定的 20.19.0。实际登录的浏览器直连 Go 及 iOS Safari 真机 NOT_RUN。
+
+## P05 机构渠道 — 占位保护 PASS，机构接入 BLOCKED
+
+支付宝、微信、银联、其他银行卡均未提供签约商户路由、证书引用和获批的机构环境。当前配置不发起第三方请求，不开放机构回调、退款、结算或生产入口。签名、验签、异步查单、异常退款、渠道账单和轮换联调均未验收。旧卡账户沿用 debug 账本，未发生真实资金转换。
+
+## P06 付款与分次原路退款 — debug 回滚事务 PASS
+
+`hg_simulation_payment.go` 抽出既有短事务内的应用逻辑，由原事务入口管理提交与死锁重试。`hg_payment_debug_test.go` 复用真实报价、预占、授权消费、入账、履约、售后及库存回补代码。测试使用独立随机业务 ID 和当前 debug 库，手工构造已完成密码校验的证明及已审批售后，不代表登录、风控与审批全链路验收。
+
+`SERVER_ENV=debug MLC_CONFIG_DIR="$PWD/config" MLC_PAYMENT_DEBUG_CHECK=1 go test -race -tags production ./internal/modules/commerce -run '^TestHGPayment' -count=1` 通过。两件各 299950 分，100 次**串行**重放：买家 5000000 → 4400100 分，订单担保 599900 分，支付分录 2 条净额 0，建单和付款 Outbox 合计 2 条，库存从 10 件变为可用 8、预占 0、已售 2，履约待打包。分两次原路各退 299950 分后，余额与库存恢复，超量退款、卖家读取买家付款单被拒绝。事务回滚后再次查询该支付单返回不存在。

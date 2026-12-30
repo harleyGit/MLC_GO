@@ -60,9 +60,14 @@ func hgSimPaymentState(status uint8) trade.HGTradeState {
 }
 
 func (s *HGSimTradeStore) hgSimPaymentView(ctx context.Context, buyer, id string) (hgSimPaymentView, error) {
+	return hgPaymentSummary(ctx, s.db, buyer, id)
+}
+
+// hgPaymentSummary 按支付单和本人归属读取同一版本的交易与售后摘要。
+func hgPaymentSummary(ctx context.Context, db hgTemplateQuerier, buyer, id string) (hgSimPaymentView, error) {
 	view := hgSimPaymentView{PaymentID: id, Simulation: true}
 	var status uint8
-	err := s.db.QueryRowContext(ctx, q.HGPaymentSummarySQL, id, buyer, buyer).Scan(
+	err := db.QueryRowContext(ctx, q.HGPaymentSummarySQL, id, buyer, buyer).Scan(
 		&view.OrderID, &view.Version, &view.AmountMinor, &view.Currency, &status, &view.ExpiresAt,
 		&view.ServerNow, &view.Title, &view.Quantity, &view.RefundedMinor, &view.AfterSaleStatus)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -185,52 +190,58 @@ func hgSimCheckAttempt(ctx context.Context, db hgTemplateQuerier, actor hgSimAct
 }
 
 func (s *HGSimTradeStore) hgCommitSimPayment(ctx context.Context, actor hgSimActor, input hgSimConfirmInput, order string, proof hgSimPINProof) error {
-	code := hgerrors.Code(200)
+	var code hgerrors.Code
 	err := s.hgTransact(ctx, func(tx *sql.Tx) error {
-		code = 200
-		row, err := hgSimLockOrder(ctx, tx, actor.user, order)
-		if err != nil {
-			return err
-		}
-		if row.PaymentID != input.PaymentID {
-			return hgerrors.New(hgerrors.HGPaymentOrderNotFound)
-		}
-		if err = hgSimCheckAttempt(ctx, tx, actor, input); !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if row.paymentStatus == 2 {
-			return nil
-		}
-		target := hgSimPaymentTarget{row.OrderID, row.Version, row.AmountMinor, row.Currency, row.paymentStatus, row.PayDeadline, row.ServerNow}
-		if err = target.hgPayable(); err != nil {
-			return err
-		}
-		if !trade.HGSimCanTransition(trade.HGSimOrders, row.Status, trade.HGSimPaid) {
-			return hgerrors.New(hgerrors.HGMallOrderStatusConflict)
-		}
-		code, err = hgSimConsumePIN(ctx, tx, actor, input, target, proof)
-		if err != nil {
-			return err
-		}
-		if code == 200 {
-			code, err = hgSimPayFromCard(ctx, tx, row, input.CardID)
-			if err != nil {
-				return err
-			}
-		}
-		if _, err = tx.ExecContext(ctx, q.HGSimAttemptInsertSQL, row.PaymentID, input.AttemptID, input.ChallengeID, actor.user, input.CardID, code); err != nil {
-			return err
-		}
-		if code != 200 {
-			return nil // 失败授权及其消费结果也必须一起提交。
-		}
-		return s.hgRecordChange(ctx, tx, hgSimChange{order: row.OrderID, version: row.Version + 1, action: "payment.paid",
-			actor: actor.user, request: input.AttemptID, from: row.Status, to: trade.HGSimPaid})
+		var applyErr error
+		code, applyErr = s.hgApplyCardPayment(ctx, tx, actor, input, order, proof)
+		return applyErr
 	})
 	if err == nil && code != 200 {
 		err = hgerrors.New(code)
 	}
 	return err
+}
+
+// hgApplyCardPayment 在调用方短事务内消费授权并应用付款。业务拒绝需提交尝试记录，技术错误必须回滚。
+func (s *HGSimTradeStore) hgApplyCardPayment(ctx context.Context, tx *sql.Tx, actor hgSimActor, input hgSimConfirmInput, order string, proof hgSimPINProof) (hgerrors.Code, error) {
+	row, err := hgSimLockOrder(ctx, tx, actor.user, order)
+	if err != nil {
+		return 0, err
+	}
+	if row.PaymentID != input.PaymentID {
+		return 0, hgerrors.New(hgerrors.HGPaymentOrderNotFound)
+	}
+	if err = hgSimCheckAttempt(ctx, tx, actor, input); !errors.Is(err, sql.ErrNoRows) {
+		return 200, err
+	}
+	if row.paymentStatus == 2 {
+		return 200, nil
+	}
+	target := hgSimPaymentTarget{row.OrderID, row.Version, row.AmountMinor, row.Currency, row.paymentStatus, row.PayDeadline, row.ServerNow}
+	if err = target.hgPayable(); err != nil {
+		return 0, err
+	}
+	if !trade.HGSimCanTransition(trade.HGSimOrders, row.Status, trade.HGSimPaid) {
+		return 0, hgerrors.New(hgerrors.HGMallOrderStatusConflict)
+	}
+	code, err := hgSimConsumePIN(ctx, tx, actor, input, target, proof)
+	if err != nil {
+		return 0, err
+	}
+	if code == 200 {
+		code, err = hgSimPayFromCard(ctx, tx, row, input.CardID)
+		if err != nil {
+			return 0, err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, q.HGSimAttemptInsertSQL, row.PaymentID, input.AttemptID, input.ChallengeID, actor.user, input.CardID, code); err != nil {
+		return 0, err
+	}
+	if code != 200 {
+		return code, nil
+	}
+	return code, s.hgRecordChange(ctx, tx, hgSimChange{order: row.OrderID, version: row.Version + 1, action: "payment.paid",
+		actor: actor.user, request: input.AttemptID, from: row.Status, to: trade.HGSimPaid})
 }
 
 func hgSimPayFromCard(ctx context.Context, tx *sql.Tx, row hgSimOrderRow, cardID string) (hgerrors.Code, error) {

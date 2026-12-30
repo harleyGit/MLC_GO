@@ -2,6 +2,9 @@ package commerce
 
 import (
 	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"math"
 	"os"
@@ -10,8 +13,10 @@ import (
 	"time"
 
 	"MLC_GO/internal/modules/commerce/payment"
+	"MLC_GO/internal/modules/trade"
 	config "MLC_GO/internal/pkg/config"
 	mysql "MLC_GO/internal/pkg/mysql"
+	q "MLC_GO/internal/pkg/mysql/queries"
 	util "MLC_GO/internal/pkg/utils"
 	"MLC_GO/internal/response/hgerrors"
 )
@@ -141,5 +146,130 @@ func TestHGPaymentChannelBinding(t *testing.T) {
 	challenge.channel = ""
 	if challenge.hgValidate(actor, "card", target, hgSimPINCredential{}) == nil {
 		t.Fatal("不允许删除渠道字段降级为旧授权")
+	}
+}
+
+// TestHGPaymentDebugLedger 全部使用随机主体及自有商品，在同一回滚事务检查两件商品付款及分次退款。
+// 不写已有账户，不读取用户数据，不提交 Outbox，不改动部署登记。真实密码验证由独立用例覆盖。
+func TestHGPaymentDebugLedger(t *testing.T) {
+	store, ctx := hgPaymentDebugStore(t)
+	fixture := make([]byte, 32+16+32+32) // 地址密钥、盐、凭证占位和挑战分别独立生成。
+	if _, err := rand.Read(fixture); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.HGConfigureSimAddressKey(hex.EncodeToString(fixture[:32])); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(query string, args ...any) {
+		t.Helper()
+		check(hgExactlyOne(tx.ExecContext(ctx, query, args...)))
+	}
+	id := util.GenerateBusinessID
+	buyer, seller, shop, category := id("TBUY"), id("TSELL"), id("TSHOP"), id("TCAT")
+	product, sku, address := id("TPROD"), id("TSKU"), id("TADDR")
+	for _, user := range []string{buyer, seller} {
+		write(q.HGCommerceFixtureUserSQL, user, user, "fixture", "fixture")
+	}
+	write(q.HGCommerceFixtureMerchantSQL, shop, seller, "付款测试店铺")
+	write(q.HGCommerceFixtureCategorySQL, category, "付款测试类目")
+	write(q.HGCommerceFixtureProductSQL, product, shop, category)
+	write(q.HGCommerceFixtureVersionSQL, product, "测试商品")
+	write(q.HGCommerceFixtureSKUSQL, sku, product)
+	write(q.HGCommerceFixtureStockSQL, product)
+	write(q.HGCommerceOfferInsertSQL, product, "BLACK", 299950, nil, false)
+	write(q.HGCommerceFixtureAddressSQL, address, buyer, "测试", "00000000000", "测试", "test", "test", "测试地址")
+	quote, err := store.hgSimQuoteRead(ctx, tx, buyer, trade.HGSimQuoteInput{ProductID: product, SKUID: sku, AddressID: address, Quantity: 2}, false)
+	check(err)
+	raw, err := json.Marshal(quote.address)
+	check(err)
+	quoteID, order, pay := id("TQUOTE"), id("TORD"), id("TPAY")
+	write(q.HGSimQuoteInsertSQL, quoteID, buyer, product, sku, address, store.hgSimPrivacyDigest("quote-address", raw),
+		2, quote.productVersion, quote.PriceVersion, quote.Breakdown.Payable, quote.ServerNow.Add(time.Minute))
+	cmd := hgSimCommand{actor: buyer, operation: "create_order", key: id("TREQ"), hash: hgSimHash(quoteID)}
+	check(store.hgReserveSimOrder(ctx, tx, cmd, trade.HGSimCreateInput{QuoteID: quoteID, RequestID: cmd.key}, order, pay))
+	if _, err := hgPaymentSummary(ctx, tx, seller, pay); hgerrors.Resolve(err).Code != hgerrors.HGPaymentOrderNotFound {
+		t.Fatal("卖家不可访问买家收银台")
+	}
+	account, err := hgSimEnsureAccount(ctx, tx, hgSimAccountBuyer, buyer)
+	check(err)
+	source, err := hgSimEnsureAccount(ctx, tx, hgSimAccountIssuance, id("TSOURCE"))
+	check(err)
+	card := id("TCARD")
+	write(q.HGSimCardInsertSQL, card, buyer, account, "0123", 1)
+	_, err = hgSimPostTransfer(ctx, tx, hgSimTransfer{"INIT", buyer, source, account, 5000000})
+	check(err)
+	check(hgSimStorePIN(ctx, tx, buyer, fixture[32:48], fixture[48:80], false))
+	target, err := hgSimReadPayment(ctx, tx, buyer, pay)
+	check(err)
+	actor := hgSimActor{user: buyer, session: id("TSESSION")}
+	input := hgSimChallengeInput{PaymentID: pay, CardID: card, Channel: payment.HGMLCCard, AttemptID: id("TATT")}
+	view := hgSimChallengeView{ID: hex.EncodeToString(fixture[80:]), ServerNow: target.now, ExpiresAt: target.now.Add(time.Minute)}
+	check(hgSavePaymentChallenge(ctx, tx, actor, input, target, 1, &view))
+	confirm := hgSimConfirmInput{Channel: input.Channel, PaymentID: pay, CardID: card, AttemptID: input.AttemptID, ChallengeID: view.ID}
+	for range 100 {
+		code, err := store.hgApplyCardPayment(ctx, tx, actor, confirm, order, hgSimPINProof{version: 1, match: true})
+		check(err)
+		if code != 200 {
+			t.Fatal("同一尝试未返回首次结果", code)
+		}
+	}
+	var lines, net, count int64
+	check(tx.QueryRowContext(ctx, q.HGSimFixtureOrderPaymentSumSQL, pay).Scan(&lines, &net))
+	check(tx.QueryRowContext(ctx, q.HGSimFixtureCountOutboxSQL, "debug-read-check", order).Scan(&count))
+	if lines != 2 || net != 0 || count != 2 {
+		t.Fatalf("支付分录=%d 净额=%d 建单及支付事件=%d", lines, net, count)
+	}
+	for refunded := 0; refunded <= 2; refunded++ {
+		summary, err := hgPaymentSummary(ctx, tx, buyer, pay)
+		check(err)
+		row, err := hgSimLockOrder(ctx, tx, buyer, order)
+		check(err)
+		current, _, err := hgSimReadCard(ctx, tx, buyer)
+		check(err)
+		var escrow, original string
+		var balance, available, held, sold int64
+		check(tx.QueryRowContext(ctx, q.HGSimPaymentLedgerAccountsSQL, order, buyer, pay, 599900).Scan(&escrow, &balance, &original))
+		check(tx.QueryRowContext(ctx, q.HGCommerceFixtureStockReadSQL, product).Scan(&available, &held, &sold))
+		remaining := int64(2 - refunded)
+		if summary.AmountMinor != 599900 || summary.Channel != payment.HGMLCCard || summary.Status != trade.HGSimPaid ||
+			summary.RefundedMinor != int64(refunded)*299950 || original != account || balance != remaining*299950 ||
+			current.BalanceMinor != 5000000-balance || sold != remaining || held != 0 || available+sold != 10 ||
+			row.FulfillmentStatus != trade.HGSimWaitPack {
+			t.Fatal("支付、担保、库存、履约或退款快照不一致", refunded)
+		}
+		if _, err := hgSimRefundAmount(row, row.RemainingQuantity+1); err == nil {
+			t.Fatal("超额退款未拒绝")
+		}
+		if refunded == 2 {
+			break
+		}
+		// 构造审核通过的未发货售后，再调用实际退款入账逻辑；不触发外部任务。
+		amount, err := hgSimRefundAmount(row, 1)
+		check(err)
+		saleID := id("TSALE")
+		write(q.HGSimSaleCreateSQL, saleID, order, buyer, shop, 1, amount, "测试退款", false, trade.HGSimRequested, "")
+		write(q.HGSimSaleHoldSQL, order)
+		write(q.HGSimSaleReviewSQL, trade.HGSimRefundPending, "", "", row.ServerNow, saleID, 1, trade.HGSimRequested)
+		check(store.hgSimSaleOrderChange(ctx, tx, row, saleID, trade.HGSimRefundPending, seller, saleID, "after_sale.approved"))
+		row, err = hgSimLockOrder(ctx, tx, buyer, order)
+		check(err)
+		sale, err := hgSimScanSale(tx.QueryRowContext(ctx, q.HGSimSaleReadSQL, saleID))
+		check(err)
+		check(store.hgSimCommitRefund(ctx, tx, row, sale, escrow, original))
+	}
+	check(tx.Rollback())
+	if _, err := store.hgSimPaymentView(ctx, buyer, pay); hgerrors.Resolve(err).Code != hgerrors.HGPaymentOrderNotFound {
+		t.Fatal("回滚后仍可查询付款")
 	}
 }
