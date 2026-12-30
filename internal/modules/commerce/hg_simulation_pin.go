@@ -295,7 +295,7 @@ type hgSimChallengeView struct {
 }
 
 func (s *HGSimTradeStore) hgCreateSimChallenge(ctx context.Context, actor hgSimActor, input hgSimChallengeInput) (hgSimChallengeView, error) {
-	if !s.acceptNew || s.pin == nil {
+	if !s.acceptNew || s.pin == nil || !s.channels.HGAllowsCard() {
 		return hgSimChallengeView{}, hgerrors.New(hgerrors.HGPaymentChannelUnavailable)
 	}
 	if actor.session == "" || !hgID(input.PaymentID) || !hgID(input.CardID) {

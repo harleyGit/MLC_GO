@@ -22,3 +22,11 @@ Go `develop` 起点 `acdd444`；Web `master` 起点 `ed80ff3`。Go 工作区已�
 - `go test -tags production ./internal/modules/commerce/... ./internal/response/... -count=1`：4 包通过；`production` 只选择 Go 构建入口。
 - Web `node --test src/modules/pages/mall/hg_simulation/hg_sim_trade_model.test.js`：3/3 通过。可用 ESLint、Vite debug 构建。
 - 现有 `hgSimTestDB` 和付款集成测试拒绝默认 3306、6379，还会申请部署登记、写夹具和清理数据。按要求沿用当前 debug 环境，保留这些保护，单独记录未覆盖的验收项。
+
+## P01 收银台能力与订单摘要 — debug 范围 PASS
+
+- `config/debug/app.yaml` 定义五项顺序、启停和空的机构配置引用。`internal/modules/commerce/payment/hg_channels.go` 校验集合；机构适配器未装配前，强开任一外部渠道会拒绝装配。旧部署缺失整个配置节时沿用单卡能力。
+- `hg_simulation_repository.go` 在启动期装配；`hg_simulation_payment.go`、`hg_simulation_pin.go` 共用开关。`hg_commerce_simulation_pin_queries.go` 复用支付单唯一键、订单和本人校验，补齐商品、数量、退款和售后摘要。无新增迁移，未重写历史卡或订单。
+- 原 `/simulation/payments/cashier` GET 新增 `channels[{code,name,enabled,disabledReason?,action}]`。该接口和 `/simulation/payments/detail` 新增 `title,quantity,channel?,refundedMinor,afterSaleStatus?`。金额、版本均为十进制字符串；已付才显示实际渠道。
+- `SERVER_ENV=debug MLC_CONFIG_DIR="$PWD/config" MLC_PAYMENT_DEBUG_CHECK=1 go test -tags production ./internal/modules/commerce -run 'TestHGPayment' -count=1`：在本机核实部署、渠道排序与无归属查询，金额和版本精度通过。`go test -tags production ./internal/modules/commerce/... ./internal/modules/trade ./internal/pkg/hg_router ./internal/pkg/config ./internal/response/... -count=1`：8 包通过。
+- 完整规格中的机构交易、回调、退款表及空库升级没有在本次占位配置范围内实施或验收。不能仅改配置放开外部收款。

@@ -12,6 +12,7 @@ import (
 
 	"MLC_GO/internal/events"
 	event "MLC_GO/internal/events/order"
+	"MLC_GO/internal/modules/commerce/payment"
 	"MLC_GO/internal/modules/iam"
 	"MLC_GO/internal/modules/trade"
 	"MLC_GO/internal/outbox"
@@ -20,6 +21,7 @@ import (
 	"MLC_GO/internal/response/hgerrors"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/spf13/viper"
 )
 
 // HGSimTradeStore 编排独占 MySQL 上的人民币虚拟卡交易，复用既有库存和 Outbox。
@@ -27,6 +29,7 @@ type HGSimTradeStore struct {
 	db               *sql.DB             // 已验证部署登记的同实例主库，仅经事务写权威事实。
 	outbox           *outbox.Repository  // 复用事务 Outbox，topic 由隔离部署装配。
 	acceptNew        bool                // 启动期接收新承诺开关；维护模式仍处理已有交易。
+	channels         payment.HGRegistry  // 当前部署的只读收银台能力，查询与发起支付共用。
 	pin              *hgSimPINSecurity   // 启动时装配的 PIN、IAM 和限流，缺失时拒绝授权。
 	addressBox       cipher.AEAD         // 加密服务端已核对的订单地址和配送备注。
 	addressKey       []byte              // 对报价中的地址身份做带密钥校验；不写入数据库。
@@ -62,7 +65,18 @@ func HGNewSimTradeStore(ctx context.Context, db *sql.DB, topic string, cfg confi
 	if err := db.QueryRowContext(ctx, q.HGSimUTCConfigSQL).Scan(&utc); err != nil || !utc {
 		return nil, errors.New("模拟交易要求 MySQL 连接时区显式配置为 UTC")
 	}
-	return &HGSimTradeStore{db: db, outbox: outbox.NewRepository(db, topic), acceptNew: cfg.AcceptNew, pickup: hgSimDemoPickup{},
+	var registry payment.HGRegistry
+	if viper.IsSet("payment_channels") {
+		var channels []payment.HGChannelConfig
+		if err := viper.UnmarshalKey("payment_channels", &channels); err != nil {
+			return nil, errors.New("收银台渠道配置无法解析")
+		}
+		var err error
+		if registry, err = payment.HGNewRegistry(channels); err != nil {
+			return nil, err
+		}
+	}
+	return &HGSimTradeStore{db: db, outbox: outbox.NewRepository(db, topic), acceptNew: cfg.AcceptNew, channels: registry, pickup: hgSimDemoPickup{},
 		shopIAM: iam.NewHGService(iam.NewHGRepository(db)), receiptAfter: 7 * 24 * time.Hour}, nil
 }
 

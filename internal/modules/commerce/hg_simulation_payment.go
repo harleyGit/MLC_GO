@@ -6,28 +6,35 @@ import (
 	"errors"
 	"time"
 
+	"MLC_GO/internal/modules/commerce/payment"
 	"MLC_GO/internal/modules/trade"
 	q "MLC_GO/internal/pkg/mysql/queries"
 	"MLC_GO/internal/response/hgerrors"
 )
 
 type hgSimPaymentView struct {
-	PaymentID   string             `json:"paymentId"`          // 本人虚拟卡付款标识。
-	OrderID     string             `json:"orderId"`            // 本人关联订单。
-	AmountMinor int64              `json:"amountMinor,string"` // 权威应付模拟人民币分。
-	Currency    string             `json:"currency"`           // CNY，模拟人民币。
-	Status      trade.HGTradeState `json:"status"`             // READY、PAID 或 CLOSED；以权威支付记录为准。
-	ExpiresAt   time.Time          `json:"expiresAt"`          // 权威数据库支付截止时间。
-	ServerNow   time.Time          `json:"serverNow"`          // UTC 服务器时钟。
-	Version     uint64             `json:"version,string"`     // 同次读取的订单版本。
-	Simulation  bool               `json:"simulation"`         // 固定为 true。
+	PaymentID       string             `json:"paymentId"`                 // 本人虚拟卡付款标识。
+	OrderID         string             `json:"orderId"`                   // 本人关联订单。
+	AmountMinor     int64              `json:"amountMinor,string"`        // 权威应付模拟人民币分。
+	Currency        string             `json:"currency"`                  // CNY，模拟人民币。
+	Status          trade.HGTradeState `json:"status"`                    // READY、PAID 或 CLOSED；以权威支付记录为准。
+	ExpiresAt       time.Time          `json:"expiresAt"`                 // 权威数据库支付截止时间。
+	ServerNow       time.Time          `json:"serverNow"`                 // UTC 服务器时钟。
+	Version         uint64             `json:"version,string"`            // 同次读取的订单版本。
+	Simulation      bool               `json:"simulation"`                // 固定为 true。
+	Title           string             `json:"title"`                     // 订单创建时的商品名称。
+	Quantity        uint32             `json:"quantity"`                  // 订单原始购买件数。
+	Channel         string             `json:"channel,omitempty"`         // 已付款时的实际支付方式，待付款不预选渠道。
+	RefundedMinor   int64              `json:"refundedMinor,string"`      // 已原路退回的累计金额，单位分。
+	AfterSaleStatus string             `json:"afterSaleStatus,omitempty"` // 独立售后状态，无售后时省略。
 }
 
 type hgSimCashierView struct {
-	hgSimPaymentView                // 同次读取的支付事实。
-	Card             *HGSimCardView `json:"card"`      // 本人可用卡；未激活为 null。
-	PINReady         bool           `json:"pinReady"`  // 本人是否设置模拟 PIN。
-	AcceptNew        bool           `json:"acceptNew"` // 是否可以发起新的模拟付款。
+	hgSimPaymentView                     // 同次读取的支付事实。
+	Card             *HGSimCardView      `json:"card"`      // 本人可用卡；未激活为 null。
+	PINReady         bool                `json:"pinReady"`  // 本人是否设置模拟 PIN。
+	AcceptNew        bool                `json:"acceptNew"` // 是否可以发起新的模拟付款。
+	Channels         []payment.HGChannel `json:"channels"`  // 按服务端配置排序的本单支付方式。
 }
 
 type hgSimAttemptView struct {
@@ -53,12 +60,26 @@ func hgSimPaymentState(status uint8) trade.HGTradeState {
 }
 
 func (s *HGSimTradeStore) hgSimPaymentView(ctx context.Context, buyer, id string) (hgSimPaymentView, error) {
-	target, err := hgSimReadPayment(ctx, s.db, buyer, id)
+	view := hgSimPaymentView{PaymentID: id, Simulation: true}
+	var status uint8
+	err := s.db.QueryRowContext(ctx, q.HGPaymentSummarySQL, id, buyer, buyer).Scan(
+		&view.OrderID, &view.Version, &view.AmountMinor, &view.Currency, &status, &view.ExpiresAt,
+		&view.ServerNow, &view.Title, &view.Quantity, &view.RefundedMinor, &view.AfterSaleStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return hgSimPaymentView{}, hgerrors.New(hgerrors.HGPaymentOrderNotFound)
+	}
 	if err != nil {
 		return hgSimPaymentView{}, err
 	}
-	return hgSimPaymentView{id, target.order, target.amount, target.currency, hgSimPaymentState(target.status),
-		target.expires, target.now, target.orderVersion, true}, nil
+	view.Status = hgSimPaymentState(status)
+	if view.Status == "" || view.Version == 0 || view.AmountMinor <= 0 || view.Currency != trade.HGSimCurrency ||
+		view.RefundedMinor < 0 || view.RefundedMinor > view.AmountMinor {
+		return hgSimPaymentView{}, hgerrors.New(hgerrors.HGCommonConflict)
+	}
+	if view.Status == trade.HGSimPaid {
+		view.Channel = payment.HGMLCCard
+	}
+	return view, nil
 }
 
 func (s *HGSimTradeStore) hgSimCashier(ctx context.Context, buyer, id string) (hgSimCashierView, error) {
@@ -66,7 +87,9 @@ func (s *HGSimTradeStore) hgSimCashier(ctx context.Context, buyer, id string) (h
 	if err != nil {
 		return hgSimCashierView{}, err
 	}
-	result := hgSimCashierView{hgSimPaymentView: view, AcceptNew: s.acceptNew}
+	result := hgSimCashierView{hgSimPaymentView: view, AcceptNew: s.acceptNew && s.pin != nil && s.channels.HGAllowsCard()}
+	result.Channels = s.channels.HGOptions(result.AcceptNew, view.Status == trade.HGSimReady,
+		view.AmountMinor, view.Currency, view.ServerNow, view.ExpiresAt)
 	card, err := s.HGSimCard(ctx, buyer)
 	if hgerrors.Resolve(err).Code == hgerrors.HGCommonNotFound {
 		return result, nil
@@ -119,7 +142,7 @@ func (s *HGSimTradeStore) hgConfirmSimPayment(ctx context.Context, actor hgSimAc
 	if target.status == 2 {
 		return s.hgSimPaymentView(ctx, actor.user, input.PaymentID)
 	}
-	if !s.acceptNew || s.pin == nil {
+	if !s.acceptNew || s.pin == nil || !s.channels.HGAllowsCard() {
 		return hgSimPaymentView{}, hgerrors.New(hgerrors.HGPaymentChannelUnavailable)
 	}
 	if err = target.hgPayable(); err != nil {

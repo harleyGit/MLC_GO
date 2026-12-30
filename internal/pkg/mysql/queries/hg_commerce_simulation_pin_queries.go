@@ -9,12 +9,15 @@ const (
 	HGSimPINUpdateFailuresSQL = `UPDATE commerce_sim_pin SET failed_count=?,locked_until=? WHERE user_id=? AND version=?`
 
 	// 通过一对一绑定及权威支付类型查验本人的当前付款；所有命令先锁 commerce_order 再锁支付。
-	HGSimPaymentReadSQL = `SELECT s.order_id,s.version,p.amount,p.currency,p.payment_status,p.expire_at,UTC_TIMESTAMP(3)
-		FROM commerce_sim_order s JOIN commerce_order o ON o.trade_order_id=s.order_id AND o.checkout_mode=2
+	hgSimPaymentColumns = `SELECT s.order_id,s.version,p.amount,p.currency,p.payment_status,p.expire_at,UTC_TIMESTAMP(3)`
+	hgSimPaymentSource  = ` FROM commerce_sim_order s JOIN commerce_order o ON o.trade_order_id=s.order_id AND o.checkout_mode=2
 		JOIN payment_order p ON p.payment_id=s.payment_id AND p.trade_order_id=s.order_id
 		AND BINARY p.user_id=BINARY o.user_id AND p.amount=o.total_cent AND p.currency='CNY'
 		AND p.payment_type='VIRTUAL_CARD' AND p.channel='MLC_VIRTUAL_BANK'
 		WHERE s.payment_id=? AND o.user_id=? AND BINARY o.user_id=?`
+	HGSimPaymentReadSQL = hgSimPaymentColumns + hgSimPaymentSource
+	// 收银台与结果页按 payment_id 唯一键读取同一版本订单摘要，不额外查询商品或收货人。
+	HGPaymentSummarySQL     = hgSimPaymentColumns + `,o.title,o.quantity,s.refunded_minor,s.after_sale_status` + hgSimPaymentSource
 	HGSimChallengeInsertSQL = `INSERT INTO commerce_sim_payment_challenge(challenge_id,payment_id,user_id,session_digest,card_id,amount_minor,currency,order_version,pin_version,expires_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?)`
 	HGSimChallengeReadSQL = `SELECT session_digest,card_id,amount_minor,currency,order_version,pin_version,expires_at,used_at

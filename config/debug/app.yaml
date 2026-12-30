@@ -1,2 +1,34 @@
 # debug 继承 base/app.yaml 的 server.port=8080。
-{}
+# 列表顺序即收银台顺序。外部渠道仅预留商户、应用和凭据引用，不在此处填写密钥。
+payment_channels:
+  - code: MLC_BANK_CARD
+    enabled: true
+    merchant_ref: ""
+    credential_ref: ""
+  - code: ALIPAY
+    enabled: false
+    app_id: ""
+    merchant_ref: ""
+    credential_ref: ""
+    notify_url: ""
+    return_url: ""
+  - code: WECHAT_PAY
+    enabled: false
+    app_id: ""
+    merchant_ref: ""
+    credential_ref: ""
+    certificate_ref: ""
+    notify_url: ""
+  - code: UNIONPAY
+    enabled: false
+    merchant_ref: ""
+    credential_ref: ""
+    certificate_ref: ""
+    notify_url: ""
+    return_url: ""
+  - code: BANK_CARD
+    enabled: false
+    merchant_ref: ""
+    credential_ref: ""
+    notify_url: ""
+    return_url: ""
