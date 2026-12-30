@@ -31,19 +31,19 @@ Go `develop` 起点 `acdd444`；Web `master` 起点 `ed80ff3`。Go 工作区已�
 - `SERVER_ENV=debug MLC_CONFIG_DIR="$PWD/config" MLC_PAYMENT_DEBUG_CHECK=1 go test -tags production ./internal/modules/commerce -run 'TestHGPayment' -count=1`：在本机核实部署、渠道排序与无归属查询，金额和版本精度通过。`go test -tags production ./internal/modules/commerce/... ./internal/modules/trade ./internal/pkg/hg_router ./internal/pkg/config ./internal/response/... -count=1`：8 包通过。
 - 完整规格中的机构交易、回调、退款表及空库升级没有在本次占位配置范围内实施或验收。不能仅改配置放开外部收款。
 
-## P02–P03 本地授权、确认和重试 — 授权验证 PASS，完整资金验收 NOT_RUN
+## P02–P03 本地授权、确认和重试 — MLC 银行卡通过，机构支付流程受阻
 
 - `hg_simulation_handler.go`、`hg_simulation_pin.go`、`hg_simulation_payment.go`：沿用 `POST /simulation/payments/challenges`（`paymentId,cardId,channel,attemptId`）和 `/confirm`（追加 `challengeId,pin`）。传 `Idempotency-Key` 必须等于尝试号。新端只允许 `MLC_BANK_CARD` 走密码验证，旧端的无渠道协议保留；新挑战去掉渠道或更换尝试号都无效。
 - 原 `commerce_sim_command` 用 `payment.authorize` 绑定买家、尝试号、支付单、方式及卡。签发在订单锁下完成，重试返回同一未失效挑战，不延长有效期。`hg_commerce_simulation_pin_queries.go` 按支付单及过期时间失效上次未使用授权。授权不扣钱，确认复用原有单事务、唯一流水、库存及 Outbox；未知结果用原 `GET /simulation/payments/attempts` 和 `/detail` 补读。
 - `SERVER_ENV=debug MLC_CONFIG_DIR="$PWD/config" MLC_PAYMENT_DEBUG_CHECK=1 go test -tags production ./internal/modules/commerce -run 'TestHG(Payment|SimChallengeBinding|SimPINVerification)' -v -count=1`：6 个顶层测试通过。`hg_payment_debug_test.go` 使用合成标识在当前 debug MySQL 同一回滚事务实测重放、异参冲突、再次授权后原挑战失效。外部渠道及未知渠道均不能发起或确认卡扣款。没有操作用户账户。
-- 机构渠道为占位，不生成测试收款码、跳转、回调或资金流水。跨渠道关单、重启补偿、重复回调及 100 并发实扣未验证。
+- 机构渠道为占位，不生成测试收款码、跳转、回调或资金流水。跨渠道关单、重启补偿和重复回调未验证。MLC 银行卡 100 路并发确认见 P08。
 
 ## P04 Web 统一收银台 — debug 浏览器夹具 PASS
 
 Web `43fba26`：支付、银行卡、买家订单、商家履约及共享交易分别位于 `src/modules/pages/mall/{hg_payment,hg_bank,hg_order,hg_merchant_trade,hg_trade}/`。商品详情及购物车复用已选 SKU、数量和服务端报价；兼容原链接与签名组。单选只切换预览。发起 MLC 银行卡支付时先取授权再打开密码框；未知结果保留尝试号并补读。页面展示支付结果和独立退款金额。
 
 - Web 根目录用 `node_modules/.bin/vite build --mode debug --outDir <工程外空目录>` 构建，`node tests/responsive/hg_browser_interactions.mjs <构建目录> --cashier` 通过。Chrome 夹具覆盖购物车→报价→下单，1440、1024、1023、768、767、390、320 px 无页面横向溢出，四个占位选项无付款写请求、无密码输入，Escape 关闭清空，付款提交响应中断后补读结果，仅提交一次。首轮点击被移动端导航遮挡，测试滚动到可视区中心后重测通过。
-- `node --test src/modules/pages/mall/hg_trade/hg_sim_trade_model.test.js src/modules/pages/mall/hg_mall_order_pages.test.js` 16/16 通过；改动范围 ESLint 通过。使用本机 Node 24.7.0，未安装项目约定的 20.19.0。实际登录的浏览器直连 Go 及 iOS Safari 真机 NOT_RUN。
+- `node --test src/modules/pages/mall/hg_trade/hg_sim_trade_model.test.js src/modules/pages/mall/hg_mall_order_pages.test.js` 16/16 通过；改动范围 ESLint 通过。使用本机 Node 24.7.0，未安装项目约定的 20.19.0。使用临时登录会话的 Chrome 直连 Go 验收见 P08。iOS Safari 真机 NOT_RUN。
 
 ## P05 机构渠道 — 占位保护 PASS，机构接入 BLOCKED
 
@@ -59,11 +59,43 @@ Web `43fba26`：支付、银行卡、买家订单、商家履约及共享交易�
 
 Go `ad2d1b0`、Web `705df56`。商城管理 → 支付对账复用 `GET /api/v1/commerce/simulation/ops/reconcile/cases`，要求原 `mall:sim_trade:read`。显示渠道及订单、账户、分录、事件异常，原签名游标每页最多 50 条。沿用 `mlc_sim_reconcile_open_cases`，无改账、改已付或凭证管理接口。停用本地卡后不新增报价或订单预占；已提交的建单重试先查原结果。Web IAM 菜单测试 3 项和 Chrome 对账首页、空续页、返回首页通过。机构账单导入、渠道管理审批和告警联动演练 NOT_RUN。
 
-## P08 回归及性能 — 局部 PASS，T26 NOT_RUN
+## P08 回归及性能 — 本机订单、付款、退款与混合回查通过
 
 - `go test -race -tags production ./internal/modules/commerce/... ./internal/modules/trade -count=1`：4 包通过，未显式启用的集成用例跳过。另跑上述 debug 付款事务测试。`go vet -tags production ./internal/modules/commerce/... ./internal/modules/trade`、`go build -tags production -o <工程外路径> .`、Go 8 包定向回归、Web debug 构建与改动范围 ESLint 通过。
 - 本机 debug 主库：`SERVER_ENV=debug MLC_CONFIG_DIR="$PWD/config" MLC_PAYMENT_DEBUG_CHECK=1 MLC_PAYMENT_DEBUG_READ_BASELINE=1 go test -tags production ./internal/modules/commerce -run '^TestHGPaymentDebugReadBaseline$' -count=1 -v`。4 并发，每执行者间隔 2 ms，10000 个合成支付单 ID 均按预期返回无归属，耗时 5.073 s，1971.3 次/秒，P95 1.533 ms、P99 2.805 ms，非预期错误、行锁等待及连接池等待均 0。共享实例全局提交增量 13，不能归因到本次只读查询。数据仅描述该限速未命中路径，未包含鉴权、查卡、成功付款或退款。
-- 现有容量工具需要独占部署登记和端口，会留下大量订单及账户；未在当前有存量数据的 debug 库执行。10000 笔真实订单数据集、并发实扣、Kafka/Redis 停服恢复、进程崩溃、网络故障注入和生产容量均未验证。
+- 本机 debug MySQL 同实例另建随机临时库，用 `CREATE TABLE ... LIKE` 复制相关表结构，仅填入测试策略、部署登记、权限目录及合成业务记录。通过 Go `-overlay` 调用仓库夹具，测试结束删除本次临时库并查验其不存在。常驻库仍为 `131 dirty=false`。复制方式不包含外键，本轮不代表全量迁移验收。
+- `hg_simulation_order_test.go`、`hg_simulation_payment_test.go` 的 `hgCheckConcurrentOrders`、`hgCheckPaymentAtomicity` 在临时库执行 `-race` 通过。100、1000 路同请求建单各只预占一次。100 路同尝试提交已校验的付款证明只扣 599900 分，余额为 4400100 分，分录 2 条净额 0，履约待打包。付款与关单只成功一方，两订单争用不足余额只成功一笔，过期单关闭。关闭测试 Redis 客户端后拒绝付款，重连后原挑战可用。重装仓储后原确认可恢复，改会话或删除新端渠道字段返回幂等冲突。未停用共享 Redis 服务。
+- Web `304cb0b`、Go `fac88ec`。Chrome 通过回环 HTTP 连接 Go 路由，使用临时账号、请求签名、JWT、MFA、debug MySQL 及 Redis。建单和付款成功响应分别中断，确认只建一单，错误密码一次、成功确认一次。读请求暂停时保持核对中，恢复后原页及第二标签都读取已付款。停新时拒绝新承诺，原单可查、关单及售后，审核后后台退款和对账运行，余额恢复至 5000000 分，库存恢复为 10/0/0（可用/预占/已售）。重新启用后仍可查询原退款。测试服务器未挂载实时通知路由，`/iam/me/realtime` 返回 404，状态更新由查询完成。
+
+### 本机 10000 笔订单实测
+
+复用 `hg_simulation_capacity_test.go` 的 `hgCheckPaymentCapacity`，50 组买家及商品，每组 200 笔。连接池上限 12，逐阶段复用同一批订单，全部请求成功，限流和非预期错误均为零。每组关单后可用 200、预占 0、已售 0。下表为服务调用耗时，未计 HTTP、浏览器和渠道延迟。
+
+| 场景 | 并发 | 请求数 | 每秒完成 | P50 ms | P95 ms | P99 ms | 连接池等待次数 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 报价和建单 | 50 | 10000 | 1132.8 | 41.473 | 72.925 | 88.962 | 59801 |
+| 同请求重放 | 100 | 10000 | 8228.9 | 9.937 | 25.879 | 35.318 | 19877 |
+| 本人查单 | 50 | 10000 | 19163.6 | 1.775 | 6.943 | 11.628 | 9924 |
+| 本人查单 | 100 | 10000 | 21281.3 | 3.051 | 12.549 | 19.571 | 9943 |
+| 本人查单 | 500 | 10000 | 24811.7 | 11.976 | 54.907 | 80.906 | 9979 |
+| 本人查单 | 1000 | 10000 | 25914.9 | 21.586 | 99.979 | 153.489 | 9984 |
+| 取消和释放预占 | 50 | 10000 | 2342.3 | 18.275 | 43.426 | 60.450 | 19918 |
+
+独占测试配置下可用 `MLC_PAYMENT_CAPACITY=1` 和既有 `MLC_COMMERCE_INTEGRATION=1`、`MLC_COMMERCE_TEST_CONFIG_DIR` 运行 `go test -tags production ./internal/modules/commerce -run '^TestHGPaymentCapacityMySQL$' -count=1 -v`。该入口保留夹具，不能直接指向日常库。查单从 50 到 1000 并发时连接池累计等待由 19.12 秒增至 315.80 秒。单次请求可能多次申请连接。
+### 第二轮资金事务与对账
+
+`TestHGPaymentDebugCapacity` 通过 Go overlay 调用同一 `hgCheckPaymentCapacity`，总耗时 59.46 秒。先重跑一万单报价、建单、查单、取消，随后复用释放的库存创建另一万笔单件 100 分订单，执行授权、付款、售后、原路退款和回查。资金测量从已核验的密码证明开始，直接调用授权持久化与付款事务，未计入 KDF、Redis 限流及 HTTP。下表每行均为 10000 次，限流和非预期错误均为零。
+
+| 场景 | 并发 | 每秒完成 | P50 ms | P95 ms | P99 ms | 连接池等待次数 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 建单与授权 | 50 | 868.3 | 53.987 | 93.413 | 117.692 | 69613 |
+| 付款事务 | 50 | 1023.2 | 35.884 | 122.814 | 183.735 | 9934 |
+| 申请与审核退款 | 50 | 1074.6 | 43.669 | 74.728 | 93.560 | 59874 |
+| 原路退款事务 | 50 | 1160.0 | 36.476 | 89.874 | 120.694 | 19855 |
+| 混合回查和重放 | 100 | 15478.1 | 4.395 | 17.151 | 26.639 | 9915 |
+| 订单及账本核对 | 50 | 4472.1 | 8.725 | 26.847 | 43.849 | 19811 |
+
+每个买家 200 笔，余额从 5000000 降至 4980000 分，再恢复至 5000000 分。逐单核对原单、库存、担保、退款、履约与状态日志，10000 笔均无差异。付款及退款各有一次有效资金转移，每笔订单保留 5 条待投递事件，共 50000 条。混合阶段按序号交替重放退款、付款及读取摘要，未产生重复扣款或退款。此轮未启动消息投递，未测 Kafka 恢复、消费延迟、进程强制终止与生产容量。
 
 ## P09 启动、故障处置和回退 — 仅 debug，生产 BLOCKED
 

@@ -21,8 +21,10 @@ const (
 	HGSimFixtureDeleteCommandsSQL     = `DELETE FROM commerce_sim_command WHERE actor_id=?`
 	HGSimFixtureDeleteStateLogSQL     = `DELETE FROM commerce_sim_state_log WHERE order_id=?`
 	HGSimFixtureCountOutboxSQL        = `SELECT COUNT(*) FROM outbox_event WHERE topic=? AND event_key=?`
-	HGSimFixtureDeleteOutboxSQL       = `DELETE FROM outbox_event WHERE topic=? AND event_key=?`
-	HGSimFixtureDeleteInboxSQL        = `DELETE FROM commerce_sim_inbox WHERE consumer=? AND event_id=?`
+	// 专用压测库按单个随机订单号和事件名称检查待投递事件，生产投递器不参与此查询。
+	HGPaymentFixturePendingEventsSQL = `SELECT COUNT(*) FROM outbox_event WHERE event_key=? AND event_name='mall.sim_trade.changed' AND status='pending'`
+	HGSimFixtureDeleteOutboxSQL      = `DELETE FROM outbox_event WHERE topic=? AND event_key=?`
+	HGSimFixtureDeleteInboxSQL       = `DELETE FROM commerce_sim_inbox WHERE consumer=? AND event_id=?`
 	// 仅变更单一隔离测试连接，用于验证非 UTC 会话不能装配交易。
 	HGSimFixtureSetTimeZoneSQL = `SET SESSION time_zone=?`
 )

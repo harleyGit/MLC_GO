@@ -127,6 +127,12 @@ func TestHGSimQuoteReplayCancelMySQL(t *testing.T) {
 
 func TestHGSimCreateSameRequestConcurrencyMySQL(t *testing.T) {
 	db, ctx := hgSimTestDB(t, hgSimSchemaVersion)
+	hgCheckConcurrentOrders(t, ctx, db)
+}
+
+// hgCheckConcurrentOrders 在专用测试表检查同一报价的并发重试只创建一张订单及一笔预占。
+func hgCheckConcurrentOrders(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
 	store := hgSimTestStore(t, db, ctx)
 	for _, requests := range []int{100, 1000} {
 		product, sku, _, seller := hgSimFixtureCatalog(t, ctx, db, 1)
