@@ -66,6 +66,19 @@ func (r HGRegistry) HGAllowsCard() bool {
 
 // HGOptions 仅使用主库快照和当前服务开关；PIN、余额、卡归属仍由写入事务复核。
 func (r HGRegistry) HGOptions(accept, ready bool, amount int64, currency string, now, expires time.Time) []HGChannel {
+	options := r.HGAvailability(accept)
+	if !ready || amount <= 0 || currency != "CNY" || now.IsZero() || !now.Before(expires) {
+		for i := range options {
+			if options[i].Enabled {
+				options[i].Enabled, options[i].Action, options[i].DisabledReason = false, "NONE", "当前订单不可支付"
+			}
+		}
+	}
+	return options
+}
+
+// HGAvailability 返回运维可见的站点能力，不使用虚构订单探测，也不返回机构配置。
+func (r HGRegistry) HGAvailability(accept bool) []HGChannel {
 	channels := r.channels
 	if channels == nil {
 		channels = []HGChannelConfig{{Code: HGMLCCard, Enabled: true}}
@@ -78,8 +91,6 @@ func (r HGRegistry) HGOptions(accept, ready bool, amount int64, currency string,
 			option.DisabledReason = "暂未开通"
 		case !cfg.Enabled || !accept:
 			option.DisabledReason = "暂时停止支付"
-		case !ready || amount <= 0 || currency != "CNY" || now.IsZero() || !now.Before(expires):
-			option.DisabledReason = "当前订单不可支付"
 		default:
 			option.Enabled, option.Action = true, "PIN_REQUIRED"
 		}

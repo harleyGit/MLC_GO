@@ -35,7 +35,7 @@ func (h *HGHandler) HGSimCapabilities(w http.ResponseWriter, r *http.Request) {
 	resp.SuccessResult(w, r, struct {
 		Simulation bool `json:"simulation"` // 标识虚拟银行卡与交易只使用模拟资金。
 		AcceptNew  bool `json:"acceptNew"`  // 是否接收新的模拟资产及交易承诺。
-	}{true, h.simulation.acceptNew})
+	}{true, h.simulation.acceptNew && h.simulation.channels.HGAllowsCard()})
 }
 
 // HGSimCardActivate 激活当前用户的一张虚拟卡；重复请求返回已激活的卡。

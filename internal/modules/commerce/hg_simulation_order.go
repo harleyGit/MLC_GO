@@ -98,7 +98,7 @@ func (s *HGSimTradeStore) hgSimQuoteRead(ctx context.Context, db hgTemplateQueri
 
 // HGQuoteSimOrder 核对本人地址和实时价格，保存一次性报价；报价成功不预占库存。
 func (s *HGSimTradeStore) HGQuoteSimOrder(ctx context.Context, buyer string, input trade.HGSimQuoteInput) (trade.HGSimQuoteView, error) {
-	if !s.acceptNew || s.addressBox == nil {
+	if !s.acceptNew || !s.channels.HGAllowsCard() || s.addressBox == nil {
 		return trade.HGSimQuoteView{}, hgerrors.New(hgerrors.HGPaymentChannelUnavailable)
 	}
 	if buyer == "" || !hgID(input.ProductID) || !hgID(input.SKUID) || !hgID(input.AddressID) || input.Quantity < 1 || input.Quantity > trade.HGSimMaxQuantity {
@@ -138,7 +138,7 @@ func (s *HGSimTradeStore) HGCreateSimOrder(ctx context.Context, buyer string, in
 			order = existing
 			return err
 		}
-		if !s.acceptNew {
+		if !s.acceptNew || !s.channels.HGAllowsCard() {
 			return hgerrors.New(hgerrors.HGPaymentChannelUnavailable)
 		}
 		return s.hgReserveSimOrder(ctx, tx, command, input, order, payment)

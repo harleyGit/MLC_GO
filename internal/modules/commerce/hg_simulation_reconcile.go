@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"MLC_GO/internal/modules/commerce/payment"
 	q "MLC_GO/internal/pkg/mysql/queries"
 	"MLC_GO/internal/response/hgerrors"
 )
@@ -248,9 +249,10 @@ func (h *HGHandler) HGSimReconcileCases(w http.ResponseWriter, r *http.Request) 
 	}
 	defer rows.Close()
 	page := struct {
-		Items []hgSimAuditCase `json:"items"`      // 最多 50 笔待核工单。
-		Next  string           `json:"nextCursor"` // 同一运营账号的短游标；结束时为空。
-	}{Items: make([]hgSimAuditCase, 0, 50)}
+		Items    []hgSimAuditCase    `json:"items"`      // 最多 50 笔待核工单。
+		Next     string              `json:"nextCursor"` // 同一运营账号的短游标；结束时为空。
+		Channels []payment.HGChannel `json:"channels"`   // 当前站点能否受理各方式，不含具体订单和账户信息。
+	}{Items: make([]hgSimAuditCase, 0, 50), Channels: store.channels.HGAvailability(store.acceptNew && store.pin != nil)}
 	for rows.Next() {
 		var issue hgSimAuditCase
 		if err = rows.Scan(&issue.Scope, &issue.Subject, &issue.Reason, &issue.FirstAt, &issue.LastAt); err != nil {
