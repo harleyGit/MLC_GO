@@ -89,6 +89,7 @@ func HGRegisterModules(manager *mysql.HGSQLManager, redis *hgredis.RedisService,
 		if err != nil {
 			panic(err)
 		}
+		simulation.HGConfigureMembershipGrowth(config.HGMembershipEnabled())
 		pinAuthority := iam.NewHGService(iam.NewHGRepository(db).WithHGPermissionCache(redis))
 		if err = simulation.HGConfigureSimPIN(redis.Client(), pinAuthority, os.Getenv("MLC_TRADE_PIN_PEPPER_HEX")); err != nil {
 			panic(err)

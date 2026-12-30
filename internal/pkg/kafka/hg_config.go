@@ -53,6 +53,7 @@ type HGConsumerGroupConfigs struct {
 	NotificationSend   HGConsumerConfig `yaml:"notification_send" mapstructure:"notification_send"`     // 专用任务 topic；不订阅关注事件。
 	CommerceCatalog    HGConsumerConfig `yaml:"commerce_catalog" mapstructure:"commerce_catalog"`       // 商品读模型的独立消费组；默认关闭。
 	CommerceSimulation HGConsumerConfig `yaml:"commerce_simulation" mapstructure:"commerce_simulation"` // 隔离模拟交易通知与版本投影。
+	MembershipGrowth   HGConsumerConfig `yaml:"membership_growth" mapstructure:"membership_growth"`     // 仅匹配 debug 的会员成长事实使用的独立消费组。
 	Danmaku            HGConsumerConfig `yaml:"danmaku" mapstructure:"danmaku"`
 	CrawlerFetch       HGConsumerConfig `yaml:"crawler_fetch" mapstructure:"crawler_fetch"`     // 详情抓取独立消费组。
 	CrawlerClean       HGConsumerConfig `yaml:"crawler_clean" mapstructure:"crawler_clean"`     // 原始详情清洗消费组。
@@ -134,6 +135,7 @@ func hgNormalizeConsumerGroups(groups HGConsumerGroupConfigs) HGConsumerGroupCon
 		NotificationSend:   normalize(groups.NotificationSend),
 		CommerceCatalog:    normalize(groups.CommerceCatalog),
 		CommerceSimulation: normalize(groups.CommerceSimulation),
+		MembershipGrowth:   normalize(groups.MembershipGrowth),
 		Danmaku:            normalize(groups.Danmaku),
 		CrawlerFetch:       normalize(groups.CrawlerFetch),
 		CrawlerClean:       normalize(groups.CrawlerClean),

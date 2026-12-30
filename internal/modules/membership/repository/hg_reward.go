@@ -89,13 +89,169 @@ func (r *HGRepository) hgReward(ctx context.Context, fact HGRewardFact, zone *ti
 	if err := r.hgApplyReward(ctx, tx, fact, rule, key, &result); err != nil {
 		return result, err
 	}
-	if checkIn && result.LedgerID == 0 {
-		return result, HGErrRuleUnavailable
+	if checkIn {
+		if result.LedgerID == 0 {
+			return result, HGErrRuleUnavailable
+		}
+		dailyLedgerID, dailyDelta := result.LedgerID, result.Delta
+		if err := r.hgCheckInStreak(ctx, tx, fact, result.Day, &result); err != nil {
+			return result, err
+		}
+		// 每日签到流水保持该签到日的原事实，周期奖励单独通过 Streak 字段返回。
+		result.LedgerID, result.Delta = dailyLedgerID, dailyDelta
 	}
 	if err := tx.Commit(); err != nil {
 		return model.HGRewardResult{}, err
 	}
 	return result, nil
+}
+
+// hgCheckInStreak 在持有用户行锁的同一事务内，根据已持久化的有效签到业务日推进七天周期。
+// 漏签使连续链中断；连续满 7 天当天发放一次 continuous_checkin，随后周期归零重算。
+// 重放当天签到时读取该日已保存的周期位置及原周期奖励流水，不重复发放。
+func (r *HGRepository) hgCheckInStreak(ctx context.Context, tx *sql.Tx, fact HGRewardFact, day string, result *model.HGRewardResult) error {
+	currentDay, err := time.ParseInLocation(time.DateOnly, day, time.UTC)
+	if err != nil {
+		return err
+	}
+	days, err := hgReadCheckInDays(ctx, tx, fact.UserID, currentDay)
+	if err != nil {
+		return err
+	}
+	chain := hgResolveCycleDay(currentDay, days)
+	if value, ok := days[day]; !ok || !value.Valid {
+		if _, err := tx.ExecContext(ctx, q.HGMembershipCheckInCycleSQL, chain, fact.UserID, day); err != nil {
+			return err
+		}
+	}
+	result.StreakDays = chain
+	if chain != model.HGStreakCycleDays {
+		return nil
+	}
+
+	streakFact := HGRewardFact{
+		UserID: fact.UserID, EventID: "checkin-cycle:" + day, RuleCode: model.HGStreakCheckInRule,
+		SourceType: "CHECKIN", SourceID: day, OccurredAt: fact.OccurredAt,
+	}
+	streakRule, err := hgRule(ctx, tx, model.HGStreakCheckInRule, fact.OccurredAt)
+	if err != nil {
+		return err
+	}
+	// 周期完成日天然互不重叠，以 SOURCE:完成日 作为幂等键；重放沿用 Inbox 与原流水。
+	streakKey := hgGrantKey(streakRule, streakFact.SourceID, day)
+	streakResult := model.HGRewardResult{Profile: result.Profile, Day: day}
+	if err := r.hgApplyReward(ctx, tx, streakFact, streakRule, streakKey, &streakResult); err != nil {
+		return err
+	}
+	result.Profile = streakResult.Profile
+	if streakResult.LedgerID != 0 {
+		result.StreakLedger, result.StreakDelta = streakResult.LedgerID, streakResult.Delta
+	}
+	return nil
+}
+
+func hgReadCheckInDays(ctx context.Context, db hgGrowthReader, userID string, currentDay time.Time) (map[string]sql.NullInt64, error) {
+	startDay := currentDay.AddDate(0, 0, -(model.HGStreakCycleDays - 1)).Format(time.DateOnly)
+	endDay := currentDay.AddDate(0, 0, 1).Format(time.DateOnly)
+	rows, err := db.QueryContext(ctx, q.HGMembershipCheckInDaysSQL, userID, startDay, endDay)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	days := make(map[string]sql.NullInt64, model.HGStreakCycleDays)
+	for rows.Next() {
+		var businessDate time.Time
+		var stored sql.NullInt64
+		if err := rows.Scan(&businessDate, &stored); err != nil {
+			return nil, err
+		}
+		days[businessDate.Format(time.DateOnly)] = stored
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return days, nil
+}
+
+func hgResolveCycleDay(currentDay time.Time, days map[string]sql.NullInt64) uint32 {
+	if value, ok := days[currentDay.Format(time.DateOnly)]; ok && value.Valid &&
+		value.Int64 >= 1 && value.Int64 <= model.HGStreakCycleDays {
+		return uint32(value.Int64)
+	}
+	chain := uint32(1)
+	for offset := 1; offset < model.HGStreakCycleDays; offset++ {
+		expected := currentDay.AddDate(0, 0, -offset).Format(time.DateOnly)
+		value, ok := days[expected]
+		if !ok || (value.Valid && value.Int64 == model.HGStreakCycleDays) {
+			break // 断签或前一天刚完成周期，本周期从当天重新开始。
+		}
+		chain++
+		if value.Valid && value.Int64 >= 1 && value.Int64 < model.HGStreakCycleDays {
+			chain = uint32(value.Int64) + 1
+			break
+		}
+	}
+	return chain
+}
+
+// HGTasks 读取本人当前真实已接入的任务状态：仅包含 HTTP 可执行的每日签到及由签到事实驱动的连续七天奖励。
+// 未接入权威来源或未接管的规则不返回，避免向客户端展示无法完成的“去完成”入口。
+func (r *HGRepository) HGTasks(ctx context.Context, userID string, zone *time.Location) ([]model.HGTaskProgress, error) {
+	if userID == "" || zone == nil {
+		return nil, errors.New("查询会员任务缺少用户或业务时区")
+	}
+	var canonical string
+	var now time.Time
+	if err := r.db.QueryRowContext(ctx, q.HGMembershipTasksNowSQL, userID).Scan(&canonical, &now); err != nil {
+		return nil, err
+	}
+	now = now.UTC().Truncate(time.Millisecond)
+	day := now.In(zone).Format(time.DateOnly)
+	currentDay, err := time.ParseInLocation(time.DateOnly, day, time.UTC)
+	if err != nil {
+		return nil, err
+	}
+	days, err := hgReadCheckInDays(ctx, r.db, userID, currentDay)
+	if err != nil {
+		return nil, err
+	}
+	cycleDay := hgResolveCycleDay(currentDay, days)
+	_, todayCheckedIn := days[day]
+
+	tasks := make([]model.HGTaskProgress, 0, 2)
+	dailyRule, err := hgRule(ctx, r.db, model.HGCheckInRule, now)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if err == nil {
+		var count uint32
+		var earned uint64
+		err := r.db.QueryRowContext(ctx, q.HGMembershipDailyRuleSQL, userID, day, model.HGCheckInRule).Scan(&count, &earned)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		target := uint32(1)
+		if dailyRule.MaxDailyCount > 0 {
+			target = dailyRule.MaxDailyCount
+		}
+		tasks = append(tasks, model.HGTaskProgress{
+			RuleCode: dailyRule.Code, Name: dailyRule.Name, RewardEXP: dailyRule.RewardEXP, Period: dailyRule.Period,
+			Current: min(count, target), Target: target, EarnedEXP: earned,
+			CompletedToday: todayCheckedIn || count >= target, Enabled: dailyRule.Enabled,
+		})
+	}
+	streakRule, err := hgRule(ctx, r.db, model.HGStreakCheckInRule, now)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if err == nil {
+		tasks = append(tasks, model.HGTaskProgress{
+			RuleCode: streakRule.Code, Name: streakRule.Name, RewardEXP: streakRule.RewardEXP, Period: streakRule.Period,
+			Current: cycleDay, Target: model.HGStreakCycleDays, CompletedToday: cycleDay == model.HGStreakCycleDays,
+			Enabled: streakRule.Enabled,
+		})
+	}
+	return tasks, nil
 }
 
 func hgGrantKey(rule model.HGRule, source, day string) [32]byte {

@@ -14,6 +14,7 @@ import (
 	event "MLC_GO/internal/events/order"
 	"MLC_GO/internal/modules/commerce/payment"
 	"MLC_GO/internal/modules/iam"
+	hgmemberrepo "MLC_GO/internal/modules/membership/repository"
 	"MLC_GO/internal/modules/trade"
 	"MLC_GO/internal/outbox"
 	config "MLC_GO/internal/pkg/config"
@@ -26,19 +27,22 @@ import (
 
 // HGSimTradeStore 编排独占 MySQL 上的人民币虚拟卡交易，复用既有库存和 Outbox。
 type HGSimTradeStore struct {
-	db               *sql.DB             // 已验证部署登记的同实例主库，仅经事务写权威事实。
-	outbox           *outbox.Repository  // 复用事务 Outbox，topic 由隔离部署装配。
-	acceptNew        bool                // 启动期接收新承诺开关；维护模式仍处理已有交易。
-	channels         payment.HGRegistry  // 当前部署的只读收银台能力，查询与发起支付共用。
-	pin              *hgSimPINSecurity   // 启动时装配的 PIN、IAM 和限流，缺失时拒绝授权。
-	addressBox       cipher.AEAD         // 加密服务端已核对的订单地址和配送备注。
-	addressKey       []byte              // 对报价中的地址身份做带密钥校验；不写入数据库。
-	pickup           hgSimPickupAdapter  // 已装配的模拟预约适配器，事务外调用。
-	logisticsKey     []byte              // 可选的独立物流验签密钥；缺失时拒绝渠道回调。
-	shopIAM          *iam.HGService      // 现有 IAM 权威，用于计算店主可执行权限。
-	receiptAfter     time.Duration       // 可信签收后自动确认时长，部署默认七天。
-	settlementDelay  time.Duration       // 确认收货到允许店铺结算的最短时长，默认零。
-	reconcileMetrics [4]hgSimAuditMetric // 每个固定范围的对账采样，不在 Prometheus 抓取时读库。
+	db                   *sql.DB                    // 已验证部署登记的同实例主库，仅经事务写权威事实。
+	outbox               *outbox.Repository         // 复用事务 Outbox，topic 由隔离部署装配。
+	acceptNew            bool                       // 启动期接收新承诺开关；维护模式仍处理已有交易。
+	membershipGrowth     bool                       // 显式 debug 会员开启后为新完成订单登记成长事实。
+	membershipGrowthRepo *hgmemberrepo.HGRepository // 与模拟交易共享数据库池的成长写入器。
+	membershipZone       *time.Location             // 签到及订单奖励业务日时区。
+	channels             payment.HGRegistry         // 当前部署的只读收银台能力，查询与发起支付共用。
+	pin                  *hgSimPINSecurity          // 启动时装配的 PIN、IAM 和限流，缺失时拒绝授权。
+	addressBox           cipher.AEAD                // 加密服务端已核对的订单地址和配送备注。
+	addressKey           []byte                     // 对报价中的地址身份做带密钥校验；不写入数据库。
+	pickup               hgSimPickupAdapter         // 已装配的模拟预约适配器，事务外调用。
+	logisticsKey         []byte                     // 可选的独立物流验签密钥；缺失时拒绝渠道回调。
+	shopIAM              *iam.HGService             // 现有 IAM 权威，用于计算店主可执行权限。
+	receiptAfter         time.Duration              // 可信签收后自动确认时长，部署默认七天。
+	settlementDelay      time.Duration              // 确认收货到允许店铺结算的最短时长，默认零。
+	reconcileMetrics     [4]hgSimAuditMetric        // 每个固定范围的对账采样，不在 Prometheus 抓取时读库。
 }
 
 const hgSimSchemaVersion = 131 // 装配模拟入口及资金异常冻结所需的数据版本。
@@ -111,6 +115,20 @@ func (s *HGSimTradeStore) hgTransactOnce(ctx context.Context, operation func(*sq
 		return retry, err
 	}
 	return false, tx.Commit()
+}
+
+// HGConfigureMembershipGrowth 装配同库成长写入器，关闭会员时保持旧订单行为。
+func (s *HGSimTradeStore) HGConfigureMembershipGrowth(enabled bool) {
+	s.membershipGrowth = enabled
+	if enabled {
+		s.membershipGrowthRepo = hgmemberrepo.HGNewRepository(s.db, "")
+		s.membershipZone = time.FixedZone("Asia/Shanghai", 8*3600)
+		if zone, err := config.HGMembershipZone(); err == nil {
+			s.membershipZone = zone
+		}
+	} else {
+		s.membershipGrowthRepo, s.membershipZone = nil, nil
+	}
 }
 
 // hgSimCommand 只绑定持久化的非敏感语义，不接收 PIN、OTP 或含密码的 DTO。

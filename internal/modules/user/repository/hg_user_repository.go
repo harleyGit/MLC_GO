@@ -28,9 +28,10 @@ const userRepoQueryTimeout = 5 * time.Second
 // ErrUserSecurityDuplicate 表示邮箱、手机、QQ 或微信号已被其他安全记录占用。
 var ErrUserSecurityDuplicate = errors.New("user security value duplicated")
 
-/* UserRepo 继承  RepositoryPackage.HGBaseRepo */
+// UserRepo 封装用户数据访问及注册事务。
 type UserRepo struct {
-	*RepositoryPackage.HGBaseRepo
+	*RepositoryPackage.HGBaseRepo                                              // 用户仓储使用的 MySQL 连接及事务入口。
+	hgRegistrationHook            func(context.Context, *sql.Tx, string) error // 可选的注册后置写入，接收同一事务及业务用户 ID。
 }
 
 // NewUserRepo 创建用户仓储，集中封装 users 表 SQL 访问。
@@ -41,12 +42,35 @@ func NewUserRepo(db *sql.DB) *UserRepo {
 	return &UserRepo{HGBaseRepo: RepositoryPackage.NewBaseRepo(db)}
 }
 
-// Insert 插入用户基础认证信息，并回填自增主键 ID。
+// HGNewUserRepoWithRegistrationHook 创建在用户插入事务内执行后置写入的仓储。
+// hook 只做同事务数据库操作，由 Insert 统一提交或回滚。
+func HGNewUserRepoWithRegistrationHook(db *sql.DB, hook func(context.Context, *sql.Tx, string) error) *UserRepo {
+	hgRepo := NewUserRepo(db)
+	hgRepo.hgRegistrationHook = hook
+	return hgRepo
+}
+
+// Insert 插入用户基础认证信息，并在注册写入成功后回填自增主键 ID。
 func (r *UserRepo) Insert(ctx context.Context, u *UserModelsPackage.HGUserModel) error {
 	queryCtx, cancel := context.WithTimeout(ctx, userRepoQueryTimeout)
 	defer cancel()
 
-	res, err := r.Exec(
+	hgExec := r.Exec
+	var hgTx *sql.Tx
+	if r.hgRegistrationHook != nil {
+		if !u.UserID.Valid || u.UserID.String == "" {
+			return errors.New("注册后置写入需要有效的业务用户 ID")
+		}
+		var hgErr error
+		hgTx, hgErr = r.BeginTx(queryCtx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if hgErr != nil {
+			return fmt.Errorf("开启注册事务失败: %w", hgErr)
+		}
+		defer hgTx.Rollback()
+		hgExec = hgTx.ExecContext
+	}
+
+	res, err := hgExec(
 		queryCtx,
 		SQLQueriesPackage.InsertUserSQL,
 		u.UserID,
@@ -59,9 +83,19 @@ func (r *UserRepo) Insert(ctx context.Context, u *UserModelsPackage.HGUserModel)
 	if err != nil {
 		return wrapUserRepoWriteErr("insert user", err)
 	}
-	if u.ID, err = res.LastInsertId(); err != nil {
+	hgID, err := res.LastInsertId()
+	if err != nil {
 		return fmt.Errorf("get inserted user id: %w", err)
 	}
+	if hgTx != nil {
+		if err := r.hgRegistrationHook(queryCtx, hgTx, u.UserID.String); err != nil {
+			return fmt.Errorf("注册后置写入失败: %w", err)
+		}
+		if err := hgTx.Commit(); err != nil {
+			return fmt.Errorf("提交注册事务失败: %w", err)
+		}
+	}
+	u.ID = hgID
 	return nil
 }
 

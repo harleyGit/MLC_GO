@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"time"
 
+	hgevent "MLC_GO/internal/events/membership"
+	memberrepo "MLC_GO/internal/modules/membership/repository"
 	"MLC_GO/internal/modules/trade"
 	q "MLC_GO/internal/pkg/mysql/queries"
 	util "MLC_GO/internal/pkg/utils"
@@ -104,7 +106,16 @@ func (s *HGSimTradeStore) hgSimConfirmReceipt(ctx context.Context, buyer, id str
 		if automatic {
 			actor = "system:receipt"
 		}
-		return s.hgSimTouchOrder(ctx, tx, row, trade.HGSimCompleted, actor, id, "receipt.confirmed")
+		if err := s.hgSimTouchOrder(ctx, tx, row, trade.HGSimCompleted, actor, id, "receipt.confirmed"); err != nil {
+			return err
+		}
+		if s.membershipGrowth && row.AmountMinor > row.RefundedMinor && row.PaymentStatus == trade.HGSimPaid {
+			return memberrepo.HGRecordOrderCompletedTx(ctx, tx, s.outbox, s.membershipGrowthRepo, s.membershipZone, hgevent.HGOrderGrowthChanged{
+				UserID: row.owner, OrderID: id, OrderVersion: row.Version + 1, CompletedAt: row.ServerNow, OccurredAt: row.ServerNow,
+				CompletionCent: uint64(row.AmountMinor - row.RefundedMinor), NetCent: uint64(row.AmountMinor - row.RefundedMinor),
+			})
+		}
+		return nil
 	})
 }
 

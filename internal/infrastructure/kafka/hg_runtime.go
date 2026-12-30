@@ -8,6 +8,7 @@ import (
 	DanmakuConsumerPackage "MLC_GO/internal/consumer/danmaku"
 	FeedConsumerPackage "MLC_GO/internal/consumer/feed"
 	InteractionConsumerPackage "MLC_GO/internal/consumer/interaction"
+	MembershipConsumerPackage "MLC_GO/internal/consumer/membership"
 	NotificationConsumerPackage "MLC_GO/internal/consumer/notification"
 	NotificationSendConsumerPackage "MLC_GO/internal/consumer/notification_send"
 	SearchConsumerPackage "MLC_GO/internal/consumer/search"
@@ -56,10 +57,12 @@ type RuntimeDependencies struct {
 	StatisticReconcileConfig   StatisticConsumerPackage.HGReconcileConfig
 	StatisticReconcileInterval time.Duration
 	InteractionStore           InteractionConsumerPackage.EventStore
-	NotificationService        *NotificationPackage.HGService      // 通知存储必须先迁移后启用。
-	NotificationSendWorker     *NotificationSendPackage.HGWorker   // Kafka 任务只处理匹配代次，不启动 MySQL 轮询。
-	CommerceCatalog            CommerceCatalogConsumer.HGProjector // 商品 Inbox 与价格投影权威库。
-	CommerceSimulation         consumer.Handler                    // 模拟订单 Inbox、状态版本及通知，仅独占部署装配。
+	NotificationService        *NotificationPackage.HGService          // 通知存储必须先迁移后启用。
+	NotificationSendWorker     *NotificationSendPackage.HGWorker       // Kafka 任务只处理匹配代次，不启动 MySQL 轮询。
+	CommerceCatalog            CommerceCatalogConsumer.HGProjector     // 商品 Inbox 与价格投影权威库。
+	MembershipGrowth           MembershipConsumerPackage.HGGrowthStore // 会员成长事实使用的权威 MySQL 仓储。
+	MembershipZone             *time.Location                          // 每日成长奖励使用的会员业务时区。
+	CommerceSimulation         consumer.Handler                        // 模拟订单 Inbox、状态版本及通知，仅独占部署装配。
 	DanmakuStore               DanmakuConsumerPackage.HistoryStore
 	DanmakuRecent              DanmakuConsumerPackage.RecentProjector
 	CrawlerStore               CrawlerConsumerPackage.HGStore           // 采集阶段权威存储与Outbox。
@@ -182,6 +185,10 @@ func NewRuntime(parent context.Context, cfg HGKafkaPackage.HGClusterConfig, deps
 		runtime.Close()
 		return nil, fmt.Errorf("模拟交易投影缺少独占数据库")
 	}
+	if cfg.Consumers.MembershipGrowth.Enabled && (deps.MembershipGrowth == nil || deps.MembershipZone == nil) {
+		runtime.Close()
+		return nil, fmt.Errorf("会员成长消费者缺少权威 MySQL 仓储或业务时区")
+	}
 	if cfg.Consumers.Danmaku.Enabled && (deps.DanmakuStore == nil || deps.DanmakuRecent == nil) {
 		runtime.Close()
 		return nil, fmt.Errorf("danmaku history store and recent projector cannot be nil")
@@ -229,6 +236,8 @@ func NewRuntime(parent context.Context, cfg HGKafkaPackage.HGClusterConfig, deps
 		{name: "commerce_catalog", config: cfg.Consumers.CommerceCatalog,
 			handler: CommerceCatalogConsumer.HGNewConsumer(deps.CommerceCatalog), implemented: true},
 		{name: "commerce_simulation", config: cfg.Consumers.CommerceSimulation, handler: deps.CommerceSimulation, implemented: true},
+		{name: "membership_growth", config: cfg.Consumers.MembershipGrowth,
+			handler: MembershipConsumerPackage.HGNewGrowthConsumer(deps.MembershipGrowth, deps.MembershipZone), implemented: true},
 		{name: "danmaku", config: cfg.Consumers.Danmaku, handler: DanmakuConsumerPackage.NewConsumer(deps.DanmakuStore, deps.DanmakuRecent), implemented: true},
 		{name: "crawler_fetch", config: cfg.Consumers.CrawlerFetch, handler: CrawlerConsumerPackage.NewHGStageConsumer(CrawlerEventPackage.HGDiscovered, deps.CrawlerStore, deps.CrawlerHTTP, nil), implemented: true},
 		{name: "crawler_clean", config: cfg.Consumers.CrawlerClean, handler: CrawlerConsumerPackage.NewHGStageConsumer(CrawlerEventPackage.HGRaw, deps.CrawlerStore, nil, nil), implemented: true},
@@ -260,8 +269,8 @@ func NewRuntime(parent context.Context, cfg HGKafkaPackage.HGClusterConfig, deps
 		topics := spec.config.Topics
 		if len(topics) == 0 {
 			topics = cfg.Topics
-			if (spec.name == "commerce_catalog" || spec.name == "commerce_simulation") && len(topics) > 1 {
-				topics = topics[:1] // 商城 Outbox 使用业务主 topic，不订阅其他专用流。
+			if (spec.name == "commerce_catalog" || spec.name == "commerce_simulation" || spec.name == "membership_growth") && len(topics) > 1 {
+				topics = topics[:1] // Outbox 消费组订阅业务主 topic。
 			}
 		}
 		// 创建 Kafka Consumer 所需的配置选项。
@@ -273,7 +282,7 @@ func NewRuntime(parent context.Context, cfg HGKafkaPackage.HGClusterConfig, deps
 			runtime.Close()
 			return nil, fmt.Errorf("build %s kafka consumer: %w", spec.name, err)
 		}
-		if spec.name == "notification_send" || spec.name == "commerce_catalog" || spec.name == "commerce_simulation" {
+		if spec.name == "notification_send" || spec.name == "commerce_catalog" || spec.name == "commerce_simulation" || spec.name == "membership_growth" {
 			// 新消费组重放启动前已投递的记录；已有组从已提交位点恢复，持久 Inbox 去重。
 			opts = append(opts, kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
 		}

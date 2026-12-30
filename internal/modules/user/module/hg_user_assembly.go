@@ -1,11 +1,15 @@
 package HGUserModulePackage
 
 import (
+	"database/sql"
+
+	hgmembership "MLC_GO/internal/modules/membership/repository"
 	HGSMSPackage "MLC_GO/internal/modules/sms"
 	usercache "MLC_GO/internal/modules/user/cache"
 	UserHandlerPackage "MLC_GO/internal/modules/user/handler"
 	userrepository "MLC_GO/internal/modules/user/repository"
 	UserServicePackage "MLC_GO/internal/modules/user/service"
+	hgconfig "MLC_GO/internal/pkg/config"
 	PersistenceSQLPackage "MLC_GO/internal/pkg/mysql"
 	PersistenceRedisPackage "MLC_GO/internal/pkg/redis"
 )
@@ -55,7 +59,7 @@ func NewUserModuleComponents(deps UserModuleDeps) *UserModuleComponents {
 	}
 
 	db := deps.SQLManager.GetSQLDB()
-	userRepo := userrepository.NewUserRepo(db)
+	userRepo := hgNewRegistrationUserRepo(db)
 	hgAddressRepo := userrepository.HGNewAddressRepository(db)
 	hgAddressService := UserServicePackage.HGNewAddressService(hgAddressRepo)
 	userCache := usercache.NewUserCache(deps.RedisService)
@@ -87,4 +91,12 @@ func NewUserModuleComponents(deps UserModuleDeps) *UserModuleComponents {
 		ClickCaptchaSvc:  clickCaptchaSvc,
 		Handler:          handler,
 	}
+}
+
+// hgNewRegistrationUserRepo 仅在显式启用会员的 debug 环境接入会员初始化。
+func hgNewRegistrationUserRepo(hgDB *sql.DB) *userrepository.UserRepo {
+	if hgconfig.HGMembershipEnabled() {
+		return userrepository.HGNewUserRepoWithRegistrationHook(hgDB, hgmembership.HGInitializeRegistrationProfile)
+	}
+	return userrepository.NewUserRepo(hgDB)
 }

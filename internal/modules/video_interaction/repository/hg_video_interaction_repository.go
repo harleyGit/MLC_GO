@@ -4,9 +4,11 @@ import (
 	InteractionConsumerPackage "MLC_GO/internal/consumer/interaction"
 	"MLC_GO/internal/events"
 	InteractionEventsPackage "MLC_GO/internal/events/interaction"
+	MembershipEventsPackage "MLC_GO/internal/events/membership"
 	CoinRepositoryPackage "MLC_GO/internal/modules/coin/repository"
 	CoinServicePackage "MLC_GO/internal/modules/coin/service"
 	"MLC_GO/internal/outbox"
+	ConfigPackage "MLC_GO/internal/pkg/config"
 	SQLQueriesPackage "MLC_GO/internal/pkg/mysql/queries"
 	"context"
 	"database/sql"
@@ -15,6 +17,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"reflect"
+	"strings"
 	"time"
 )
 
@@ -40,7 +43,7 @@ type Repository struct {
 
 func NewRepository(db *sql.DB) *Repository { return NewRepositoryWithTopic(db, "mlc.domain.events") }
 
-// NewRepositoryWithTopic 创建 Interaction repository，并让投币 Outbox 遵循当前环境业务 topic。
+// NewRepositoryWithTopic 创建互动仓储，投币、关注确认及点赞成长资格复用当前环境业务 Outbox topic。
 func NewRepositoryWithTopic(db *sql.DB, topic string) *Repository {
 	return &Repository{db: db, topic: topic}
 }
@@ -148,8 +151,8 @@ func (r *Repository) hgApplyBatch(ctx context.Context, batch []InteractionConsum
 			continue
 		}
 		switch event.EventName {
-		case "video.interaction.changed": // 点赞事件
-			applyErr = hgApplyVideoInteraction(ctx, tx, event)
+		case "video.interaction.changed": // 视频互动事件
+			applyErr = r.hgApplyVideoInteraction(ctx, tx, event)
 		case "user.follow.changed": // 关注事件
 			var newlyFollowed bool
 			newlyFollowed, applyErr = hgApplyFollow(ctx, tx, event)
@@ -321,7 +324,7 @@ func (r *Repository) SubmitCoin(ctx context.Context, requestID string, event Int
 	return result.Committed, nil
 }
 
-func hgApplyVideoInteraction(ctx context.Context, tx *sql.Tx, event InteractionConsumerPackage.PersistedEvent) error {
+func (r *Repository) hgApplyVideoInteraction(ctx context.Context, tx *sql.Tx, event InteractionConsumerPackage.PersistedEvent) error {
 	if event.Action == "share" {
 		result, err := tx.ExecContext(ctx, SQLQueriesPackage.InsertShareRecordSQL, event.EventID, event.ActorUserID, event.SubmissionID)
 		if err != nil {
@@ -370,11 +373,50 @@ func hgApplyVideoInteraction(ctx context.Context, tx *sql.Tx, event InteractionC
 	}
 	switch event.Action {
 	case "like":
-		return hgIncrementVideoStat(ctx, tx, event.SubmissionID, hgShard(event.ActorUserID), delta, 0, 0, 0)
+		if err := hgIncrementVideoStat(ctx, tx, event.SubmissionID, hgShard(event.ActorUserID), delta, 0, 0, 0); err != nil {
+			return err
+		}
+		if delta == 1 && ConfigPackage.HGMembershipEnabled() {
+			return r.hgSaveLikeGrowth(ctx, tx, event)
+		}
 	case "coin":
 		return hgIncrementVideoStat(ctx, tx, event.SubmissionID, hgShard(event.ActorUserID), 0, delta, 0, 0)
 	case "favorite":
 		return hgIncrementVideoStat(ctx, tx, event.SubmissionID, hgShard(event.ActorUserID), 0, 0, delta, 0)
+	}
+	return nil
+}
+
+// hgSaveLikeGrowth 在点赞事务内确认公开目标，以规范视频 ID 作为会员 SOURCE 规则的业务去重键。
+func (r *Repository) hgSaveLikeGrowth(ctx context.Context, tx *sql.Tx, event InteractionConsumerPackage.PersistedEvent) error {
+	var hgMeta events.EventMeta
+	// 沿用服务端创建点赞命令时记录的时间。旧消息缺少该时间时保留点赞而跳过成长资格。
+	if event.ActorUserID == "" || json.Unmarshal([]byte(event.Payload), &hgMeta) != nil || hgMeta.Timestamp <= 0 {
+		return nil
+	}
+	var hgSourceID string
+	var hgErr error
+	if strings.HasPrefix(event.SubmissionID, "external:") {
+		// 外部互动共用按 BVID 入库的整片身份。
+		hgErr = tx.QueryRowContext(ctx, SQLQueriesPackage.HGExternalCommentTargetSQL, event.SubmissionID, event.SubmissionID).Scan(&hgSourceID)
+	} else {
+		hgErr = tx.QueryRowContext(ctx, SQLQueriesPackage.HGSelectVideoLikeGrowthTargetSQL, event.SubmissionID).Scan(&hgSourceID)
+	}
+	if errors.Is(hgErr, sql.ErrNoRows) {
+		return nil
+	}
+	if hgErr != nil {
+		return fmt.Errorf("查询点赞成长目标: %w", hgErr)
+	}
+	if hgErr = outbox.NewRepository(r.db, r.topic).SaveTx(ctx, tx, MembershipEventsPackage.HGGrowthQualified{
+		EventMeta:  hgMeta,
+		UserID:     event.ActorUserID,
+		RuleCode:   "video_like",
+		SourceType: "VIDEO",
+		SourceID:   hgSourceID,
+		OccurredAt: time.UnixMilli(hgMeta.Timestamp).UTC(),
+	}); hgErr != nil {
+		return fmt.Errorf("写入点赞成长资格 Outbox: %w", hgErr)
 	}
 	return nil
 }

@@ -16,6 +16,7 @@ import (
 	CommercePackage "MLC_GO/internal/modules/commerce"
 	CrawlerRepositoryPackage "MLC_GO/internal/modules/crawler/repository"
 	CrawlerServicePackage "MLC_GO/internal/modules/crawler/service"
+	MembershipRepositoryPackage "MLC_GO/internal/modules/membership/repository"
 	NotificationPackage "MLC_GO/internal/modules/notification"
 	NotificationSendPackage "MLC_GO/internal/modules/notification/send"
 	VideoInteractionRepositoryPackage "MLC_GO/internal/modules/video_interaction/repository"
@@ -198,6 +199,18 @@ func initKafkaWithDependencies(redisService *PersistenceRedisPackage.RedisServic
 		topic := ""
 		if len(cfg.Business.Topics) > 0 {
 			topic = cfg.Business.Topics[0]
+		}
+		if cfg.Business.Consumers.MembershipGrowth.Enabled {
+			zone, zoneErr := ConfigPackage.HGMembershipZone()
+			if zoneErr != nil {
+				if clickHouseClient != nil {
+					_ = clickHouseClient.Close()
+				}
+				producerCloser()
+				return nil, nil, fmt.Errorf("会员成长消费者业务时区配置失败: %w", zoneErr)
+			}
+			runtimeDeps.MembershipGrowth = MembershipRepositoryPackage.HGNewRepository(sqlManager.GetSQLDB(), topic)
+			runtimeDeps.MembershipZone = zone
 		}
 		runtimeDeps.InteractionStore = VideoInteractionRepositoryPackage.NewRepositoryWithTopic(sqlManager.GetSQLDB(), topic)
 		runtimeDeps.NotificationService = NotificationPackage.HGNewService(NotificationPackage.HGNewRepository(sqlManager.GetSQLDB()), hints...)

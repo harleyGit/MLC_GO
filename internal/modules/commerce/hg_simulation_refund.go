@@ -7,6 +7,8 @@ import (
 	"errors"
 	"time"
 
+	hgevent "MLC_GO/internal/events/membership"
+	memberrepo "MLC_GO/internal/modules/membership/repository"
 	"MLC_GO/internal/modules/trade"
 	q "MLC_GO/internal/pkg/mysql/queries"
 	util "MLC_GO/internal/pkg/utils"
@@ -136,7 +138,17 @@ func (s *HGSimTradeStore) hgSimCommitRefund(ctx context.Context, tx *sql.Tx, row
 			return err
 		}
 	}
-	return s.hgSimTouchOrder(ctx, tx, row, next, "system:refund", sale.ID, "after_sale.refunded")
+	if err := s.hgSimTouchOrder(ctx, tx, row, next, "system:refund", sale.ID, "after_sale.refunded"); err != nil {
+		return err
+	}
+	if s.membershipGrowth {
+		refunded := row.RefundedMinor + sale.Amount
+		return memberrepo.HGRecordOrderRefundTx(ctx, tx, s.outbox, s.membershipGrowthRepo, hgevent.HGOrderGrowthChanged{
+			UserID: row.owner, OrderID: row.OrderID, OrderVersion: row.Version + 1, OccurredAt: row.ServerNow,
+			NetCent: uint64(row.AmountMinor - refunded), RefundID: refundID,
+		})
+	}
+	return nil
 }
 
 type hgSimSalePage struct {

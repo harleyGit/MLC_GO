@@ -48,7 +48,7 @@
 | 01 | 工程清点、接口及事件契约、基线 | 核对 Go／Web 调用链、迁移、权限、消息、缓存及测试入口 | 通过 |
 | 02 | 成长数据模型、迁移、种子和仓储 | 独立 MySQL 执行增量、回退及再应用，核对 LV0～LV6 数据、唯一约束和索引 | 通过 |
 | 03 | 成长引擎、签到、个人读接口 | 阈值边界、并发 100 签到、重复 100 事件、事务回滚、流水分页 | 通过 |
-| 04 | 注册/业务成长事件及退款补偿 | 真注册 LV0，服务端业务事实校验，每日/终身上限，退款补偿，消费重启 | 待执行 |
+| 04 | 注册/业务成长事件及退款补偿 | 真注册 LV0，服务端业务事实校验，每日/终身上限，退款补偿，消费重启 | 已验证来源通过，5 类来源缺权威事实显式阻塞 |
 | 05 | 付费套餐、虚拟订单履约和订阅 | 支付重复 100 次、并行续费、升级/过期、原路退款和履约补偿 | 待执行 |
 | 06 | 会员折扣、领券、运费券及核销 | 到期瞬间用权校验、报价变化、核销并发、失败回滚和退款撤销 | 待执行 |
 | 07 | 运营管理、IAM、MFA、审批、审计 | 普通用户与越权管理员均拒绝，审核职责分离，审批重放无副作用 | 待执行 |
@@ -78,3 +78,15 @@
 - 用户行锁下，权威档案、日计数、成长流水、Inbox 和 `membership.experience.changed` Outbox 同一事务。事件使用 `EventEnvelope` v1，含用户 ID、成长版本、变更前后等级和整数 EXP。此阶段在 MySQL 验证持久化，Kafka 投递与消费恢复进入后续阶段。
 - MySQL 隔离用例使用 24 个连接上限，100 路并发签到及 100 路重复成长事件分别耗时约 87 ms、77 ms，均仅发放一次。达到 100 EXP 自动升至 LV1，换 EventID 重放同业务仍只发一次。同一事件 ID 改绑业务键被拒绝。故障注入令 Outbox 插入违反长度约束，快照、流水、计数及 Inbox 全部回滚，恢复后原签到成功。
 - 签名和 JWT 通过实际路由组及根路由同款 `StripPrefix` 测试，数据库查询和 Redis 会话在该路由测试使用夹具。四个入口未登录返回 401，伪造身份头不能覆盖 JWT 用户。会员、路由、配置及响应包 race，定向 vet、生产标签入口构建和历史错误码兼容检查通过。
+
+## Phase 04 成长任务与业务接入 — 已验证来源 PASS，受限来源显式阻塞
+
+- 新增迁移 `000134`（签到日计数增加 `checkin_cycle_days`）与 `000135`（`membership_order_growth`），均在独立 MySQL 8.4 实测。
+- **真实注册 LV0**：`UserRepo` 只在 `HGMembershipEnabled()` 为真时挂载会员初始化 hook；`users` 与 `membership_user_profiles`（EXP=0、LV0、当前配置版本）同 `READ COMMITTED` 事务提交。`UserService.createUser` 成功后清理缓存，回滚后 `u.ID` 不回填。真实插入、无配置回滚、开关关闭不写快照均在独立 MySQL 验证。历史用户首次写成长时按需初始化，不做全表回填。
+- **连续签到与任务列表**：连续 7 个业务日签到额外发放一次 `continuous_checkin`（默认 20 EXP），漏签重置、周期完成进入下一周期。重放同日读取原日奖励与周期奖励。任务接口 `GET /api/v1/membership/me/tasks` 仅返回有权威进度来源的 `daily_checkin` 和 `continuous_checkin`，跨 UTC 自然日但同一 `Asia/Shanghai` 业务日不重复计数。日计数过期和全量索引未执行全表扫描。
+- **有效点赞接入**：`video.interaction.changed` 在 MySQL 确认 `oldActive -> newActive` 且视频目标可见（`reviewing`/`published` 且公开，或已入库 BVID）时，同事务写 `HGGrowthQualified` 到业务 Outbox topic。`SourceID` 使用规范视频标识，取消后重赞命中同一 `grant_key`，不会再次计奖。会员开关关闭时行为完全不变。
+- **完成订单与退款补偿**：统一收银台 `checkout_mode=2` 确认收货在原订单事务内调用 `HGRecordOrderCompletedTx` 计算整数人民币分奖励（`order_completed` 每 1000 分 +1 EXP、每日上限 200）并记录 `membership_order_growth`。退款在原退款事务内更新权威净额，按原规则版本的原奖励上限撤销对应 EXP，写入负数冲正流水而不删除原流水，并同事务投递 Outbox 事件。消费者收到 `membership.growth.order_changed` 时只核对权威版本、绝不二次加分。原隔离集成实测确认收货 25000 分入账 25 EXP、全额退款后恢复 0 EXP，重复同步 100 次 EXP 不变。
+- **Kafka 消费与恢复**：新增 `membership_growth` 消费组（默认关闭，必须同时满足 `HGMembershipEnabled()` 和显式 `enabled: true`），订阅业务 Outbox 主 topic，复用现有手动位点、失败回退与 DLQ。专属 producer/consumer 测试在隔离 broker（`127.0.0.1:49195`，与日常 19092/29092/39092 隔离）实测：
+  - 两笔事实各重复投递 2 次，跨两个消费实例重启后只形成 1 笔 `daily_login` 流水、2 条 Inbox 和 1 条日计数。
+  - 真实 Outbox dispatcher 投递 3 条 `video_like` 事实到 Kafka，两组消费进程重复消费后 Inbox 各 1 条，奖励累计与日上限一致，账本和 EXP 快照总和一致。
+- **明确未接入的来源**：当前代码没有权威实名核验状态/事件（`identity_verified`）、按用户记录播放时长和有效观看会话的链路（`video_watch`）、独立审核通过并发布的完整状态机（`video_publish` 在提交审核时就触发 `video.reviewed`，审核消费者返回未实现），评论无独立审核通过状态（`video_comment` 不按新建即发奖励）；资料完整性口径也未确定（`profile_complete`）。这些来源在规则种子中保留但不向 `/me/tasks` 下发虚假任务，也不会伪造事件发放。`daily_login` 生产侧因 Redis 会话与 MySQL Outbox 的跨系统一致性问题暂未接入，消费者协议已支持可信来源。

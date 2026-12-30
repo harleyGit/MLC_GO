@@ -87,11 +87,26 @@ type hgExperienceView struct {
 }
 
 type hgCheckInView struct {
-	Day      string `json:"business_date"`     // 服务端计算的 YYYY-MM-DD 业务日期。
-	Delta    int64  `json:"earned_exp,string"` // 当天签到实际发放 EXP，重复签到返回同一结果。
-	LedgerID uint64 `json:"ledger_id,string"`  // 当天签到的唯一流水号。
-	Version  uint64 `json:"version,string"`    // 本次查询到的权威成长快照版本。
-	Replay   bool   `json:"replay"`            // 是否已完成签到，由本次请求补读。
+	Day          string `json:"business_date"`            // 服务端计算的 YYYY-MM-DD 业务日期。
+	Delta        int64  `json:"earned_exp,string"`        // 当天每日签到发放的 EXP，重复签到返回同一结果。
+	LedgerID     uint64 `json:"ledger_id,string"`         // 当天每日签到的唯一流水号。
+	Version      uint64 `json:"version,string"`           // 本次提交后权威成长快照版本。
+	Replay       bool   `json:"replay"`                   // 是否已完成签到，由本次请求补读原事实。
+	StreakDays   uint32 `json:"streak_days"`              // 本次签到后的连续签到天数，范围 1 至 7。
+	StreakDelta  int64  `json:"streak_earned_exp,string"` // 本次签到对应的七天周期奖励 EXP，未达成为 0。
+	StreakLedger uint64 `json:"streak_ledger_id,string"`  // 七天周期奖励流水号，未发放时为 0。
+}
+
+type hgTaskView struct {
+	RuleCode       string `json:"rule_code"`               // 稳定成长规则编码。
+	Name           string `json:"name"`                    // 当前生效规则名称。
+	RewardEXP      uint64 `json:"reward_exp,string"`       // 单次或每周期奖励整数 EXP，十进制字符串。
+	Period         string `json:"period"`                  // DAILY 或 SOURCE 规则周期。
+	Current        uint32 `json:"current"`                 // 当日已完成次数或当前周期连续签到天数。
+	Target         uint32 `json:"target"`                  // 当前阶段目标次数或周期天数。
+	EarnedEXP      uint64 `json:"earned_today_exp,string"` // 当前业务日该规则已发放 EXP，十进制字符串。
+	CompletedToday bool   `json:"completed_today"`         // 当前业务日是否已完成该任务。
+	Enabled        bool   `json:"enabled"`                 // 当前生效规则是否仍允许发放奖励。
 }
 
 func hgMembershipUser(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -193,7 +208,34 @@ func (h *HGHandler) HGCheckIn(w http.ResponseWriter, r *http.Request) {
 		hgMembershipError(w, r, err)
 		return
 	}
-	response.SuccessResult(w, r, hgCheckInView{Day: result.Day, Delta: result.Delta, LedgerID: result.LedgerID, Version: result.Profile.Version, Replay: result.Replay})
+	response.SuccessResult(w, r, hgCheckInView{
+		Day: result.Day, Delta: result.Delta, LedgerID: result.LedgerID, Version: result.Profile.Version, Replay: result.Replay,
+		StreakDays: result.StreakDays, StreakDelta: result.StreakDelta, StreakLedger: result.StreakLedger,
+	})
+}
+
+// HGTasks 返回本人当前已接入权威来源的成长任务及真实完成状态。
+func (h *HGHandler) HGTasks(w http.ResponseWriter, r *http.Request) {
+	user, ok := hgMembershipUser(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	tasks, err := h.repo.HGTasks(ctx, user, h.zone)
+	if err != nil {
+		hgMembershipError(w, r, err)
+		return
+	}
+	items := make([]hgTaskView, len(tasks))
+	for index, task := range tasks {
+		items[index] = hgTaskView{
+			RuleCode: task.RuleCode, Name: task.Name, RewardEXP: task.RewardEXP, Period: task.Period,
+			Current: task.Current, Target: task.Target, EarnedEXP: task.EarnedEXP,
+			CompletedToday: task.CompletedToday, Enabled: task.Enabled,
+		}
+	}
+	response.SuccessResult(w, r, items)
 }
 
 // HGExperience 返回本人倒序流水，游标不能改变查询归属。

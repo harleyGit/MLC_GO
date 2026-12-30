@@ -39,6 +39,11 @@ kafka:
         enabled: false
         group_id: mlc-go-debug-notification
         client_id: mlc-go-debug-notification
+      membership_growth:
+        # 与会员模块同时显式启用后，订阅业务 Outbox 的主 topic。
+        enabled: false
+        group_id: mlc-go-debug-membership-growth
+        client_id: mlc-go-debug-membership-growth
       notification_send:
         # 000086 和专用 topic 就绪且验收前保持关闭；不得订阅 mlc.domain.events。
         enabled: false

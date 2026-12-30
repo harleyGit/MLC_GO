@@ -16,6 +16,12 @@ const (
 		VALUES (?, ?, ?, ?, ?, NOW())`
 	UpdateVideoInteractionSQL = `UPDATE video_user_interactions SET active = ?, quantity = ?, updated_at = NOW()
 		WHERE user_id = ? AND submission_id = ? AND interaction_type = ?`
+
+	// HGSelectVideoLikeGrowthTargetSQL 在点赞生效事务中按 uk_submission_id 点查公开稿件，返回数据库中的规范 ID。
+	// 可见状态沿用视频详情页，普通读避免热门稿件行成为点赞写入热点。
+	HGSelectVideoLikeGrowthTargetSQL = `SELECT submission_id FROM video_submissions
+		WHERE submission_id = ? AND status IN ('reviewing', 'published') AND visibility = 'public' LIMIT 1`
+
 	UpsertVideoInteractionStatShardSQL = `INSERT INTO video_interaction_stat_shards
 		(submission_id, shard_id, like_count, coin_count, favorite_count, share_count)
 		VALUES (?, ?, ?, ?, ?, ?)

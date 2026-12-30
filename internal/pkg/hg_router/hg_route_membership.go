@@ -20,13 +20,14 @@ func HGMembershipRouteCatalog() []RouteCatalogItem {
 }
 
 func hgMembershipRoutes(h *handler.HGHandler) []RouteSpec {
-	var levels, profile, checkIn, experience http.HandlerFunc
+	var levels, profile, checkIn, experience, tasks http.HandlerFunc
 	if h != nil {
-		levels, profile, checkIn, experience = h.HGLevels, h.HGProfile, h.HGCheckIn, h.HGExperience
+		levels, profile, checkIn, experience, tasks = h.HGLevels, h.HGProfile, h.HGCheckIn, h.HGExperience, h.HGTasks
 	}
 	return []RouteSpec{
 		NewRouteSpec("membership", http.MethodGet, HGMembershipModuleBasePath, "/levels", true, "查询生效成长等级门槛", levels),
 		NewRouteSpec("membership", http.MethodGet, HGMembershipModuleBasePath, "/me/profile", true, "查询本人会员成长等级", profile),
+		NewRouteSpec("membership", http.MethodGet, HGMembershipModuleBasePath, "/me/tasks", true, "查询本人已接入的成长任务状态", tasks),
 		NewRouteSpec("membership", http.MethodPost, HGMembershipModuleBasePath, "/me/checkin", true, "本人成长签到", checkIn),
 		NewRouteSpec("membership", http.MethodGet, HGMembershipModuleBasePath, "/me/experience/ledgers", true, "按游标查询本人成长流水", experience),
 	}
