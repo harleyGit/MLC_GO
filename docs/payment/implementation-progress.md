@@ -54,3 +54,21 @@ Web `43fba26`：支付、银行卡、买家订单、商家履约及共享交易�
 `hg_simulation_payment.go` 抽出既有短事务内的应用逻辑，由原事务入口管理提交与死锁重试。`hg_payment_debug_test.go` 复用真实报价、预占、授权消费、入账、履约、售后及库存回补代码。测试使用独立随机业务 ID 和当前 debug 库，手工构造已完成密码校验的证明及已审批售后，不代表登录、风控与审批全链路验收。
 
 `SERVER_ENV=debug MLC_CONFIG_DIR="$PWD/config" MLC_PAYMENT_DEBUG_CHECK=1 go test -race -tags production ./internal/modules/commerce -run '^TestHGPayment' -count=1` 通过。两件各 299950 分，100 次**串行**重放：买家 5000000 → 4400100 分，订单担保 599900 分，支付分录 2 条净额 0，建单和付款 Outbox 合计 2 条，库存从 10 件变为可用 8、预占 0、已售 2，履约待打包。分两次原路各退 299950 分后，余额与库存恢复，超量退款、卖家读取买家付款单被拒绝。事务回滚后再次查询该支付单返回不存在。
+
+## P07 运营与可见性 — 现有权限下只读查询 PASS
+
+Go `ad2d1b0`、Web `705df56`。商城管理 → 支付对账复用 `GET /api/v1/commerce/simulation/ops/reconcile/cases`，要求原 `mall:sim_trade:read`。显示渠道及订单、账户、分录、事件异常，原签名游标每页最多 50 条。沿用 `mlc_sim_reconcile_open_cases`，无改账、改已付或凭证管理接口。停用本地卡后不新增报价或订单预占；已提交的建单重试先查原结果。Web IAM 菜单测试 3 项和 Chrome 对账首页、空续页、返回首页通过。机构账单导入、渠道管理审批和告警联动演练 NOT_RUN。
+
+## P08 回归及性能 — 局部 PASS，T26 NOT_RUN
+
+- `go test -race -tags production ./internal/modules/commerce/... ./internal/modules/trade -count=1`：4 包通过，未显式启用的集成用例跳过。另跑上述 debug 付款事务测试。`go vet -tags production ./internal/modules/commerce/... ./internal/modules/trade`、`go build -tags production -o <工程外路径> .`、Go 8 包定向回归、Web debug 构建与改动范围 ESLint 通过。
+- 本机 debug 主库：`SERVER_ENV=debug MLC_CONFIG_DIR="$PWD/config" MLC_PAYMENT_DEBUG_CHECK=1 MLC_PAYMENT_DEBUG_READ_BASELINE=1 go test -tags production ./internal/modules/commerce -run '^TestHGPaymentDebugReadBaseline$' -count=1 -v`。4 并发，每执行者间隔 2 ms，10000 个合成支付单 ID 均按预期返回无归属，耗时 5.073 s，1971.3 次/秒，P95 1.533 ms、P99 2.805 ms，非预期错误、行锁等待及连接池等待均 0。共享实例全局提交增量 13，不能归因到本次只读查询。数据仅描述该限速未命中路径，未包含鉴权、查卡、成功付款或退款。
+- 现有容量工具需要独占部署登记和端口，会留下大量订单及账户；未在当前有存量数据的 debug 库执行。10000 笔真实订单数据集、并发实扣、Kafka/Redis 停服恢复、进程崩溃、网络故障注入和生产容量均未验证。
+
+## P09 启动、故障处置和回退 — 仅 debug，生产 BLOCKED
+
+1. 确认现有 debug 部署登记、UTC 连接池、MySQL 版本 ≥131 且 `dirty=false`、Redis 与业务依赖可用。配置沿用本机交易环境，渠道开关只在启动时读取。使用已有 IDE debug 入口重新加载 Go；如用命令行，从 Go 根目录以 `SERVER_ENV=debug go run -tags production .` 启动，需先确认端口和后台任务。未自动重启已有进程，未执行 `ensure_debug_deps.sh` 或数据库迁移。
+2. 先上线兼容旧端的 Go，再更新 Web。Web 使用原 debug 入口，进入商品详情或购物车，确认订单后检查收银台的 `channels`。无此字段说明服务版本不匹配，应检查服务进程，不能自行开放付款。首次授权后核对金额和卡尾号，只有权威 `PAID` 可以显示成功。
+3. 未确认时用原尝试号查证，优先查看支付单、订单、分录和对账异常。对照库存预占、售后和 Outbox/Inbox；保留原事件及业务 ID。不得手工改已付或清除流水，未解决的异常转交有权限的运营。
+4. 暂停新交易使用原 `MLC_TRADE_SIMULATION_ACCEPT_NEW=false` 并重新装配服务，保留历史查询和退款处理。版本回退先退 Web，待在途授权失效且已提交尝试核对完毕，再退 Go；没有新增 DDL，无需删表或还原数据。回退流程未实演。
+5. 真实渠道仍需完成合规产品选择、商户映射、官方适配器、证书轮换、签名及异常补偿验收、渠道账单核验、容量及发布审批。当前开发范围不具备上线收款条件。

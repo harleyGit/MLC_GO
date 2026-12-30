@@ -77,6 +77,29 @@ func TestHGPaymentDebugRead(t *testing.T) {
 	}
 }
 
+// TestHGPaymentDebugReadBaseline 限速测量本机无归属请求的主库点查；不访问真实用户、生成订单或执行扣款。
+func TestHGPaymentDebugReadBaseline(t *testing.T) {
+	if os.Getenv("MLC_PAYMENT_DEBUG_READ_BASELINE") != "1" {
+		t.Skip("读基线需显式开启")
+	}
+	store, _ := hgPaymentDebugStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	owner := util.GenerateBusinessID("READBUYER")
+	ids := make([]string, 10000)
+	for i := range ids {
+		ids[i] = util.GenerateBusinessID("READPAY")
+	}
+	// 固定四个执行者，每个每两毫秒至多一次请求；仅测服务查询，不包含浏览器或 JWT。
+	hgSimMeasureCapacity(t, ctx, store.db, "收银台无归属查询", 4, len(ids), 2*time.Millisecond, 0, func(index int) error {
+		_, err := store.hgSimCashier(ctx, owner, ids[index])
+		if hgerrors.Resolve(err).Code != hgerrors.HGPaymentOrderNotFound {
+			return hgerrors.New(hgerrors.HGCommonConflict)
+		}
+		return nil
+	})
+}
+
 // TestHGPaymentDebugAuthorization 使用随机业务 ID 在一个回滚事务内核验授权 SQL，不创建账户或扣款。
 func TestHGPaymentDebugAuthorization(t *testing.T) {
 	store, ctx := hgPaymentDebugStore(t)
