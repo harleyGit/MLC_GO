@@ -46,7 +46,7 @@
 | 阶段 | 交付 | 验收门槛 | 状态 |
 | --- | --- | --- | --- |
 | 01 | 工程清点、接口及事件契约、基线 | 核对 Go／Web 调用链、迁移、权限、消息、缓存及测试入口 | 通过 |
-| 02 | 成长数据模型、迁移、种子和仓储 | 独立 MySQL 执行增量、回退及再应用，核对 LV0～LV6 数据、唯一约束和索引 | 待执行 |
+| 02 | 成长数据模型、迁移、种子和仓储 | 独立 MySQL 执行增量、回退及再应用，核对 LV0～LV6 数据、唯一约束和索引 | 通过 |
 | 03 | 成长引擎、签到、个人读接口 | 阈值边界、并发 100 签到、重复 100 事件、事务回滚、流水分页 | 待执行 |
 | 04 | 注册/业务成长事件及退款补偿 | 真注册 LV0，服务端业务事实校验，每日/终身上限，退款补偿，消费重启 | 待执行 |
 | 05 | 付费套餐、虚拟订单履约和订阅 | 支付重复 100 次、并行续费、升级/过期、原路退款和履约补偿 | 待执行 |
@@ -63,3 +63,10 @@
 - Go 根包 `go test -tags production . -count=1` 在变更前复现两个 IM 测试失败，分别为 `TestHGIMPrivateUploadCannotSignSealedOrUnboundedObjects` 和 `TestHGIMCallTokenRechecksAuthorityAfterRoomCreation`。
 - Web 在 Node `v24.7.0` 跑菜单、商城订单、收银台模型及钱包 Node 测试，47 项通过。本机未使用项目声明的 Node `20.19.0`。
 - 日常 debug 库只读检查为 `131 dirty=false`。独立 MySQL 8.4.0 以 UTC、仅 Unix socket 启动，按文件顺序实际执行了 `000001`–`000132`，全部成功。此检查覆盖 SQL 执行，日常库的迁移记录未改动。
+
+## Phase 02 成长数据库与读仓储
+
+- `000133` 增加七个成长表，含当前等级配置指针、版本化等级及规则、用户快照、EXP 流水、日计数和消费 Inbox。LV0～LV6 的七个门槛及 12 条规则已入种子。未启用运营活动奖励，也未在迁移中更新 `users`。
+- MySQL 8.4.0 独立实例实际应用 `000133`、回退后确认七张表均已移除、重新应用成功。合成数据事务中重复业务幂等键写入 0 行，回滚后剩余 0 行。
+- EXPLAIN 初次选择去重索引并排序。给固定查询指定 `idx_membership_exp_user_page` 后，MySQL 使用 `range` 和 `Using index condition`，无 filesort。该结果来自小量合成数据，亿级规模等待 Phase 10–11 验收。
+- `go test -tags production ./internal/modules/membership/... ./migrations ./internal/pkg/mysql/queries -count=1` 通过，覆盖等级配置缺行、版本排序、历史用户 LV0、停用规则、倒序分页和负数流水。尚未注册运行时路由。
