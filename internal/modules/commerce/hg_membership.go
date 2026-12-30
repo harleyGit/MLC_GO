@@ -241,11 +241,8 @@ func hgRevokeMembershipTx(ctx context.Context, tx *sql.Tx, order, user, merchant
 	return hgExactlyOne(tx.ExecContext(ctx, q.HGCommerceGrantRefundSQL, order))
 }
 
-// HGMemberships 返回本人最近的权益，只在现有隔离交易开关启用时使用。
+// HGMemberships 按登录用户读取最近 50 条权益，含已撤销记录。交易开关仅控制权益的发放和使用。
 func (s *HGOrderStore) HGMemberships(ctx context.Context, user string) ([]HGMembershipGrant, error) {
-	if !config.IsCommerceDebugTradingEnabled() {
-		return nil, ErrHGPaymentUnavailable
-	}
 	if user == "" {
 		return nil, ErrHGForbidden
 	}

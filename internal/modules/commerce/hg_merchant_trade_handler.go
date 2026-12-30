@@ -76,13 +76,14 @@ func (h *HGHandler) HGSetCart(w http.ResponseWriter, r *http.Request) {
 	resp.SuccessResult(w, r, struct{}{})
 }
 
-// HGMyMemberships 读取本人在隔离模拟渠道产生的权益。
+// HGMyMemberships 只读本人已发放的权益，暂停交易时仍可查询历史记录。
 func (h *HGHandler) HGMyMemberships(w http.ResponseWriter, r *http.Request) {
-	if !h.hgDebugTrading(w, r) {
-		return
-	}
 	actor, ok := hgAuth(w, r)
 	if !ok {
+		return
+	}
+	if h.orders == nil {
+		hgError(w, r, ErrHGPaymentUnavailable)
 		return
 	}
 	ctx, cancel := hgContext(r)
@@ -92,5 +93,6 @@ func (h *HGHandler) HGMyMemberships(w http.ResponseWriter, r *http.Request) {
 		hgError(w, r, err)
 		return
 	}
-	resp.SuccessResult(w, r, items)
+	// 旧协议的 result 带 omitempty，使用接口类型保留空数组，便于客户端区分空态与异常响应。
+	resp.SuccessResult[any](w, r, items)
 }
