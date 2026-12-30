@@ -91,6 +91,7 @@ var hgGatewayModulePaths = []struct {
 	{"im", "/api/v1/im"},
 	{"media", "/api/v1/media"},
 	{"scan", "/api/v1/scan"},
+	{"membership", HGMembershipModuleBasePath},
 	{"ops", OpsModuleBasePath},
 }
 
@@ -125,6 +126,9 @@ func newHGAPIGateway(eval hgGatewayRateEval, config ConfigPackage.HGAPIGatewayCo
 		policy, ok := config.Modules[module.name]
 		// 旧版配置/隔离用例不包含新模块；生产 base 配置必须显式为新模块启用舱壁。
 		if module.name == "scan" && os.Getenv("MLC_SCAN_ENABLED") != "true" {
+			continue
+		}
+		if module.name == "membership" && !ConfigPackage.HGMembershipEnabled() {
 			continue
 		}
 		if !ok && (module.name == "notifications" || module.name == "notification_preferences" || module.name == "notification_admin" || (module.name == "media" && os.Getenv("MLC_MEDIA_S3_ENDPOINT") == "")) {

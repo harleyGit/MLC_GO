@@ -769,7 +769,7 @@ func GetAPIGatewayConfig() (HGAPIGatewayConfig, error) {
 
 	allowedModules := map[string]struct{}{
 		"auth": {}, "profile": {}, "video_upload": {}, "bilibili": {},
-		"video_recommend": {}, "video_interaction": {}, "video_comment": {}, "video_danmaku": {}, "ops": {},
+		"video_recommend": {}, "video_interaction": {}, "video_comment": {}, "video_danmaku": {}, "ops": {}, "membership": {},
 		"notifications": {}, "notification_preferences": {}, "notification_admin": {},
 		"im": {}, "media": {}, "scan": {},
 	}
@@ -793,6 +793,9 @@ func GetAPIGatewayConfig() (HGAPIGatewayConfig, error) {
 		}
 		if module == "scan" && upstreamURL != "" {
 			return cfg, fmt.Errorf("api_gateway.modules.scan 仅允许本进程鉴权和私有下载")
+		}
+		if module == "membership" && upstreamURL != "" {
+			return cfg, fmt.Errorf("api_gateway.modules.membership 仅允许本进程鉴权和处理")
 		}
 		if upstreamURL != "" {
 			parsed, err := url.Parse(upstreamURL)

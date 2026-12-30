@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"MLC_GO/internal/modules/membership/model"
+	"MLC_GO/internal/outbox"
 	hgqueries "MLC_GO/internal/pkg/mysql/queries"
 )
 
@@ -19,12 +20,13 @@ type hgGrowthReader interface {
 
 // HGRepository 使用与用户身份、成长流水和 Outbox 相同的权威 MySQL。
 type HGRepository struct {
-	db *sql.DB // 应用持有的连接池，仓储不负责关闭。
+	db     *sql.DB            // 应用持有的连接池，仓储不负责关闭。
+	outbox *outbox.Repository // 与成长事务同库的领域事件发件箱。
 }
 
-// HGNewRepository 装配成长数据仓储。
-func HGNewRepository(db *sql.DB) *HGRepository {
-	return &HGRepository{db: db}
+// HGNewRepository 装配成长仓储和同库 Outbox，topic 为空时沿用领域事件默认主题。
+func HGNewRepository(db *sql.DB, topic string) *HGRepository {
+	return &HGRepository{db: db, outbox: outbox.NewRepository(db, topic)}
 }
 
 // HGLevels 返回当前完整等级配置，缺行及错误排序作为配置失效处理。

@@ -19,7 +19,7 @@ func TestHGMembershipRepositoryReads(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	ctx := context.Background()
-	repo := HGNewRepository(db)
+	repo := HGNewRepository(db, "")
 
 	mock.ExpectQuery(regexp.QuoteMeta(hgqueries.HGMembershipLevelsSQL)).WillReturnRows(sqlmock.NewRows(
 		[]string{"config_version", "level", "level_name", "minimum_experience"}).
@@ -66,7 +66,7 @@ func TestHGMembershipExperiencePageCursor(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	ctx := context.Background()
-	repo := HGNewRepository(db)
+	repo := HGNewRepository(db, "")
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	columns := []string{"ledger_id", "rule_code", "rule_version", "source_type", "delta", "balance_after", "level_before", "level_after", "occurred_at", "created_at"}
 	rows := sqlmock.NewRows(columns)

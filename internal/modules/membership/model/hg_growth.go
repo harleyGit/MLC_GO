@@ -10,6 +10,16 @@ type HGLevel struct {
 	MinimumEXP uint64 // 进入该等级的最少整数 EXP。
 }
 
+// HGLevelForExperience 从已校验、按门槛递增的完整等级配置计算当前等级。
+func HGLevelForExperience(levels []HGLevel, experience uint64) HGLevel {
+	for index := len(levels) - 1; index > 0; index-- {
+		if experience >= levels[index].MinimumEXP {
+			return levels[index]
+		}
+	}
+	return levels[0]
+}
+
 // HGProfile 是用户的权威成长快照，独立于付费身份和钱包。
 type HGProfile struct {
 	UserID             string // users 表的规范用户标识。

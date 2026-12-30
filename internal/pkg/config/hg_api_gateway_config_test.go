@@ -31,6 +31,25 @@ func TestGetAPIGatewayConfig(t *testing.T) {
 	}
 }
 
+func TestGetAPIGatewayConfigAcceptsMembershipPolicy(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	t.Setenv("API_GATEWAY_TRUSTED_PROXY_CIDRS", "")
+	viper.Set("api_gateway.enabled", true)
+	viper.Set("api_gateway.max_url_bytes", 8192)
+	viper.Set("api_gateway.supported_versions", []string{"v1"})
+	for _, module := range []string{"auth", "profile", "video_upload", "bilibili", "video_recommend", "video_interaction", "video_comment", "video_danmaku", "ops", "im", "membership"} {
+		viper.Set("api_gateway.modules."+module+".capacity", 10)
+		viper.Set("api_gateway.modules."+module+".refill_per_second", 2)
+		viper.Set("api_gateway.modules."+module+".max_body_bytes", 16384)
+		viper.Set("api_gateway.modules."+module+".max_in_flight", 10)
+	}
+	cfg, err := GetAPIGatewayConfig()
+	if err != nil || len(cfg.Modules) != 11 || cfg.Modules["membership"].MaxBodyBytes != 16384 {
+		t.Fatalf("会员网关策略未正确加载: %v", err)
+	}
+}
+
 func TestGetAPIGatewayConfigAcceptsIMPolicy(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)

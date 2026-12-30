@@ -47,7 +47,7 @@
 | --- | --- | --- | --- |
 | 01 | 工程清点、接口及事件契约、基线 | 核对 Go／Web 调用链、迁移、权限、消息、缓存及测试入口 | 通过 |
 | 02 | 成长数据模型、迁移、种子和仓储 | 独立 MySQL 执行增量、回退及再应用，核对 LV0～LV6 数据、唯一约束和索引 | 通过 |
-| 03 | 成长引擎、签到、个人读接口 | 阈值边界、并发 100 签到、重复 100 事件、事务回滚、流水分页 | 待执行 |
+| 03 | 成长引擎、签到、个人读接口 | 阈值边界、并发 100 签到、重复 100 事件、事务回滚、流水分页 | 通过 |
 | 04 | 注册/业务成长事件及退款补偿 | 真注册 LV0，服务端业务事实校验，每日/终身上限，退款补偿，消费重启 | 待执行 |
 | 05 | 付费套餐、虚拟订单履约和订阅 | 支付重复 100 次、并行续费、升级/过期、原路退款和履约补偿 | 待执行 |
 | 06 | 会员折扣、领券、运费券及核销 | 到期瞬间用权校验、报价变化、核销并发、失败回滚和退款撤销 | 待执行 |
@@ -69,4 +69,12 @@
 - `000133` 增加七个成长表，含当前等级配置指针、版本化等级及规则、用户快照、EXP 流水、日计数和消费 Inbox。LV0～LV6 的七个门槛及 12 条规则已入种子。未启用运营活动奖励，也未在迁移中更新 `users`。
 - MySQL 8.4.0 独立实例实际应用 `000133`、回退后确认七张表均已移除、重新应用成功。合成数据事务中重复业务幂等键写入 0 行，回滚后剩余 0 行。
 - EXPLAIN 初次选择去重索引并排序。给固定查询指定 `idx_membership_exp_user_page` 后，MySQL 使用 `range` 和 `Using index condition`，无 filesort。该结果来自小量合成数据，亿级规模等待 Phase 10–11 验收。
-- `go test -tags production ./internal/modules/membership/... ./migrations ./internal/pkg/mysql/queries -count=1` 通过，覆盖等级配置缺行、版本排序、历史用户 LV0、停用规则、倒序分页和负数流水。尚未注册运行时路由。
+- `go test -tags production ./internal/modules/membership/... ./migrations ./internal/pkg/mysql/queries -count=1` 通过，覆盖等级配置缺行、版本排序、历史用户 LV0、停用规则、倒序分页和负数流水。此阶段尚未注册运行时路由。
+
+## Phase 03 成长事务、签到与本人查询
+
+- `GET /api/v1/membership/levels`、`GET /me/profile`、`POST /me/checkin`、`GET /me/experience/ledgers` 已实装。接口经过公共签名、JWT 和网关限流，签到只接受空请求或空对象。本人流水固定最多 20 条，带 `next_cursor`。数值字段按文档使用可安全解析的十进制字符串。
+- `SERVER_ENV=debug` 且 `MLC_MEMBERSHIP_ENABLED=true` 时挂载，依赖 `000133` 和启用的 API Gateway。网关策略位于 `config/base/app.yaml`，会员未开启时跳过该策略。`MLC_MEMBERSHIP_TIME_ZONE` 默认 `Asia/Shanghai`。关闭会员开关可移除对外入口。已有数据须保留。
+- 用户行锁下，权威档案、日计数、成长流水、Inbox 和 `membership.experience.changed` Outbox 同一事务。事件使用 `EventEnvelope` v1，含用户 ID、成长版本、变更前后等级和整数 EXP。此阶段在 MySQL 验证持久化，Kafka 投递与消费恢复进入后续阶段。
+- MySQL 隔离用例使用 24 个连接上限，100 路并发签到及 100 路重复成长事件分别耗时约 87 ms、77 ms，均仅发放一次。达到 100 EXP 自动升至 LV1，换 EventID 重放同业务仍只发一次。同一事件 ID 改绑业务键被拒绝。故障注入令 Outbox 插入违反长度约束，快照、流水、计数及 Inbox 全部回滚，恢复后原签到成功。
+- 签名和 JWT 通过实际路由组及根路由同款 `StripPrefix` 测试，数据库查询和 Redis 会话在该路由测试使用夹具。四个入口未登录返回 401，伪造身份头不能覆盖 JWT 用户。会员、路由、配置及响应包 race，定向 vet、生产标签入口构建和历史错误码兼容检查通过。

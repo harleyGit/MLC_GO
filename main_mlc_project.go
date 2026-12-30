@@ -18,6 +18,7 @@ import (
 	IMModulePackage "MLC_GO/internal/modules/im/module"
 	"MLC_GO/internal/modules/mallcny"
 	MediaModulePackage "MLC_GO/internal/modules/media"
+	MembershipModulePackage "MLC_GO/internal/modules/membership/module"
 	NotificationPackage "MLC_GO/internal/modules/notification"
 	NotificationModulePackage "MLC_GO/internal/modules/notification/module"
 	NotificationSendPackage "MLC_GO/internal/modules/notification/send"
@@ -535,6 +536,14 @@ func buildMLCApplication(hgCommerceAdapters ...commerce.HGFormalCheckoutConfig) 
 	}
 	if len(imKafkaConfig.Business.Topics) == 0 {
 		return nil, fmt.Errorf("IM 业务事件 topic 不能为空")
+	}
+	if ConfigPackage.HGMembershipEnabled() {
+		if !gatewayConfig.Enabled {
+			return nil, errors.New("平台会员需要启用 API Gateway 限流")
+		}
+		if err := MembershipModulePackage.HGRegister(sqlManager.GetSQLDB(), imKafkaConfig.Business.Topics[0]); err != nil {
+			return nil, fmt.Errorf("平台会员装配失败: %w", err)
+		}
 	}
 	notificationKafkaEnabled := imKafkaConfig.Business.Consumers.NotificationSend.Enabled
 	notificationService := NotificationModulePackage.HGRegisterModules(
@@ -1110,6 +1119,9 @@ func collectRouteCatalogs() []HGMiddlewareGroupPackage.HGRouteCatalogItem {
 	items = append(items, HGMiddlewareGroupPackage.HGRechargeRouteCatalog()...)
 	items = append(items, HGMiddlewareGroupPackage.HGMallRouteCatalog()...)
 	items = append(items, HGMiddlewareGroupPackage.HGCommerceRouteCatalog()...)
+	if ConfigPackage.HGMembershipEnabled() {
+		items = append(items, HGMiddlewareGroupPackage.HGMembershipRouteCatalog()...)
+	}
 	// 收集 video_upload 模块路由清单
 	items = append(items, HGMiddlewareGroupPackage.VideoUploadRouteCatalog()...)
 	if MediaModulePackage.HGConfigured() {
