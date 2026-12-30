@@ -20,6 +20,9 @@ const (
 	HGPaymentSummarySQL     = hgSimPaymentColumns + `,o.title,o.quantity,s.refunded_minor,s.after_sale_status` + hgSimPaymentSource
 	HGSimChallengeInsertSQL = `INSERT INTO commerce_sim_payment_challenge(challenge_id,payment_id,user_id,session_digest,card_id,amount_minor,currency,order_version,pin_version,expires_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?)`
+	// 持有订单锁后，按 (payment_id,expires_at) 仅失效本人两分钟内仍活跃的原授权，不更改消费事实。
+	HGPaymentExpireChallengesSQL = `UPDATE commerce_sim_payment_challenge SET expires_at=UTC_TIMESTAMP(3)
+		WHERE payment_id=? AND user_id=? AND expires_at>UTC_TIMESTAMP(3) AND used_at IS NULL`
 	HGSimChallengeReadSQL = `SELECT session_digest,card_id,amount_minor,currency,order_version,pin_version,expires_at,used_at
 		FROM commerce_sim_payment_challenge WHERE challenge_id=? AND payment_id=? AND user_id=?`
 	HGSimChallengeLockSQL    = HGSimChallengeReadSQL + ` FOR UPDATE`

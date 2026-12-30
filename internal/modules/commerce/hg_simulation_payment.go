@@ -126,6 +126,9 @@ func (s *HGSimTradeStore) hgSimAttemptView(ctx context.Context, buyer, payment, 
 
 // hgConfirmSimPayment 在执行 KDF 前读取已有尝试；同尝试不会重复验证或推进失败计数。
 func (s *HGSimTradeStore) hgConfirmSimPayment(ctx context.Context, actor hgSimActor, input hgSimConfirmInput) (hgSimPaymentView, error) {
+	if input.Channel != "" && input.Channel != payment.HGMLCCard {
+		return hgSimPaymentView{}, hgerrors.New(hgerrors.HGPaymentChannelUnavailable)
+	}
 	if !hgID(input.PaymentID) || !hgID(input.CardID) || !hgID(input.AttemptID) || len(input.ChallengeID) != 64 || !hgID(input.ChallengeID) {
 		return hgSimPaymentView{}, hgerrors.New(hgerrors.HGCommonInvalidParam)
 	}

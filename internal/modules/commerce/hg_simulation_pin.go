@@ -11,6 +11,7 @@ import (
 	"errors"
 	"time"
 
+	"MLC_GO/internal/modules/commerce/payment"
 	"MLC_GO/internal/modules/iam"
 	"MLC_GO/internal/modules/trade"
 	q "MLC_GO/internal/pkg/mysql/queries"
@@ -240,6 +241,7 @@ func (target hgSimPaymentTarget) hgPayable() error {
 
 type hgSimChallenge struct {
 	session                  []byte       // 当前会话 ID 摘要。
+	channel, attempt         string       // 本次确认的渠道和尝试号，用于复核签发时绑定的请求。
 	card                     string       // 挑战绑定的本人卡 ID。
 	amount                   int64        // 挑战绑定的模拟人民币分。
 	currency                 string       // 挑战绑定的 CNY。
@@ -253,12 +255,22 @@ func hgSimSessionDigest(session string) []byte {
 	return digest[:]
 }
 
+// hgPaymentBinding 让新授权只能用于发起时的会话、方式和尝试号。旧端签发时没有渠道字段。
+func hgPaymentBinding(session, channel, attempt string) []byte {
+	if channel == "" {
+		return hgSimSessionDigest(session)
+	}
+	digest := hgSimHash("cashier.v1", session, channel, attempt)
+	return digest[:]
+}
+
 func hgSimReadChallenge(ctx context.Context, db hgTemplateQuerier, actor hgSimActor, request hgSimConfirmInput, lock bool) (hgSimChallenge, error) {
 	query := q.HGSimChallengeReadSQL
 	if lock {
 		query = q.HGSimChallengeLockSQL
 	}
 	var challenge hgSimChallenge
+	challenge.channel, challenge.attempt = request.Channel, request.AttemptID
 	err := db.QueryRowContext(ctx, query, request.ChallengeID, request.PaymentID, actor.user).Scan(
 		&challenge.session, &challenge.card, &challenge.amount, &challenge.currency, &challenge.orderVersion,
 		&challenge.pinVersion, &challenge.expires, &challenge.used,
@@ -270,7 +282,7 @@ func hgSimReadChallenge(ctx context.Context, db hgTemplateQuerier, actor hgSimAc
 }
 
 func (c hgSimChallenge) hgValidate(actor hgSimActor, cardID string, payment hgSimPaymentTarget, pin hgSimPINCredential) error {
-	if actor.session == "" || subtle.ConstantTimeCompare(c.session, hgSimSessionDigest(actor.session)) != 1 ||
+	if actor.session == "" || subtle.ConstantTimeCompare(c.session, hgPaymentBinding(actor.session, c.channel, c.attempt)) != 1 ||
 		c.card != cardID || payment.amount != c.amount || payment.currency != c.currency ||
 		payment.orderVersion != c.orderVersion || pin.version != c.pinVersion || c.used.Valid ||
 		!c.expires.After(payment.now) {
@@ -282,6 +294,8 @@ func (c hgSimChallenge) hgValidate(actor hgSimActor, cardID string, payment hgSi
 type hgSimChallengeInput struct {
 	PaymentID string `json:"paymentId"` // 本人待支付虚拟卡付款 ID。
 	CardID    string `json:"cardId"`    // 本人的当前有效模拟卡 ID。
+	Channel   string `json:"channel"`   // 新端显式传 MLC_BANK_CARD，外部渠道不可索取 PIN。
+	AttemptID string `json:"attemptId"` // 新端在签发前生成，与确认请求保持一致。
 }
 
 type hgSimChallengeView struct {
@@ -295,8 +309,11 @@ type hgSimChallengeView struct {
 }
 
 func (s *HGSimTradeStore) hgCreateSimChallenge(ctx context.Context, actor hgSimActor, input hgSimChallengeInput) (hgSimChallengeView, error) {
-	if !s.acceptNew || s.pin == nil || !s.channels.HGAllowsCard() {
+	if !s.acceptNew || s.pin == nil || !s.channels.HGAllowsCard() || input.Channel != "" && input.Channel != payment.HGMLCCard {
 		return hgSimChallengeView{}, hgerrors.New(hgerrors.HGPaymentChannelUnavailable)
+	}
+	if (input.Channel == "") != (input.AttemptID == "") || input.Channel != "" && !hgID(input.AttemptID) {
+		return hgSimChallengeView{}, hgerrors.New(hgerrors.HGCommonInvalidParam)
 	}
 	if actor.session == "" || !hgID(input.PaymentID) || !hgID(input.CardID) {
 		return hgSimChallengeView{}, hgerrors.New(hgerrors.HGCommonInvalidParam)
@@ -336,15 +353,67 @@ func (s *HGSimTradeStore) hgCreateSimChallenge(ctx context.Context, actor hgSimA
 	if target.expires.Before(expiry) {
 		expiry = target.expires
 	}
-	id := hex.EncodeToString(token)
-	if _, err = s.db.ExecContext(ctx, q.HGSimChallengeInsertSQL, id, input.PaymentID, actor.user, hgSimSessionDigest(actor.session),
-		card.ID, target.amount, target.currency, target.orderVersion, credential.version, expiry); err != nil {
+	view := hgSimChallengeView{hex.EncodeToString(token), target.order, card.Last4, target.amount, target.currency, expiry, target.now}
+	err = s.hgTransact(ctx, func(tx *sql.Tx) error {
+		// 与扣款及取消共用订单锁；授权尚未发往第三方，重新授权只需使旧 PIN 挑战失效。
+		row, lockErr := hgSimLockOrder(ctx, tx, actor.user, target.order)
+		if lockErr != nil {
+			return lockErr
+		}
+		if row.PaymentID != input.PaymentID || row.Version != target.orderVersion || row.paymentStatus != 1 ||
+			row.AmountMinor != target.amount || row.Currency != target.currency || !row.ServerNow.Before(expiry) {
+			return hgerrors.New(hgerrors.HGPaymentChallengeInvalid)
+		}
+		view.ServerNow = row.ServerNow
+		return hgSavePaymentChallenge(ctx, tx, actor, input, target, credential.version, &view)
+	})
+	if err != nil {
 		return hgSimChallengeView{}, err
 	}
-	return hgSimChallengeView{id, target.order, card.Last4, target.amount, target.currency, expiry, target.now}, nil
+	return view, nil
+}
+
+// hgSavePaymentChallenge 在同一订单锁下复用首次授权，禁止重试延长有效期。幂等摘要不包含密码。
+func hgSavePaymentChallenge(ctx context.Context, tx *sql.Tx, actor hgSimActor, input hgSimChallengeInput, target hgSimPaymentTarget, pinVersion uint64, view *hgSimChallengeView) error {
+	command := hgSimCommand{actor: actor.user, operation: "payment.authorize", key: input.AttemptID,
+		hash: hgSimHash(input.PaymentID, input.Channel, input.CardID)}
+	if input.AttemptID != "" {
+		id, exists, err := hgSimReplayCommand(ctx, tx, command)
+		if err != nil {
+			if hgerrors.Resolve(err).Code == hgerrors.HGCommonIdempotencyConflict {
+				return hgerrors.New(hgerrors.HGPaymentIdempotencyConflict)
+			}
+			return err
+		}
+		if exists {
+			challenge, err := hgSimReadChallenge(ctx, tx, actor, hgSimConfirmInput{
+				PaymentID: input.PaymentID, ChallengeID: id, Channel: input.Channel, AttemptID: input.AttemptID,
+			}, true)
+			if err != nil {
+				return err
+			}
+			target.now = view.ServerNow
+			if err = challenge.hgValidate(actor, input.CardID, target, hgSimPINCredential{version: pinVersion}); err != nil {
+				return err
+			}
+			view.ID, view.ExpiresAt = id, challenge.expires
+			return nil
+		}
+		if err = hgSimSaveCommand(ctx, tx, command, view.ID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, q.HGPaymentExpireChallengesSQL, input.PaymentID, actor.user); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, q.HGSimChallengeInsertSQL, view.ID, input.PaymentID, actor.user,
+		hgPaymentBinding(actor.session, input.Channel, input.AttemptID), input.CardID, target.amount,
+		target.currency, target.orderVersion, pinVersion, view.ExpiresAt)
+	return err
 }
 
 type hgSimConfirmInput struct {
+	Channel     string `json:"channel"`     // 必须与签发请求匹配；旧卡客户端可不传。
 	PaymentID   string `json:"paymentId"`   // 本人订单支付 ID。
 	CardID      string `json:"cardId"`      // 挑战绑定的卡标识。
 	ChallengeID string `json:"challengeId"` // 一次性挑战 ID，只在本次提交使用。

@@ -129,6 +129,10 @@ func (h *HGHandler) HGSimIssueChallenge(w http.ResponseWriter, r *http.Request) 
 	if !ok || !hgDecodeLimit(w, r, &input, 2<<10) {
 		return
 	}
+	if key := r.Header.Get("Idempotency-Key"); key != "" && key != input.AttemptID {
+		hgError(w, r, ErrHGInvalid)
+		return
+	}
 	ctx, cancel := hgContext(r)
 	defer cancel()
 	challenge, err := h.simulation.hgCreateSimChallenge(ctx, actor, input)
