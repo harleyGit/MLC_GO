@@ -117,18 +117,24 @@ func (s *HGSimTradeStore) hgTransactOnce(ctx context.Context, operation func(*sq
 	return false, tx.Commit()
 }
 
-// HGConfigureMembershipGrowth 装配同库成长写入器，关闭会员时保持旧订单行为。
-func (s *HGSimTradeStore) HGConfigureMembershipGrowth(enabled bool) {
-	s.membershipGrowth = enabled
-	if enabled {
-		s.membershipGrowthRepo = hgmemberrepo.HGNewRepository(s.db, "")
-		s.membershipZone = time.FixedZone("Asia/Shanghai", 8*3600)
-		if zone, err := config.HGMembershipZone(); err == nil {
-			s.membershipZone = zone
-		}
-	} else {
-		s.membershipGrowthRepo, s.membershipZone = nil, nil
+// HGConfigureMembershipGrowth 装配同库成长写入器；迁移或业务时区不完整时启动失败，避免运行期回滚交易。
+func (s *HGSimTradeStore) HGConfigureMembershipGrowth(enabled bool, topic string) error {
+	s.membershipGrowth = false
+	s.membershipGrowthRepo, s.membershipZone = nil, nil
+	if !enabled {
+		return nil
 	}
+	zone, err := config.HGMembershipZone()
+	if err != nil {
+		return err
+	}
+	if err := hgmemberrepo.HGCheckSchemaVersion(context.Background(), s.db); err != nil {
+		return err
+	}
+	s.membershipZone = zone
+	s.membershipGrowthRepo = hgmemberrepo.HGNewRepository(s.db, topic)
+	s.membershipGrowth = true
+	return nil
 }
 
 // hgSimCommand 只绑定持久化的非敏感语义，不接收 PIN、OTP 或含密码的 DTO。

@@ -2,6 +2,7 @@ package membership
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -58,7 +59,10 @@ func (c *HGGrowthConsumer) Handle(ctx context.Context, envelope events.EventEnve
 	} else {
 		err = c.hgSyncOrderGrowth(call, envelope)
 	}
-	if errors.Is(err, repository.HGErrReplayConflict) {
+	if errors.Is(err, repository.HGErrReplayConflict) || errors.Is(err, repository.HGErrUserNotFound) ||
+		errors.Is(err, repository.HGErrRuleNotFound) || errors.Is(err, repository.HGErrOrderGrowthMismatch) ||
+		errors.Is(err, sql.ErrNoRows) {
+		// 用户已注销、规则不存在或事实与权威状态冲突无法原地重试，写 DLQ 后推进位点，避免卡死分区。
 		return hgkafka.HGNewTerminalError(err)
 	}
 	return err
@@ -97,16 +101,7 @@ func hgGrowthIdentity(envelope events.EventEnvelope, userID string, meta events.
 		userID != "" && userID == strings.TrimSpace(userID) && utf8.RuneCountInString(userID) <= 255
 }
 
-// hgQualifiedGrowthSource 限定已接入的非交易生产入口，订单通过累计净额事实单独处理。
+// hgQualifiedGrowthSource 只放行已实现权威生产者校验的规则，未接权威事实的规则一律拒绝进入发奖。
 func hgQualifiedGrowthSource(event membershipevents.HGGrowthQualified) bool {
-	switch event.RuleCode {
-	case "daily_login":
-		return event.SourceType == "LOGIN"
-	case "profile_complete":
-		return event.SourceType == "PROFILE"
-	case "video_like", "video_publish":
-		return event.SourceType == "VIDEO"
-	default:
-		return false
-	}
+	return event.RuleCode == "video_like" && event.SourceType == "VIDEO"
 }

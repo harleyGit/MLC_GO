@@ -442,11 +442,17 @@ func (s *HGAuthService) LoginV2(ctx context.Context, phone, code string) (*UserD
 
 	user, _ := s.users.GetByPhone(ctx, phone)
 	if user == nil {
-		user = &UserModelsPackage.HGUserModel{Phone: UtilsPackage.StrPtrToNullStr(&phone)}
-		s.users.Insert(ctx, user)
+		userID := UtilsPackage.GenerateUserID()
+		user = &UserModelsPackage.HGUserModel{Phone: UtilsPackage.StrPtrToNullStr(&phone), UserID: UtilsPackage.StrPtrToNullStr(&userID)}
+		if err := s.users.Insert(ctx, user); err != nil {
+			return nil, err
+		}
+	}
+	if !user.UserID.Valid || user.UserID.String == "" {
+		return nil, errors.New("用户业务标识缺失")
 	}
 
-	tokenPair, err := GenerateTokens(ctx, s.rdb, *UtilsPackage.NullStrToPtr(user.UserID), "", "user")
+	tokenPair, err := GenerateTokens(ctx, s.rdb, user.UserID.String, "", "user")
 	if err != nil {
 		return nil, fmt.Errorf("生成 token 失败: %w", err)
 	}
@@ -474,8 +480,10 @@ func (s *HGAuthService) Login(ctx context.Context, d *UserDtoPackage.LoginDTO) (
 	if err != nil {
 		// 用户不存在 -> 注册
 		phone := d.Phone
+		userID := UtilsPackage.GenerateUserID()
 		user = &UserModelsPackage.HGUserModel{
-			Phone: UtilsPackage.StrPtrToNullStr(&phone),
+			Phone:  UtilsPackage.StrPtrToNullStr(&phone),
+			UserID: UtilsPackage.StrPtrToNullStr(&userID),
 		}
 		if err := s.users.Insert(ctx, user); err != nil {
 			return nil, err

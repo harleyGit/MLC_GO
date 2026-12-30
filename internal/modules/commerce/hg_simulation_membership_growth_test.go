@@ -50,7 +50,9 @@ func TestHGSimMembershipOrderGrowthMySQL(t *testing.T) {
 	}
 	topic := "mlc-membership-p04"
 	store.outbox = outbox.NewRepository(db, topic)
-	store.HGConfigureMembershipGrowth(true)
+	if err := store.HGConfigureMembershipGrowth(true, topic); err != nil {
+		t.Fatal(err)
+	}
 	redisClient := redis.NewClient(&redis.Options{Addr: os.Getenv("MLC_COMMERCE_TEST_REDIS_ADDR"), DB: 9})
 	t.Cleanup(func() { _ = redisClient.Close() })
 	store.pin = &hgSimPINSecurity{pepper: bytes.Repeat([]byte{8}, 32), redis: redisClient, limit: semaphore.NewWeighted(4)}
@@ -165,6 +167,48 @@ func TestHGSimMembershipOrderGrowthMySQL(t *testing.T) {
 	}
 	if afterReplay, err := repo.HGProfile(ctx, buyer); err != nil || afterReplay.Experience != afterRefund.Experience {
 		t.Fatalf("同成长事件 100 次重投改变了 EXP：%+v %v", afterReplay, err)
+	}
+
+	// P0 回归：同一买家全额退款后再次下单并确认收货第二笔，必须独立入账而不再触发 Inbox 冲突。
+	order2 := hgSimFixtureOrder(t, ctx, store, buyer, product, sku)
+	card2, err := store.HGSimCard(ctx, buyer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor2 := hgSimActor{user: buyer, session: util.GenerateBusinessID("SIMSESSION")}
+	input2, _ := hgSimFixturePayment(t, ctx, store, actor2, order2, card2, "314159")
+	if view2, err := store.hgConfirmSimPayment(ctx, actor2, input2); err != nil || view2.Status != trade.HGSimPaid {
+		t.Fatalf("第二笔订单支付失败：%v", err)
+	}
+	if _, err := store.hgSimFulfill(ctx, seller, "pack", hgSimFulfillmentInput{ShopID: shop, OrderID: order2.OrderID,
+		Version: hgSimOrderMust(t, ctx, store, buyer, order2.OrderID).Version, RequestID: util.GenerateBusinessID("SIMFULREQ")}); err != nil {
+		t.Fatal(err)
+	}
+	p2 := hgSimFulfillmentInput{ShopID: shop, OrderID: order2.OrderID, Version: hgSimOrderMust(t, ctx, store, buyer, order2.OrderID).Version,
+		RequestID: util.GenerateBusinessID("SIMFULREQ"), PickupAddressID: sellerAddress,
+		WindowStart: time.Now().Add(time.Hour), WindowEnd: time.Now().Add(2 * time.Hour)}
+	picked2, err := store.hgSimFulfill(ctx, seller, "pickup", p2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.hgSimRunPickup(ctx, picked2.ShipmentID); err != nil {
+		t.Fatal(err)
+	}
+	item2, err := hgSimReadShipment(ctx, db, picked2.ShipmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []trade.HGTradeState{trade.HGSimCarrierAccepted, trade.HGSimInTransit, trade.HGSimDelivered} {
+		if err := store.hgSimRecordTracking(ctx, "carrier:fixture", hgSimTrackingEvent{ID: util.GenerateBusinessID("SIMTRACK"),
+			ShipmentID: item2.id, Carrier: item2.carrier, Waybill: item2.waybill, State: state, OccurredAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.hgSimConfirmReceipt(ctx, buyer, order2.OrderID, hgSimOrderMust(t, ctx, store, buyer, order2.OrderID).Version, false); err != nil {
+		t.Fatalf("同一买家第二笔确认收货失败：%v", err)
+	}
+	if afterSecond, err := repo.HGProfile(ctx, buyer); err != nil || afterSecond.Experience != uint64(order2.AmountMinor/1000) {
+		t.Fatalf("第二笔订单收货成长入账错误：%+v %v", afterSecond, err)
 	}
 }
 

@@ -151,3 +151,34 @@ func TestHGMembershipStreakMySQL(t *testing.T) {
 		t.Fatalf("第七天回滚后重试失败：%+v", recovered)
 	}
 }
+
+func TestHGStreakTasksDoNotReportFutureDayEarly(t *testing.T) {
+	db, ctx := hgIsolatedMemberDB(t)
+	repo := HGNewRepository(db, hgTestMembershipTopic)
+	zone, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := hgNewMemberFixture(t, ctx, db)
+	// 签到六天后处于第 7 天早晨（尚未签到），进度必须仍是 6 且未完成今天。
+	for day := 1; day <= 6; day++ {
+		label := time.Date(2025, 5, day, 10, 0, 0, 0, zone).Format(time.DateTime)
+		hgCheckInAt(t, ctx, db, repo, user, label, zone)
+	}
+	hgSetSessionClock(t, ctx, db, "2025-05-07 08:00:00", zone)
+	tasks, err := repo.HGTasks(ctx, user, zone)
+	if err != nil || len(tasks) != 2 {
+		t.Fatalf("任务读取失败：%+v %v", tasks, err)
+	}
+	if tasks[1].Current != 6 || tasks[1].CompletedToday || tasks[1].EarnedEXP != 0 {
+		t.Fatalf("第七天签到前误报进度：%+v", tasks[1])
+	}
+	seventh := hgCheckInAt(t, ctx, db, repo, user, "2025-05-07 09:00:00", zone)
+	if seventh.StreakDelta != 20 {
+		t.Fatalf("第七天签到未发周期奖励：%+v", seventh)
+	}
+	tasks, err = repo.HGTasks(ctx, user, zone)
+	if err != nil || tasks[1].Current != 7 || !tasks[1].CompletedToday || tasks[1].EarnedEXP != 20 {
+		t.Fatalf("第七天签到后任务状态错误：%+v %v", tasks[1], err)
+	}
+}

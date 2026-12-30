@@ -143,7 +143,7 @@ func (s *HGSimTradeStore) hgSimCommitRefund(ctx context.Context, tx *sql.Tx, row
 	}
 	if s.membershipGrowth {
 		refunded := row.RefundedMinor + sale.Amount
-		return memberrepo.HGRecordOrderRefundTx(ctx, tx, s.outbox, s.membershipGrowthRepo, hgevent.HGOrderGrowthChanged{
+		return memberrepo.HGRecordOrderRefundTx(ctx, tx, s.outbox, s.membershipGrowthRepo, s.membershipZone, hgevent.HGOrderGrowthChanged{
 			UserID: row.owner, OrderID: row.OrderID, OrderVersion: row.Version + 1, OccurredAt: row.ServerNow,
 			NetCent: uint64(row.AmountMinor - refunded), RefundID: refundID,
 		})

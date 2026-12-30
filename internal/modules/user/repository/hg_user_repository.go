@@ -12,6 +12,7 @@ import (
 	UserDtoPackage "MLC_GO/internal/modules/user/dto"
 	UserModelsPackage "MLC_GO/internal/modules/user/model"
 	SQLQueriesPackage "MLC_GO/internal/pkg/mysql/queries"
+	UtilsPackage "MLC_GO/internal/pkg/utils"
 	RepositoryPackage "MLC_GO/internal/repository"
 	"context"
 	"database/sql"
@@ -59,7 +60,7 @@ func (r *UserRepo) Insert(ctx context.Context, u *UserModelsPackage.HGUserModel)
 	var hgTx *sql.Tx
 	if r.hgRegistrationHook != nil {
 		if !u.UserID.Valid || u.UserID.String == "" {
-			return errors.New("注册后置写入需要有效的业务用户 ID")
+			u.UserID = sql.NullString{String: UtilsPackage.GenerateUserID(), Valid: true}
 		}
 		var hgErr error
 		hgTx, hgErr = r.BeginTx(queryCtx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})

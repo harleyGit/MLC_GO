@@ -2,6 +2,7 @@ package membership
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -59,8 +60,8 @@ func hgQualifiedEnvelope(t *testing.T, event membershipevents.HGGrowthQualified)
 func hgValidQualified() membershipevents.HGGrowthQualified {
 	return membershipevents.HGGrowthQualified{
 		EventMeta: events.EventMeta{Version: events.EventVersionV1, SourceService: events.SourceServiceMLC, Timestamp: time.Now().UnixMilli()},
-		UserID:    "HGUSR_01JZ4M9T5P4P4CH7B4Y4QXAK8B", RuleCode: "daily_login", SourceType: "LOGIN",
-		SourceID: "login-2026-12-30", OccurredAt: time.Date(2026, 12, 30, 1, 2, 3, 0, time.UTC),
+		UserID:    "HGUSR_01JZ4M9T5P4P4CH7B4Y4QXAK8B", RuleCode: "video_like", SourceType: "VIDEO",
+		SourceID: "video-2026-12-30", OccurredAt: time.Date(2026, 12, 30, 1, 2, 3, 0, time.UTC),
 	}
 }
 
@@ -69,23 +70,37 @@ func TestHGGrowthConsumerGrantsQualifiedSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cases := []struct{ rule, source string }{
-		{"daily_login", "LOGIN"}, {"profile_complete", "PROFILE"}, {"video_like", "VIDEO"}, {"video_publish", "VIDEO"},
+	store := &hgGrowthStoreStub{}
+	event := hgValidQualified()
+	envelope := hgQualifiedEnvelope(t, event)
+	if err := HGNewGrowthConsumer(store, zone).Handle(context.Background(), envelope); err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.rule, func(t *testing.T) {
-			store := &hgGrowthStoreStub{}
-			event := hgValidQualified()
-			event.RuleCode, event.SourceType = tc.rule, tc.source
-			envelope := hgQualifiedEnvelope(t, event)
-			if err := HGNewGrowthConsumer(store, zone).Handle(context.Background(), envelope); err != nil {
-				t.Fatal(err)
-			}
-			if len(store.calls) != 1 || store.calls[0].fact.RuleCode != tc.rule || store.calls[0].fact.SourceType != tc.source ||
-				store.calls[0].fact.EventID != envelope.EventID || store.calls[0].fact.SpendCent != 0 || store.calls[0].zone != zone {
-				t.Fatalf("错误的发放参数: %+v", store.calls)
-			}
-		})
+	if len(store.calls) != 1 || store.calls[0].fact.RuleCode != "video_like" || store.calls[0].fact.SourceType != "VIDEO" ||
+		store.calls[0].fact.EventID != envelope.EventID || store.calls[0].fact.SpendCent != 0 || store.calls[0].zone != zone {
+		t.Fatalf("错误的发放参数: %+v", store.calls)
+	}
+}
+
+func TestHGGrowthConsumerTerminatesMissingUserAndRule(t *testing.T) {
+	zone := time.UTC
+	for _, err := range []error{repository.HGErrUserNotFound, repository.HGErrRuleNotFound, repository.HGErrOrderGrowthMismatch, sql.ErrNoRows} {
+		store := &hgGrowthStoreStub{errs: []error{err}}
+		got := HGNewGrowthConsumer(store, zone).Handle(context.Background(), hgQualifiedEnvelope(t, hgValidQualified()))
+		if !hgkafka.HGIsTerminalError(got) {
+			t.Fatalf("不存在用户或规则异常必须终止重试并进入死信：%v", got)
+		}
+	}
+}
+
+func TestHGGrowthConsumerRejectsUnimplementedSources(t *testing.T) {
+	for _, rule := range []string{"daily_login", "profile_complete", "video_publish", "identity_verified", "video_watch"} {
+		event := hgValidQualified()
+		event.RuleCode, event.SourceType = rule, "VIDEO"
+		err := HGNewGrowthConsumer(&hgGrowthStoreStub{}, time.UTC).Handle(context.Background(), hgQualifiedEnvelope(t, event))
+		if !hgkafka.HGIsTerminalError(err) {
+			t.Fatalf("未接入权威生产者的规则不得发奖：rule=%s err=%v", rule, err)
+		}
 	}
 }
 
@@ -110,7 +125,13 @@ func TestHGGrowthConsumerRejectsUntrustedQualifiedFacts(t *testing.T) {
 		{"mismatched rule source", func(e *events.EventEnvelope) {
 			var v membershipevents.HGGrowthQualified
 			_ = json.Unmarshal(e.Payload, &v)
-			v.RuleCode = "video_like"
+			v.RuleCode, v.SourceType = "video_like", "LOGIN"
+			*e = hgQualifiedEnvelope(t, v)
+		}},
+		{"unimplemented daily_login rejected", func(e *events.EventEnvelope) {
+			var v membershipevents.HGGrowthQualified
+			_ = json.Unmarshal(e.Payload, &v)
+			v.RuleCode, v.SourceType = "daily_login", "LOGIN"
 			*e = hgQualifiedEnvelope(t, v)
 		}},
 		{"non zero spend on fixed rule", func(e *events.EventEnvelope) {

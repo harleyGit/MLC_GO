@@ -88,7 +88,7 @@ func TestHGMembershipTasksRouteGuardAndView(t *testing.T) {
 	now := time.Date(2025, 3, 8, 1, 0, 0, 0, time.UTC)
 	mock.ExpectQuery(q.HGMembershipTasksNowSQL).WithArgs("trusted-user").WillReturnRows(
 		sqlmock.NewRows([]string{"user_id", "now"}).AddRow("trusted-user", now))
-	mock.ExpectQuery(q.HGMembershipCheckInDaysSQL).WithArgs("trusted-user", "2025-03-02", "2025-03-09").WillReturnRows(
+	mock.ExpectQuery(q.HGMembershipCheckInDaysSQL).WithArgs("trusted-user", "2025-03-02", "2025-03-08").WillReturnRows(
 		sqlmock.NewRows([]string{"business_date", "checkin_cycle_days"}).
 			AddRow(time.Date(2025, 3, 8, 0, 0, 0, 0, time.UTC), 3).
 			AddRow(time.Date(2025, 3, 7, 0, 0, 0, 0, time.UTC), 2).
@@ -100,6 +100,8 @@ func TestHGMembershipTasksRouteGuardAndView(t *testing.T) {
 		sqlmock.NewRows([]string{"grant_count", "earned_exp"}).AddRow(1, 5))
 	mock.ExpectQuery(q.HGMembershipRuleSQL).WithArgs("continuous_checkin", now).WillReturnRows(
 		sqlmock.NewRows(ruleColumns).AddRow("continuous_checkin", 1, "连续签到七天", 20, 0, "SOURCE", 1, 20, true))
+	mock.ExpectQuery(q.HGMembershipDailyRuleSQL).WithArgs("trusted-user", "2025-03-08", "continuous_checkin").WillReturnRows(
+		sqlmock.NewRows([]string{"grant_count", "earned_exp"}))
 
 	writer := httptest.NewRecorder()
 	root.ServeHTTP(writer, request)

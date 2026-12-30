@@ -34,6 +34,9 @@ func HGRegister(db *sql.DB, topic string) error {
 	repo := repository.HGNewRepository(db, topic)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	if err := repository.HGCheckSchemaVersion(ctx, db); err != nil {
+		return err
+	}
 	if _, err := repo.HGLevels(ctx); err != nil {
 		return err
 	}

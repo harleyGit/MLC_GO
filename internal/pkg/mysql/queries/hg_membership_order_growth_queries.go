@@ -10,6 +10,9 @@ const (
 	// HGMembershipOrderGrowthLockSQL 从订单主键读取最新权威事实；消费者先锁已存在的用户行。
 	HGMembershipOrderGrowthLockSQL = `SELECT completion_cent,net_cent,completed_at,source_version,changed_at,processed_version,remaining_exp
 		FROM membership_order_growth WHERE order_id=? AND user_id=? FOR UPDATE`
+	// HGMembershipOrderGrowthReadSQL 供消费者普通一致性读核对权威版本，不加行锁、不占用户写锁。
+	HGMembershipOrderGrowthReadSQL = `SELECT net_cent,processed_version,source_version
+		FROM membership_order_growth WHERE order_id=? AND user_id=?`
 	// HGMembershipOrderGrowthProcessedSQL 推进原订单对此成长投影已经覆盖的版本。
 	HGMembershipOrderGrowthProcessedSQL = `UPDATE membership_order_growth SET processed_version=?,remaining_exp=? WHERE order_id=? AND processed_version=?`
 	// HGMembershipOrderOriginalRewardSQL 用原业务唯一键取回不可变奖励及规则版本。

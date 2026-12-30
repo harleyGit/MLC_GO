@@ -1,5 +1,10 @@
 package SQLQueriesPackage
 
+// HGMembershipFixtureInsertDisabledRuleSQL 在独立验收库写入未来生效的停用规则版本，测试当前业务不受影响。
+const HGMembershipFixtureInsertDisabledRuleSQL = `INSERT INTO membership_growth_rules
+	(rule_code,rule_version,rule_name,reward_exp,spend_step_cent,period_type,max_daily_count,max_daily_exp,enabled,effective_at)
+	VALUES ('order_completed',98,'停用测试',1,1000,'SOURCE',0,200,FALSE,?)`
+
 // HGMembershipFixtureIsolatedSQL 核对测试实例实际数据目录、网络限制及严格写入模式。
 const HGMembershipFixtureIsolatedSQL = `SELECT @@datadir=? AND @@skip_networking=1 AND FIND_IN_SET('STRICT_TRANS_TABLES',@@sql_mode)>0`
 

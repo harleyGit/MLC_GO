@@ -14,11 +14,14 @@ import (
 	hgevent "MLC_GO/internal/events/membership"
 	"MLC_GO/internal/modules/membership/model"
 	q "MLC_GO/internal/pkg/mysql/queries"
+	"github.com/go-sql-driver/mysql"
 )
 
 var (
 	HGErrRuleUnavailable = errors.New("当前成长任务无法发放奖励")
 	HGErrReplayConflict  = errors.New("成长事件标识已绑定其他业务事实")
+	HGErrUserNotFound    = errors.New("成长归属用户不存在")
+	HGErrRuleNotFound    = errors.New("成长规则不存在")
 	hgGrowthID           = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 )
 
@@ -49,10 +52,30 @@ func (r *HGRepository) HGGrantGrowth(ctx context.Context, fact HGRewardFact, zon
 }
 
 func (r *HGRepository) hgReward(ctx context.Context, fact HGRewardFact, zone *time.Location, checkIn bool) (model.HGRewardResult, error) {
-	var result model.HGRewardResult
 	if zone == nil || fact.UserID == "" {
-		return result, errors.New("会员成长缺少用户或业务时区")
+		return model.HGRewardResult{}, errors.New("会员成长缺少用户或业务时区")
 	}
+	var last model.HGRewardResult
+	for attempt := 0; ; attempt++ {
+		res, err := r.hgRewardOnce(ctx, fact, zone, checkIn)
+		if err == nil {
+			return res, nil
+		}
+		last = res
+		var mysqlErr *mysql.MySQLError
+		if !errors.As(err, &mysqlErr) || (mysqlErr.Number != 1205 && mysqlErr.Number != 1213) || attempt >= 2 {
+			return last, err
+		}
+		select {
+		case <-ctx.Done():
+			return model.HGRewardResult{}, ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * 15 * time.Millisecond):
+		}
+	}
+}
+
+func (r *HGRepository) hgRewardOnce(ctx context.Context, fact HGRewardFact, zone *time.Location, checkIn bool) (model.HGRewardResult, error) {
+	var result model.HGRewardResult
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return result, err
@@ -61,6 +84,9 @@ func (r *HGRepository) hgReward(ctx context.Context, fact HGRewardFact, zone *ti
 
 	// 固定先锁用户。创建档案、并行签到和同用户其他成长事件共享此锁序。
 	if err := tx.QueryRowContext(ctx, q.HGMembershipUserLockSQL, fact.UserID).Scan(&fact.UserID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return result, errors.Join(HGErrUserNotFound, err)
+		}
 		return result, err
 	}
 	if checkIn {
@@ -83,6 +109,9 @@ func (r *HGRepository) hgReward(ctx context.Context, fact HGRewardFact, zone *ti
 	result.Day = fact.OccurredAt.In(zone).Format(time.DateOnly)
 	rule, err := hgRule(ctx, tx, fact.RuleCode, fact.OccurredAt)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return result, errors.Join(HGErrRuleNotFound, err)
+		}
 		return result, err
 	}
 	key := hgGrantKey(rule, fact.SourceID, result.Day)
@@ -152,7 +181,7 @@ func (r *HGRepository) hgCheckInStreak(ctx context.Context, tx *sql.Tx, fact HGR
 
 func hgReadCheckInDays(ctx context.Context, db hgGrowthReader, userID string, currentDay time.Time) (map[string]sql.NullInt64, error) {
 	startDay := currentDay.AddDate(0, 0, -(model.HGStreakCycleDays - 1)).Format(time.DateOnly)
-	endDay := currentDay.AddDate(0, 0, 1).Format(time.DateOnly)
+	endDay := currentDay.Format(time.DateOnly)
 	rows, err := db.QueryContext(ctx, q.HGMembershipCheckInDaysSQL, userID, startDay, endDay)
 	if err != nil {
 		return nil, err
@@ -215,8 +244,19 @@ func (r *HGRepository) HGTasks(ctx context.Context, userID string, zone *time.Lo
 	if err != nil {
 		return nil, err
 	}
-	cycleDay := hgResolveCycleDay(currentDay, days)
 	_, todayCheckedIn := days[day]
+	cycleDay := hgResolveCycleDay(currentDay, days)
+	completedStreak := cycleDay
+	if !todayCheckedIn {
+		// 今天未签到时只展示截至昨日实际已完成的连续位置，不预加今天这一格。
+		yesterday := currentDay.AddDate(0, 0, -1)
+		completedStreak = hgResolveCycleDay(yesterday, days)
+		if completedStreak >= model.HGStreakCycleDays {
+			completedStreak = 0 // 昨日已完成一个七天周期，今日签到后开启新周期。
+		}
+		cycleDay = completedStreak
+	}
+	completedCycleToday := todayCheckedIn && cycleDay == model.HGStreakCycleDays
 
 	tasks := make([]model.HGTaskProgress, 0, 2)
 	dailyRule, err := hgRule(ctx, r.db, model.HGCheckInRule, now)
@@ -245,10 +285,16 @@ func (r *HGRepository) HGTasks(ctx context.Context, userID string, zone *time.Lo
 		return nil, err
 	}
 	if err == nil {
+		var streakCount uint32
+		var streakEarned uint64
+		if err := r.db.QueryRowContext(ctx, q.HGMembershipDailyRuleSQL, userID, day, model.HGStreakCheckInRule).
+			Scan(&streakCount, &streakEarned); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
 		tasks = append(tasks, model.HGTaskProgress{
 			RuleCode: streakRule.Code, Name: streakRule.Name, RewardEXP: streakRule.RewardEXP, Period: streakRule.Period,
-			Current: cycleDay, Target: model.HGStreakCycleDays, CompletedToday: cycleDay == model.HGStreakCycleDays,
-			Enabled: streakRule.Enabled,
+			Current: cycleDay, Target: model.HGStreakCycleDays, CompletedToday: completedCycleToday,
+			EarnedEXP: streakEarned, Enabled: streakRule.Enabled,
 		})
 	}
 	return tasks, nil
@@ -266,6 +312,9 @@ func hgGrantKey(rule model.HGRule, source, day string) [32]byte {
 }
 
 func (r *HGRepository) hgApplyReward(ctx context.Context, tx *sql.Tx, fact HGRewardFact, rule model.HGRule, key [32]byte, result *model.HGRewardResult) error {
+	if fact.EventID == "" {
+		return errors.New("会员成长幂等事件标识不能为空")
+	}
 	var seenKey []byte
 	inboxErr := tx.QueryRowContext(ctx, q.HGMembershipInboxReadSQL, fact.UserID, fact.EventID).Scan(&seenKey)
 	if inboxErr == nil && !bytes.Equal(seenKey, key[:]) {

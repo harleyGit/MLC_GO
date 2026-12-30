@@ -23,7 +23,7 @@ const hgKafkaFixtureUser = "HGUSR_01JZ4M9T5P4P4CH7B4Y4QXAK8B"
 func hgKafkaQualifiedEvent(source string) (events.EventEnvelope, membershipevents.HGGrowthQualified) {
 	fact := membershipevents.HGGrowthQualified{
 		EventMeta: events.EventMeta{Version: events.EventVersionV1, SourceService: events.SourceServiceMLC, Timestamp: time.Now().UnixMilli()},
-		UserID:    hgKafkaFixtureUser, RuleCode: "daily_login", SourceType: "LOGIN",
+		UserID:    hgKafkaFixtureUser, RuleCode: "video_like", SourceType: "VIDEO",
 		SourceID: source, OccurredAt: time.Date(2026, 12, 30, 1, 2, 3, 0, time.UTC),
 	}
 	envelope, err := events.NewEnvelope(fact)
@@ -61,13 +61,13 @@ func TestHGGrowthConsumerKafkaRecovery(t *testing.T) {
 	case "produce":
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		envelope, fact := hgKafkaQualifiedEvent("login-first-source")
+		envelope, fact := hgKafkaQualifiedEvent("kafka-video-source-one")
 		for range 2 {
 			if err := kafka.HGClient().ProduceSync(ctx, &kgo.Record{Topic: "mlc-membership-kafka", Key: []byte(envelope.EventKey), Value: mustJSON(t, envelope)}).FirstErr(); err != nil {
 				t.Fatal(err)
 			}
 		}
-		fact.SourceID = "login-next-source"
+		fact.SourceID = "kafka-video-source-two"
 		envelope, _ = hgKafkaQualifiedEvent(fact.SourceID)
 		for range 2 {
 			if err := kafka.HGClient().ProduceSync(ctx, &kgo.Record{Topic: "mlc-membership-kafka", Key: []byte(envelope.EventKey), Value: mustJSON(t, envelope)}).FirstErr(); err != nil {
@@ -79,6 +79,9 @@ func TestHGGrowthConsumerKafkaRecovery(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		repo := repository.HGNewRepository(db, "mlc-membership-kafka")
+		var baseLedgers, baseInbox int
+		_ = db.QueryRowContext(ctx, q.HGMembershipKafkaFixtureLedgerCountSQL, hgKafkaFixtureUser).Scan(&baseLedgers)
+		_ = db.QueryRowContext(ctx, q.HGMembershipKafkaFixtureInboxCountSQL, hgKafkaFixtureUser).Scan(&baseInbox)
 		// 使用主应用同一个 Runtime，顺序启动两个独立消费进程上下文，并在第一个提交第一笔后停掉。
 		for restart := 0; restart < 2; restart++ {
 			consumerCfg := cfg.Business
@@ -90,9 +93,9 @@ func TestHGGrowthConsumerKafkaRecovery(t *testing.T) {
 			worker.Start()
 			var ledgers, inbox, counters int
 			deadline := time.Now().Add(12 * time.Second)
-			want := 2
+			want := baseLedgers + 2
 			if restart == 0 {
-				want = 1
+				want = baseLedgers + 1
 			}
 			for time.Now().Before(deadline) {
 				err = db.QueryRowContext(ctx, q.HGMembershipKafkaFixtureLedgerCountSQL, hgKafkaFixtureUser).Scan(&ledgers)
@@ -106,7 +109,7 @@ func TestHGGrowthConsumerKafkaRecovery(t *testing.T) {
 				deadline = time.Now().Add(6 * time.Second)
 				for time.Now().Before(deadline) {
 					_ = db.QueryRowContext(ctx, q.HGMembershipKafkaFixtureLedgerCountSQL, hgKafkaFixtureUser).Scan(&ledgers)
-					if ledgers >= 2 {
+					if ledgers >= baseLedgers+2 {
 						break
 					}
 					time.Sleep(200 * time.Millisecond)
@@ -115,7 +118,8 @@ func TestHGGrowthConsumerKafkaRecovery(t *testing.T) {
 			worker.Close()
 			err = db.QueryRowContext(ctx, q.HGMembershipFixtureCountsSQL, hgKafkaFixtureUser, hgKafkaFixtureUser, hgKafkaFixtureUser, hgKafkaFixtureUser).
 				Scan(&ledgers, &inbox, &counters, new(int))
-			if err != nil || ledgers != 1 || inbox != 2 || counters != 1 {
+			// 两个独立视频点赞各发 1 EXP，同日该规则累计发放不超过上限 5；第二次重放不再增加。
+			if err != nil || ledgers != baseLedgers+2 || inbox != baseInbox+2 || counters != 1 {
 				t.Fatalf("重启 %d 后成长事实重复或丢失：流水=%d Inbox=%d 日计数=%d err=%v", restart, ledgers, inbox, counters, err)
 			}
 			t.Logf("消费者实例 %d 退出后：流水=%d Inbox=%d 日计数=%d", restart+1, ledgers, inbox, counters)

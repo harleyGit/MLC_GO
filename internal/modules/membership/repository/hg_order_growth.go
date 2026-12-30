@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"math"
 	"strconv"
@@ -16,6 +17,9 @@ import (
 )
 
 const hgOrderRule = "order_completed"
+
+// HGErrOrderGrowthMismatch 表示消息与已落库权威订单状态不符，属于不可原地重试的终态错误。
+var HGErrOrderGrowthMismatch = errors.New("会员订单成长事件与权威状态不一致")
 
 type hgOrderGrowth struct {
 	completion      uint64    // 收货时的整数净人民币分。
@@ -68,10 +72,15 @@ func HGRecordOrderCompletedTx(ctx context.Context, tx *sql.Tx, box *outbox.Repos
 	}
 	day := fact.CompletedAt.In(zone).Format(time.DateOnly)
 	key := hgGrantKey(rule, fact.OrderID, day)
-	applied, err := repo.hgApplyTxReward(ctx, tx, HGRewardFact{UserID: fact.UserID, RuleCode: hgOrderRule, SourceType: "ORDER",
-		SourceID: fact.OrderID, OccurredAt: fact.CompletedAt, SpendCent: fact.CompletionCent}, rule, key, profile)
-	if err != nil {
-		return err
+	applied := int64(0)
+	if rule.Enabled {
+		// 确定性事件 ID 与订单 grant key 绑定，避免同一买家多笔订单共用空 Inbox 键而冲突。
+		eventID := "oc_" + hex.EncodeToString(key[:16])
+		applied, err = repo.hgApplyTxReward(ctx, tx, HGRewardFact{UserID: fact.UserID, EventID: eventID, RuleCode: hgOrderRule, SourceType: "ORDER",
+			SourceID: fact.OrderID, OccurredAt: fact.CompletedAt, SpendCent: fact.CompletionCent}, rule, key, day, profile)
+		if err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, q.HGMembershipOrderGrowthProcessedSQL, fact.OrderVersion, uint64(applied), fact.OrderID, 0); err != nil {
 		return err
@@ -89,8 +98,8 @@ func hgTxProfile(ctx context.Context, tx *sql.Tx, userID string) (*model.HGProfi
 	return profile, err
 }
 
-func (r *HGRepository) hgApplyTxReward(ctx context.Context, tx *sql.Tx, fact HGRewardFact, rule model.HGRule, key [32]byte, profile *model.HGProfile) (int64, error) {
-	result := model.HGRewardResult{Profile: *profile, Day: fact.OccurredAt.UTC().Format(time.DateOnly)}
+func (r *HGRepository) hgApplyTxReward(ctx context.Context, tx *sql.Tx, fact HGRewardFact, rule model.HGRule, key [32]byte, day string, profile *model.HGProfile) (int64, error) {
+	result := model.HGRewardResult{Profile: *profile, Day: day}
 	if err := r.hgApplyReward(ctx, tx, fact, rule, key, &result); err != nil {
 		return 0, err
 	}
@@ -102,7 +111,10 @@ func (r *HGRepository) hgApplyTxReward(ctx context.Context, tx *sql.Tx, fact HGR
 }
 
 // HGRecordOrderRefundTx 在原退款已持久化的同一事务中，撤销新规则之后的差额 EXP 并投递权威净额。
-func HGRecordOrderRefundTx(ctx context.Context, tx *sql.Tx, box *outbox.Repository, repo *HGRepository, fact hgevent.HGOrderGrowthChanged) error {
+func HGRecordOrderRefundTx(ctx context.Context, tx *sql.Tx, box *outbox.Repository, repo *HGRepository, zone *time.Location, fact hgevent.HGOrderGrowthChanged) error {
+	if zone == nil {
+		return errors.New("会员订单退款缺少业务时区")
+	}
 	if err := hgLockMemberUser(ctx, tx, fact.UserID); err != nil {
 		return err
 	}
@@ -112,6 +124,9 @@ func HGRecordOrderRefundTx(ctx context.Context, tx *sql.Tx, box *outbox.Reposito
 	}
 	if err != nil {
 		return err
+	}
+	if prior.sourceVersion >= fact.OrderVersion {
+		return nil // 同一退款或更晚的权威净额已经处理，重放安全跳过。
 	}
 	fact.EventMeta = events.NewEventMeta(ctx)
 	fact.OccurredAt = fact.OccurredAt.UTC().Truncate(time.Millisecond)
@@ -130,7 +145,7 @@ func HGRecordOrderRefundTx(ctx context.Context, tx *sql.Tx, box *outbox.Reposito
 	prior.sourceVersion = fact.OrderVersion
 	prior.changedAt = fact.OccurredAt
 	prior.net = fact.NetCent
-	day := prior.completedAt.Format(time.DateOnly)
+	day := prior.completedAt.In(zone).Format(time.DateOnly)
 	key := hgGrantKey(model.HGRule{Code: hgOrderRule, Period: "SOURCE"}, fact.OrderID, day)
 	if prior.remainingReward > 0 && prior.net < prior.completion {
 		prior.remainingReward, err = repo.hgRevokeOrderDelta(ctx, tx, profile, fact.OrderID, prior, key)
@@ -146,30 +161,27 @@ func HGRecordOrderRefundTx(ctx context.Context, tx *sql.Tx, box *outbox.Reposito
 	return box.SaveTx(ctx, tx, fact)
 }
 
-// HGSyncOrderGrowth 消费订单成长事件。原订单事务已经写入奖励，本方法用于 Inbox 幂等复核和一致性检查。
+// HGSyncOrderGrowth 消费订单成长事件。原订单事务已同步写入奖励，本方法只做只读版本一致性核对，不抢用户写锁。
 func (r *HGRepository) HGSyncOrderGrowth(ctx context.Context, eventID string, event hgevent.HGOrderGrowthChanged, zone *time.Location) (model.HGRewardResult, error) {
 	var result model.HGRewardResult
 	if zone == nil || event.UserID == "" || !hgGrowthID.MatchString(eventID) || !hgGrowthID.MatchString(event.OrderID) || event.OrderVersion == 0 {
-		return result, errors.New("无效的会员订单成长事件")
+		return result, HGErrOrderGrowthMismatch
 	}
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	var net uint64
+	var processed, source uint64
+	err := r.db.QueryRowContext(ctx, q.HGMembershipOrderGrowthReadSQL, event.OrderID, event.UserID).Scan(&net, &processed, &source)
+	if errors.Is(err, sql.ErrNoRows) {
+		// 事件对应的订单不存在或已清理，不可重试恢复，交由死信留档。
+		return result, HGErrOrderGrowthMismatch
+	}
 	if err != nil {
-		return result, err
+		return result, err // 数据库暂时不可用，允许消费者原位重试。
 	}
-	defer tx.Rollback()
-	if err := hgLockMemberUser(ctx, tx, event.UserID); err != nil {
-		return result, err
+	if event.OrderVersion > source || processed < source {
+		return result, HGErrOrderGrowthMismatch
 	}
-	order, err := hgReadOrderGrowth(ctx, tx, event.OrderID, event.UserID)
-	if err != nil {
-		return result, err
-	}
-	if order.appliedVersion >= order.sourceVersion {
-		result.Replay = true
-		return result, tx.Commit()
-	}
-	// 消费者永不重复或补扣订单奖励；版本差异须通过补偿核对而非静默修改。
-	return result, errors.New("会员订单成长记录版本与权威交易不一致")
+	result.Replay = true
+	return result, nil
 }
 
 func (r *HGRepository) hgRevokeOrderDelta(ctx context.Context, tx *sql.Tx, profile *model.HGProfile, orderID string, order hgOrderGrowth, originalKey [32]byte) (uint64, error) {
@@ -206,7 +218,7 @@ func (r *HGRepository) hgRevokeOrderDelta(ctx context.Context, tx *sql.Tx, profi
 	// 冲正键与当前剩余净额绑定，多次部分退款不会合并错算，重试也不会写入第二条。
 	undoKey := hgGrantKey(model.HGRule{Code: "order_refund", Period: "SOURCE"}, orderID+":"+strconv.FormatUint(order.sourceVersion, 10), order.completedAt.UTC().Format(time.DateOnly))
 	revoked := -int64(amount)
-	if _, err := tx.ExecContext(ctx, q.HGMembershipRewardInsertSQL, profile.UserID, "refund:"+strconv.FormatUint(order.sourceVersion, 10)+":"+orderID, undoKey[:],
+	if _, err := tx.ExecContext(ctx, q.HGMembershipRewardInsertSQL, profile.UserID, "rf_"+hex.EncodeToString(undoKey[:16]), undoKey[:],
 		hgOrderRule, rule.Version, "ORDER_REFUND", orderID, revoked, profile.Experience, balance, before.Level, after.Level, order.changedAt); err != nil {
 		return 0, err
 	}
