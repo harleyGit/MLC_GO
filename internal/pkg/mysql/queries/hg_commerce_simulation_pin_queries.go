@@ -28,8 +28,11 @@ const (
 	HGSimChallengeLockSQL    = HGSimChallengeReadSQL + ` FOR UPDATE`
 	HGSimChallengeConsumeSQL = `UPDATE commerce_sim_payment_challenge SET used_at=UTC_TIMESTAMP(3)
 		WHERE challenge_id=? AND used_at IS NULL AND expires_at>UTC_TIMESTAMP(3)`
-	HGSimAttemptReadSQL = `SELECT challenge_id,card_id,result_code FROM commerce_sim_payment_attempt
-		WHERE payment_id=? AND attempt_id=? AND user_id=?`
+	// 通过尝试主键及挑战主键核对原会话、渠道与尝试号，已消费的授权不再检查到期时间。
+	HGSimAttemptReadSQL = `SELECT a.challenge_id,a.card_id,a.result_code,c.session_digest
+		FROM commerce_sim_payment_attempt a JOIN commerce_sim_payment_challenge c
+		ON c.challenge_id=a.challenge_id AND c.payment_id=a.payment_id AND c.user_id=a.user_id AND c.card_id=a.card_id
+		WHERE a.payment_id=? AND a.attempt_id=? AND a.user_id=?`
 	HGSimAttemptInsertSQL = `INSERT INTO commerce_sim_payment_attempt(payment_id,attempt_id,challenge_id,user_id,card_id,result_code) VALUES(?,?,?,?,?,?)`
 	// 维护演练按本次唯一支付单找到成功尝试，不读取挑战或凭证。
 	HGSimFixtureSuccessfulAttemptSQL = `SELECT attempt_id FROM commerce_sim_payment_attempt

@@ -2,6 +2,7 @@ package commerce
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"time"
@@ -108,9 +109,19 @@ func (s *HGSimTradeStore) hgSimCashier(ctx context.Context, buyer, id string) (h
 	return result, err
 }
 
-func hgSimAttempt(ctx context.Context, db hgTemplateQuerier, buyer, payment, attempt string) (challenge, card string, code hgerrors.Code, err error) {
-	err = db.QueryRowContext(ctx, q.HGSimAttemptReadSQL, payment, attempt, buyer).Scan(&challenge, &card, &code)
-	return
+// hgPaymentAttemptResult 只供服务端核对重放，绑定摘要不进入查单响应。
+type hgPaymentAttemptResult struct {
+	challenge string        // 已消费的挑战 ID。
+	card      string        // 原付款卡 ID。
+	code      hgerrors.Code // 首次确认结果，200 为成功。
+	binding   []byte        // 挑战的原会话摘要，新端包含渠道及尝试号。
+}
+
+func hgSimAttempt(ctx context.Context, db hgTemplateQuerier, buyer, payment, attempt string) (hgPaymentAttemptResult, error) {
+	var result hgPaymentAttemptResult
+	err := db.QueryRowContext(ctx, q.HGSimAttemptReadSQL, payment, attempt, buyer).Scan(
+		&result.challenge, &result.card, &result.code, &result.binding)
+	return result, err
 }
 
 func (s *HGSimTradeStore) hgSimAttemptView(ctx context.Context, buyer, payment, attempt string) (hgSimAttemptView, error) {
@@ -118,15 +129,18 @@ func (s *HGSimTradeStore) hgSimAttemptView(ctx context.Context, buyer, payment, 
 	if err != nil {
 		return hgSimAttemptView{}, err
 	}
-	_, _, code, err := hgSimAttempt(ctx, s.db, buyer, payment, attempt)
+	result, err := hgSimAttempt(ctx, s.db, buyer, payment, attempt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return hgSimAttemptView{}, hgerrors.New(hgerrors.HGCommonNotFound)
 	}
+	if err != nil {
+		return hgSimAttemptView{}, err
+	}
 	status := "REJECTED"
-	if code == 200 {
+	if result.code == 200 {
 		status = "SUCCEEDED"
 	}
-	return hgSimAttemptView{attempt, payment, target.order, status, code, hgSimPaymentState(target.status)}, err
+	return hgSimAttemptView{attempt, payment, target.order, status, result.code, hgSimPaymentState(target.status)}, nil
 }
 
 // hgConfirmSimPayment 在执行 KDF 前读取已有尝试；同尝试不会重复验证或推进失败计数。
@@ -176,15 +190,16 @@ func (s *HGSimTradeStore) hgConfirmSimPayment(ctx context.Context, actor hgSimAc
 }
 
 func hgSimCheckAttempt(ctx context.Context, db hgTemplateQuerier, actor hgSimActor, input hgSimConfirmInput) error {
-	challenge, card, code, err := hgSimAttempt(ctx, db, actor.user, input.PaymentID, input.AttemptID)
+	result, err := hgSimAttempt(ctx, db, actor.user, input.PaymentID, input.AttemptID)
 	if err != nil {
 		return err
 	}
-	if challenge != input.ChallengeID || card != input.CardID {
+	if result.challenge != input.ChallengeID || result.card != input.CardID || actor.session == "" ||
+		subtle.ConstantTimeCompare(result.binding, hgPaymentBinding(actor.session, input.Channel, input.AttemptID)) != 1 {
 		return hgerrors.New(hgerrors.HGPaymentIdempotencyConflict)
 	}
-	if code != 200 {
-		return hgerrors.New(code)
+	if result.code != 200 {
+		return hgerrors.New(result.code)
 	}
 	return nil
 }

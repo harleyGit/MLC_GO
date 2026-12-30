@@ -247,6 +247,16 @@ func TestHGPaymentDebugLedger(t *testing.T) {
 			t.Fatal("同一尝试未返回首次结果", code)
 		}
 	}
+	// 已扣款后仍须核对原请求。跨会话只允许查询本人订单，不能以原授权重放写命令。
+	changed := confirm
+	changed.Channel = ""
+	if err := hgSimCheckAttempt(ctx, tx, actor, changed); hgerrors.Resolve(err).Code != hgerrors.HGPaymentIdempotencyConflict {
+		t.Fatal("已完成的尝试允许删除渠道字段")
+	}
+	otherSession := hgSimActor{user: buyer, session: id("TSESSION")}
+	if err := hgSimCheckAttempt(ctx, tx, otherSession, confirm); hgerrors.Resolve(err).Code != hgerrors.HGPaymentIdempotencyConflict {
+		t.Fatal("已完成的尝试允许更换登录会话")
+	}
 	var lines, net, count int64
 	check(tx.QueryRowContext(ctx, q.HGSimFixtureOrderPaymentSumSQL, pay).Scan(&lines, &net))
 	check(tx.QueryRowContext(ctx, q.HGSimFixtureCountOutboxSQL, "debug-read-check", order).Scan(&count))

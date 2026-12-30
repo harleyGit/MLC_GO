@@ -73,7 +73,7 @@ func (p *HGSimProjection) Handle(ctx context.Context, envelope events.EventEnvel
 		return err
 	}
 	// 先交已有通知中心，事件+接收人幂等；在 Inbox 提交前崩溃时可安全重投。
-	notice := notification.HGNotice{Category: "trade", Title: "模拟订单状态更新",
+	notice := notification.HGNotice{Category: "trade", Title: "商城订单状态更新",
 		Content: "订单状态已更新，请查看订单详情确认当前进度。", TargetType: "sim_trade", TargetID: change.OrderID}
 	if err = p.notices.HGDeliver(call, envelope.EventID, buyer, notice); err != nil {
 		return err
@@ -121,13 +121,13 @@ func (p *HGSimProjection) hgSimBankNotice(ctx context.Context, envelope events.E
 	if err = p.store.db.QueryRowContext(call, q.HGSimBankNoticeSourceSQL, decision.ApprovalID).Scan(&requester, &cardOwner); err != nil {
 		return err
 	}
-	approval := notification.HGNotice{Category: "wallet", Title: "模拟银行审批已处理",
-		Content: "请在虚拟银行工作台查看审批结果。", TargetType: "sim_bank_approval", TargetID: decision.ApprovalID}
+	approval := notification.HGNotice{Category: "wallet", Title: "MLC 银行卡审批已处理",
+		Content: "请在 MLC 银行卡管理中查看审批结果。", TargetType: "sim_bank_approval", TargetID: decision.ApprovalID}
 	if err = p.notices.HGDeliver(call, envelope.EventID, requester, approval); err != nil {
 		return err
 	}
 	if cardOwner != "" {
-		card := notification.HGNotice{Category: "wallet", Title: "模拟账户已更新", Content: "请查看本人虚拟卡余额与流水。", TargetType: "sim_bank"}
+		card := notification.HGNotice{Category: "wallet", Title: "MLC 银行卡账户已更新", Content: "请查看本人银行卡余额与流水。", TargetType: "sim_bank"}
 		// 同一人操作自己的卡时使用独立事件派送键，仍由通知中心阻止重复。
 		if err = p.notices.HGDeliver(call, envelope.EventID+"-card", cardOwner, card); err != nil {
 			return err

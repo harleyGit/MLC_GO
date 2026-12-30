@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"MLC_GO/internal/modules/commerce/payment"
 	"MLC_GO/internal/modules/trade"
 	q "MLC_GO/internal/pkg/mysql/queries"
 	util "MLC_GO/internal/pkg/utils"
@@ -35,11 +36,14 @@ func hgSimFixtureOrder(t *testing.T, ctx context.Context, store *HGSimTradeStore
 
 func hgSimFixturePayment(t *testing.T, ctx context.Context, store *HGSimTradeStore, actor hgSimActor, order trade.HGSimOrderView, card HGSimCardView, pin string) (hgSimConfirmInput, hgSimPINProof) {
 	t.Helper()
-	challenge, err := store.hgCreateSimChallenge(ctx, actor, hgSimChallengeInput{PaymentID: order.PaymentID, CardID: card.ID})
+	attempt := util.GenerateBusinessID("SIMATTEMPT")
+	challenge, err := store.hgCreateSimChallenge(ctx, actor, hgSimChallengeInput{
+		PaymentID: order.PaymentID, CardID: card.ID, Channel: payment.HGMLCCard, AttemptID: attempt,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := hgSimConfirmInput{PaymentID: order.PaymentID, CardID: card.ID, ChallengeID: challenge.ID, AttemptID: util.GenerateBusinessID("SIMATTEMPT"), PIN: pin}
+	input := hgSimConfirmInput{PaymentID: order.PaymentID, CardID: card.ID, ChallengeID: challenge.ID, Channel: payment.HGMLCCard, AttemptID: attempt, PIN: pin}
 	target, err := hgSimReadPayment(ctx, store.db, actor.user, order.PaymentID)
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +62,13 @@ func TestHGSimPaymentAtomicMySQL(t *testing.T) {
 	if err != nil || host != "127.0.0.1" || port == "6379" {
 		t.Skip("付款验收要求独占 Redis")
 	}
-	client := redis.NewClient(&redis.Options{Addr: address, DB: 9})
+	hgCheckPaymentAtomicity(t, ctx, db, redis.Options{Addr: address, DB: 9})
+}
+
+// hgCheckPaymentAtomicity 在专用测试表验证扣款、关单、余额竞争及限流连接恢复。
+func hgCheckPaymentAtomicity(t *testing.T, ctx context.Context, db *sql.DB, options redis.Options) {
+	t.Helper()
+	client := redis.NewClient(&options)
 	t.Cleanup(func() { _ = client.Close() })
 	store := hgSimTestStore(t, db, ctx)
 	store.pin = &hgSimPINSecurity{pepper: bytes.Repeat([]byte{8}, 32), redis: client, limit: semaphore.NewWeighted(4)}
@@ -129,6 +139,15 @@ func TestHGSimPaymentAtomicMySQL(t *testing.T) {
 	attempt, err := store.hgSimAttemptView(ctx, buyer, order.PaymentID, input.AttemptID)
 	if err != nil || attempt.Status != "SUCCEEDED" || attempt.Payment != trade.HGSimPaid {
 		t.Fatalf("订单结果未知后应能够查询原尝试：%+v %v", attempt, err)
+	}
+	// 重装仓储模拟丢失客户端响应后的恢复，重放必须先命中已持久化结果。
+	restarted := &HGSimTradeStore{db: db}
+	recovered, err := restarted.hgConfirmSimPayment(ctx, actor, input)
+	if err != nil || recovered.Status != trade.HGSimPaid || recovered.Channel != payment.HGMLCCard {
+		t.Fatal("断线重试未恢复原付款", err)
+	}
+	if _, err = restarted.hgConfirmSimPayment(ctx, hgSimActor{user: buyer, session: util.GenerateBusinessID("OTHER")}, input); hgerrors.Resolve(err).Code != hgerrors.HGPaymentIdempotencyConflict {
+		t.Fatal("跨会话重放付款应拒绝", err)
 	}
 	view, err := store.HGSimOrder(ctx, buyer, order.OrderID)
 	if err != nil || view.Status != trade.HGSimPaid || view.FulfillmentStatus != trade.HGSimWaitPack || view.Version != 2 {
@@ -206,7 +225,7 @@ func TestHGSimPaymentAtomicMySQL(t *testing.T) {
 	if _, err := store.hgSimAttemptView(ctx, buyer, recovery.PaymentID, recoveryInput.AttemptID); hgerrors.Resolve(err).Code != hgerrors.HGCommonNotFound {
 		t.Fatalf("保护设施不可用时不应持久化付款尝试：%v", err)
 	}
-	reconnected := redis.NewClient(&redis.Options{Addr: address, DB: 9})
+	reconnected := redis.NewClient(&options)
 	t.Cleanup(func() { _ = reconnected.Close() })
 	store.pin.redis = reconnected
 	if result, err := store.hgConfirmSimPayment(ctx, actor, recoveryInput); err != nil || result.Status != trade.HGSimPaid {

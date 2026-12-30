@@ -121,13 +121,14 @@ paths:
       responses: *result
   /payments/challenges:
     post:
-      summary: 为本人支付单和虚拟卡签发 120 秒内有效的一次性挑战
+      summary: 为本人支付单和 MLC 银行卡签发 120 秒内有效的一次性挑战
       parameters:
-        - { name: body, in: body, required: true, schema: { $ref: "#/definitions/PaymentCard" } }
+        - { name: Idempotency-Key, in: header, type: string, description: 可选，须与正文 attemptId 一致。 }
+        - { name: body, in: body, required: true, schema: { $ref: "#/definitions/PaymentChallenge" } }
       responses: *result
   /payments/confirm:
     post:
-      summary: 确认虚拟卡付款，提交未知时按原标识查询
+      summary: 确认 MLC 银行卡付款，提交未知时按原标识查询
       parameters:
         - { name: Idempotency-Key, in: header, type: string, description: 可选；提供时须与正文 attemptId 一致。 }
         - { name: body, in: body, required: true, schema: { $ref: "#/definitions/ConfirmPayment" } }
@@ -391,6 +392,14 @@ definitions:
     properties:
       paymentId: { type: string }
       cardId: { type: string }
+      channel: { type: string, enum: [MLC_BANK_CARD], description: 新端必传，旧端省略。 }
+  PaymentChallenge:
+    allOf:
+      - $ref: "#/definitions/PaymentCard"
+      - type: object
+        description: channel 与 attemptId 同时传入，或由旧端同时省略。
+        properties:
+          attemptId: { type: string, minLength: 1, maxLength: 64 }
   ConfirmPayment:
     allOf:
       - $ref: "#/definitions/PaymentCard"

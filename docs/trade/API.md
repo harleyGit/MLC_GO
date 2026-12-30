@@ -23,16 +23,18 @@
 | `GET /bank/card/entries` | `cardId`、可选 `cursor` | 本人一侧账本流水，最多 20 条；对手账户不出现在响应中。 |
 | `GET /bank/pin` | 无 | 本人 `enrolled` 与 `version`，没有 PIN 或摘要。 |
 | `POST /bank/pin/enroll`、`POST /bank/pin/reset` | `currentPassword`、`mfaCode`、`newPin` | 复核登录凭证，消费本人 MFA，设置六位模拟 PIN。重置推进版本，使旧挑战失效。 |
-| `POST /payments/challenges` | `paymentId`、`cardId` | 本人授权挑战，绑定会话、金额、币种、订单和 PIN 版本；120 秒内使用，且不晚于付款截止。 |
+| `POST /payments/challenges` | `paymentId`、`cardId`、`channel`、`attemptId` | 新端传 `MLC_BANK_CARD` 和本次尝试号。授权绑定会话、渠道、尝试号、金额、币种、订单和 PIN 版本。120 秒内使用，且不晚于付款截止。重试返回原有效挑战，新授权使前一次未使用的挑战失效。 |
 | `POST /quotes` | `productId`、`skuId`、`addressId`、`quantity` | 权威分项金额 `breakdown`、`quoteId`、两次校验用的 `priceVersion` 与截止时间；有效期五分钟。 |
 | `POST /orders` | `quoteId`、`requestId`、可选 `remark`；若提供 `Idempotency-Key` 须与 `requestId` 相同 | 单次消费报价、预占库存，并返回 `orderId`、`paymentId`、`payDeadline` 与 `PENDING_PAYMENT`。价或地址变化返回 409，须重报。 |
 | `GET /orders` | 可选 `status`、`cursor`；或 `orderId` 精确查单（不与游标同用） | 本人列表最多 50 条，含权威 `version`、`fulfillmentStatus` 与 `allowedActions`。游标只能用于同主体和同筛选。状态筛选基于有界扫描，空页也可能有 `nextCursor`，只在游标为空时结束。 |
 | `GET /orders/detail` | `orderId` | 同次主库查询得出支付/履约事实和当前动作；额外包含本人已冻结的收货快照。其他买家或其他模式订单返回 404。 |
 | `GET /order-requests` | `requestId` | 查询本人已提交的原订单结果。 |
 | `POST /orders/cancel` | `orderId` | 仅本人未付单可以关闭并释放预占；同订单重复关闭返回原结果。 |
-| `GET /payments/cashier`、`GET /payments/detail` | `paymentId` | 权威 `READY/PAID/CLOSED`，服务端时钟、截止、版本和金额；收银台另返回本人卡、PIN 状态和维护开关。 |
-| `POST /payments/confirm` | `paymentId`、`cardId`、`challengeId`、`attemptId`、`pin` | 一次性授权与付款同事务；同一尝试的重放返回原结果。网络错误时使用原 ID 查询，不自动再付。 |
+| `GET /payments/cashier`、`GET /payments/detail` | `paymentId` | 权威 `READY/PAID/CLOSED`，服务端时钟、截止、版本、金额、商品 `title`、`quantity`、累计退款 `refundedMinor`、可选售后状态 `afterSaleStatus`。已付返回实际 `channel`。收银台另返回 `card`、`pinReady`、`acceptNew` 和 `channels`。 |
+| `POST /payments/confirm` | `paymentId`、`cardId`、`channel`、`challengeId`、`attemptId`、`pin` | 一次性授权与付款同事务。相同会话、渠道、卡和挑战重放原尝试返回首次结果。网络错误时使用原 ID 查询，不自动再付。 |
 | `GET /payments/attempts` | `paymentId`、`attemptId` | 本人已持久化的 `SUCCEEDED/REJECTED` 和业务码；404 表示尚未读到尝试，不能据此断言未扣款。 |
+
+收银台 `channels` 按 `config/debug/app.yaml` 排序，每项包含 `code`、`name`、`enabled`、`action`，不可用时附 `disabledReason`。MLC 银行卡可用时动作是 `PIN_REQUIRED`。支付宝 `ALIPAY`、微信 `WECHAT_PAY`、银联 `UNIONPAY`、其他银行卡 `BANK_CARD` 目前为占位，动作是 `NONE`。旧端可在签发时同时省略 `channel` 和 `attemptId`，确认时省略 `channel`。新端两次请求必须使用同一渠道和尝试号，若提供 `Idempotency-Key`，须与 `attemptId` 一致。原会话失效后可用本人身份查询结果，不能跨会话重放确认。
 
 旧 Commerce、M 币和钱包 API 保留原签名与响应语义。PIN 和动态码只出现在有界请求正文，不能写日志、URL 或持久化请求摘要。错误码增量见 [`../error-codes.v3.delta.json`](../error-codes.v3.delta.json)。
 
@@ -105,4 +107,4 @@ debug 模拟实例未指定消费组时，默认以部署 ID 区分专用模拟�
 
 ## 对账异常
 
-`GET /ops/reconcile/cases` 需要 `mall:sim_trade:read`。可传 `cursor`；每页最多 50 条未复核恢复的异常，返回 `scope`、`subject`、`reason`、`firstAt`、`lastAt`、`nextCursor`。`subject` 是该范围的内部业务主键；`EVENT` 使用 Outbox 的内部行号。异常由数据库事实确认，接口不接受直接关闭或修改账本。待处理订单存在资金、库存或履约差异时暂停相关结算；关联账户差异同时暂停相应拨款和调账。恢复与告警见 [RECONCILIATION.md](RECONCILIATION.md)。
+`GET /ops/reconcile/cases` 需要 `mall:sim_trade:read`。可传 `cursor`；每页最多 50 条未复核恢复的异常，返回 `items`、`nextCursor` 和站点受理能力 `channels`。每条异常含 `scope`、`subject`、`reason`、`firstAt`、`lastAt`。`subject` 是该范围的内部业务主键；`EVENT` 使用 Outbox 的内部行号。异常由数据库事实确认，接口不接受直接关闭或修改账本。待处理订单存在资金、库存或履约差异时暂停相关结算；关联账户差异同时暂停相应拨款和调账。恢复与告警见 [RECONCILIATION.md](RECONCILIATION.md)。
