@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"math"
+	"math/rand/v2"
 	"regexp"
 	"time"
 
@@ -69,28 +70,31 @@ func (r *HGRepository) hgReward(ctx context.Context, fact HGRewardFact, zone *ti
 		select {
 		case <-ctx.Done():
 			return model.HGRewardResult{}, ctx.Err()
-		case <-time.After(time.Duration(attempt+1) * 15 * time.Millisecond):
+		case <-time.After(time.Duration((attempt+1)*15+rand.IntN(15)) * time.Millisecond):
 		}
 	}
 }
 
 func (r *HGRepository) hgRewardOnce(ctx context.Context, fact HGRewardFact, zone *time.Location, checkIn bool) (model.HGRewardResult, error) {
 	var result model.HGRewardResult
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	err := r.hgWithUserTx(ctx, fact.UserID, func(tx *sql.Tx, canonical string) error {
+		fact.UserID = canonical
+		var err error
+		result, err = r.hgRewardInTx(ctx, tx, fact, zone, checkIn)
+		return err
+	})
 	if err != nil {
-		return result, err
+		return model.HGRewardResult{}, err
 	}
-	defer tx.Rollback()
+	return result, nil
+}
 
-	// 固定先锁用户。创建档案、并行签到和同用户其他成长事件共享此锁序。
-	if err := tx.QueryRowContext(ctx, q.HGMembershipUserLockSQL, fact.UserID).Scan(&fact.UserID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return result, errors.Join(HGErrUserNotFound, err)
-		}
-		return result, err
-	}
+func (r *HGRepository) hgRewardInTx(ctx context.Context, tx *sql.Tx, fact HGRewardFact, zone *time.Location, checkIn bool) (model.HGRewardResult, error) {
+	var result model.HGRewardResult
 	if checkIn {
-		if err := tx.QueryRowContext(ctx, q.HGMembershipNowSQL).Scan(&fact.OccurredAt); err != nil {
+		var err error
+		fact.OccurredAt, err = r.clock(ctx, tx)
+		if err != nil {
 			return result, err
 		}
 		fact.SourceID = fact.OccurredAt.In(zone).Format(time.DateOnly)
@@ -105,7 +109,7 @@ func (r *HGRepository) hgRewardOnce(ctx context.Context, fact HGRewardFact, zone
 		return result, err
 	}
 
-	fact.OccurredAt = fact.OccurredAt.UTC().Truncate(time.Millisecond)
+	fact.OccurredAt = model.HGPersistedTime(fact.OccurredAt)
 	result.Day = fact.OccurredAt.In(zone).Format(time.DateOnly)
 	rule, err := hgRule(ctx, tx, fact.RuleCode, fact.OccurredAt)
 	if err != nil {
@@ -128,9 +132,6 @@ func (r *HGRepository) hgRewardOnce(ctx context.Context, fact HGRewardFact, zone
 		}
 		// 每日签到流水保持该签到日的原事实，周期奖励单独通过 Streak 字段返回。
 		result.LedgerID, result.Delta = dailyLedgerID, dailyDelta
-	}
-	if err := tx.Commit(); err != nil {
-		return model.HGRewardResult{}, err
 	}
 	return result, nil
 }

@@ -7,7 +7,7 @@
 | 阶段 | 直接依赖 | 状态 | 验收要点 |
 | --- | --- | --- | --- |
 | P00 | 无 | DONE | G00 PASS，仓库、基线、差异与隔离环境已核验 |
-| P01 | G00 | TODO | 兼容增量、配置、范围和版本、回填 |
+| P01 | G00 | DONE | G01 PASS，迁移、索引、配置、契约与隔离回填已验收 |
 | P02 | G01 | TODO | 成长事务、授权及撤销、版本与游标 |
 | P03 | G02 | TODO | 权威源事件、日切、重复与错序 |
 | P04 | G01 | TODO | 固定授权段、单未决预约、升级与退款 |
@@ -65,3 +65,43 @@ G00 PASS。对照两仓源码、基线日志与任务 DAG 完成复核。两个�
 | 视频观看、实名及审核事实 | BLOCKED 于对应任务。服务端有效播放、真实实名或独立审核事实可用后接入，浏览器提交的时长、证件或审核标记不能替代。已有点赞、注册和隔离订单继续复用。 |
 | 平台券 owner | 现有沙箱券与正式商城互斥。P05 需定义 owner 幂等端口和真实隔离发放，生产保持关闭，不能从沙箱表宣布可发平台券。 |
 | 生产容量、预发布和生产发布 | NOT_VERIFIED。当前单机隔离验收，有多节点资源和发布授权后按 P09–P11 测量与审批。 |
+
+## P01 数据与配置基础
+
+已重新核对 Tech Spec §1–15 与任务书 §0–17。两仓基线复核为 Go `7dfd186`、React `304cb0b`。工程记忆规则独立提交 `3b047af`。P01 依赖 G00。两套独占实例中的迁移、配置、回填和现有交易回归均已验收。
+
+| ID | 依赖 | 状态 | 改动与验证 |
+| --- | --- | --- | --- |
+| MLC-0101 | G00 | DONE | `model/hg_values.go`、`repository/hg_transaction.go`。UTC 毫秒取整、上海跨年日界、EXP 上限与最小有符号扣减已验证。 |
+| MLC-0102 | 0101 | DONE | `000137` 与 `000142` 增量，旧授权键保留。历史 seq 和业务日期先为空，P02 按用户补齐后切换读取。 |
+| MLC-0103 | 0101 | DONE | `000138` 订阅、预约、覆盖层、退款事实及履约快照。原聚合保留，历史授权段须依据已核实的交易事实恢复。 |
+| MLC-0104 | 0101 | DONE | `000139` 权益、配置、审计、异常及归档。收件箱按用户、消费者、事件三列去重，旧行默认 `membership_growth`。 |
+| MLC-0105 | 0102–0104 | DONE | 核对配置版本与生效窗口，已查到 6 个套餐、12 条规则与 36 条权益绑定。 |
+| MLC-0106 | 0102–0104 | DONE | `repository/hg_shard.go`、`hg_transaction.go`，单库 1024 虚拟分片，FNV-1a 32 位 UTF-8，路由版本 1。 |
+| MLC-0107 | 0101、0106 | DONE | 错误码模块 24 和 `000140`，沿用原业务信封，成功状态在数据字段中表达。 |
+| MLC-0108 | 0102、0106 | DONE | `cmd/hg_config_check`、`repository/hg_backfill.go`、`hg_membership_backfill_queries.go`。首次冻结用户主键上界，1–100 行一批，进度和初始化同事务。 |
+
+### P01 初次验证
+
+- MySQL 8.4.0，两个独占 Unix socket，UTC，禁用 TCP。空库执行 `migrate up 136` 退出 0。带历史流水的库执行 `migrate up 4` 到 `140 dirty=false`，退出 0。
+- `MLC_MEMBERSHIP_SCHEMA_TEST_SOCKET=<空库实例> go test -tags production ./migrations -run TestHGMembership -v -count=1` 退出 0，3 个顶层用例通过。订阅及权益覆盖旧写入、重复 seed、业务唯一键、跨用户引用、down 保护及重升。收件箱新增同事件不同消费者和同消费者重复测试。
+- `MLC_MEMBERSHIP_TEST_SOCKET=<升级库实例> go test -tags production -race ./internal/modules/membership/... -run 'TestHGMembership(ShardGolden|ProfileBackfillMySQL|UserTransactionMySQL|ExperienceBounds|TimeAndDigest)$' -count=1 -v` 退出 0，5 个用例通过。回填 EXPLAIN 分批读取为 `PRIMARY`、估计 3 行，插入源查询为 `PRIMARY` 范围、估计 5 行，配置单行常量查找。此处为小样本计划。
+- `000138` 的 ALTER 涉及旧表约束及列类型，`000139` 更换收件箱聚簇主键，`000142` 在线建二级索引。部署前需检查元数据锁、复制延迟、磁盘空间和触发器权限。先迁移再部署新版，开启其他消费者前完成旧应用切换。启用新事实后保留扩展，回退应用版本。
+
+### P01 复审与门禁结果
+
+| 环境及命令 | 结果 |
+| --- | --- |
+| MySQL 8.4.0 空库实例 `migrate up 136`，随后 `migrate up` | 退出 0，`142 dirty=false`。 |
+| MySQL 8.4.0 升级库 `migrate down 6`、权威记录核对、`migrate up` | 退出 0，`142 → 136 → 142` 均干净。46 条既有成长流水累计 560 EXP，14 份档案累计 560 EXP，46 条 Inbox 记录保留。 |
+| 设独占 SQL socket，`go test -race -tags production ./migrations -run '^TestHGMembership' -v -count=1` | 退出 0，4 个顶层用例，真实 schema 核对 27 个主键、唯一键和索引。 |
+| 设独占 SQL socket，`go test -race -tags production ./internal/modules/membership/... -count=1 -v` | 退出 0，28 个顶层用例。覆盖 12 条历史规则、4 个已接来源、配置非法公式/区间/门槛、跨消费入口、回填数据写入后回滚及重试、并行注册、100 次签到和事件重放、原订单退款。 |
+| 隔离 Unix socket MySQL 与独占 Redis，`go test -race -tags production ./internal/modules/commerce -run '^TestHGSimMembership(OrderGrowth\|Subscription)MySQL$' -count=1 -v` | 退出 0，2 个旧链路回归通过。旧夹具改为直接使用已核验的 Unix socket，避免 TCP 连接与服务隔离校验矛盾。支付使用隔离模拟资金。 |
+| `go test -race -tags production ./cmd/hg_config_check ./cmd/hg_error_catalog ./internal/response/... ./internal/events/membership ./internal/pkg/middleware ./internal/pkg/hg_router ./internal/pkg/config ./internal/consumer/membership -count=1` | 退出 0。覆盖两种响应信封、整数边界、幂等头、合同载荷和错误目录历史兼容。Kafka 实际恢复仍按后续阶段验证。 |
+| `go vet -tags production` 定向检查、`go build -tags production .` 输出到隔离目录、`git diff --check` | 退出 0。定向 `golint` 有既有 MixedCaps 包名及 HG 错误标识规范差异，沿用工程约定。 |
+
+复审修复了 Inbox 查询跨消费者、已过期规则回退旧奖励、历史规则误按新发布校验、旧数据回退缺列以及回填中断取证不足。旧规则/等级发布状态记为 `legacy`，仅保存已知生效时间及摘要。套餐版本保留旧获批运行快照，新增 35 分/日策略和权益保持草稿。
+
+物理表映射：成长档案、规则、日计数和流水沿用 `000133` 系列；永久授权、撤销、签到和断点新增于 `000137`。套餐、报价、预约、授权和履约由 `000138` 与原商城订单项关联。`000139` 保存权益发放和使用、IAM 审批引用、审计、工单与归档；原 `outbox_event` 继续负责投递。`000141` 保留发布元数据，`000142` 添加用户序号和队列索引。P02 在用户锁内完成新事实写入，历史游标兼容策略仍需当阶段验收。接入和字段契约见 [P01 合同](p01-contract.md)。
+
+G01 PASS。进入 P02。

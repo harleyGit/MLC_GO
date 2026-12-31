@@ -2,6 +2,7 @@ package commerce
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
@@ -14,26 +15,44 @@ import (
 	"MLC_GO/internal/modules/trade"
 	q "MLC_GO/internal/pkg/mysql/queries"
 	util "MLC_GO/internal/pkg/utils"
+	"github.com/go-sql-driver/mysql"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/semaphore"
 )
 
-func TestHGSimMembershipSubscriptionMySQL(t *testing.T) {
-	if os.Getenv("MLC_MEMBERSHIP_TEST_SOCKET") == "" || os.Getenv("MLC_TRADE_SIMULATION_ID") != "mlc-membership-p04-isolated" {
+// hgSimMembershipTestDB 直接连接显式指定的独占 Unix socket，避免先连 TCP 再校验已禁用 TCP。
+func hgSimMembershipTestDB(t *testing.T) (*sql.DB, context.Context) {
+	t.Helper()
+	if os.Getenv("MLC_COMMERCE_INTEGRATION") != "1" || os.Getenv("MLC_MEMBERSHIP_TEST_SOCKET") == "" ||
+		os.Getenv("MLC_TRADE_SIMULATION_ID") != "mlc-membership-p04-isolated" {
 		t.Skip("需要独立会员交易环境")
 	}
-	db, ctx := hgSimTestDB(t, 136)
+	if os.Getenv("SERVER_ENV") != "debug" || os.Getenv("MLC_COMMERCE_TEST_REDIS_ADDR") != "127.0.0.1:49197" {
+		t.Fatal("只允许隔离 debug 进程和独占 Redis")
+	}
 	socket, err := filepath.EvalSymlinks(os.Getenv("MLC_MEMBERSHIP_TEST_SOCKET"))
 	if err != nil || filepath.Base(socket) != "m.sock" || !strings.HasPrefix(filepath.Base(filepath.Dir(socket)), "mlc-membership.") {
 		t.Fatal("需要专用 MySQL socket")
 	}
+	dsn := mysql.Config{User: "root", Net: "unix", Addr: socket, DBName: "HG_MLC_DB", ParseTime: true, Loc: time.UTC}
+	db, err := sql.Open("mysql", dsn.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(12)
+	db.SetMaxIdleConns(12)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	t.Cleanup(cancel)
 	var isolated bool
 	if err := db.QueryRowContext(ctx, q.HGMembershipFixtureIsolatedSQL, filepath.Join(filepath.Dir(socket), "mysql")+"/").Scan(&isolated); err != nil || !isolated {
 		t.Fatal("未确认专用数据库", err)
 	}
-	if os.Getenv("MLC_COMMERCE_TEST_REDIS_ADDR") != "127.0.0.1:49197" {
-		t.Fatal("需要独占 Redis")
-	}
+	return db, ctx
+}
+
+func TestHGSimMembershipSubscriptionMySQL(t *testing.T) {
+	db, ctx := hgSimMembershipTestDB(t)
 	store := hgSimTestStore(t, db, ctx)
 	if err := store.HGConfigureMembershipGrowth(true, "mlc-membership-p04"); err != nil {
 		t.Fatal(err)

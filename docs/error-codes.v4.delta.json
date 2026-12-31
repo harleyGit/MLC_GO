@@ -1,0 +1,100 @@
+[
+  {
+    "code": 2400001,
+    "error_key": "MEMBERSHIP_INVALID_ARGUMENT",
+    "message": "会员请求参数无效",
+    "http_status": 400,
+    "retryable": false
+  },
+  {
+    "code": 2400002,
+    "error_key": "MEMBERSHIP_IDEMPOTENCY_CONFLICT",
+    "message": "幂等键对应的会员请求内容不同",
+    "http_status": 409,
+    "retryable": false
+  },
+  {
+    "code": 2400003,
+    "error_key": "MEMBERSHIP_VERSION_CONFLICT",
+    "message": "会员状态已变化，请刷新后再操作",
+    "http_status": 409,
+    "retryable": false
+  },
+  {
+    "code": 2400004,
+    "error_key": "MEMBERSHIP_TEMPORARILY_UNAVAILABLE",
+    "message": "会员服务暂时不可用，请稍后再试",
+    "http_status": 503,
+    "retryable": true
+  },
+  {
+    "code": 2400005,
+    "error_key": "MEMBERSHIP_PERMISSION_DENIED",
+    "message": "无权执行此会员操作",
+    "http_status": 403,
+    "retryable": false
+  },
+  {
+    "code": 2400006,
+    "error_key": "MEMBERSHIP_RATE_LIMITED",
+    "message": "会员请求过于频繁，请稍后再试",
+    "http_status": 429,
+    "retryable": true
+  },
+  {
+    "code": 2401001,
+    "error_key": "MEMBERSHIP_RULE_LIMIT",
+    "message": "已达到成长任务奖励上限",
+    "http_status": 409,
+    "retryable": false
+  },
+  {
+    "code": 2402001,
+    "error_key": "MEMBERSHIP_QUOTE_EXPIRED",
+    "message": "会员报价已过期，请重新确认",
+    "http_status": 409,
+    "retryable": false
+  },
+  {
+    "code": 2402002,
+    "error_key": "MEMBERSHIP_PRICE_CHANGED",
+    "message": "会员价格已变化，请核对最新报价",
+    "http_status": 409,
+    "retryable": false
+  },
+  {
+    "code": 2402003,
+    "error_key": "MEMBERSHIP_PURCHASE_IN_PROGRESS",
+    "message": "已有会员订单正在处理，请查看订单状态",
+    "http_status": 409,
+    "retryable": false
+  },
+  {
+    "code": 2402004,
+    "error_key": "MEMBERSHIP_UPGRADE_NOT_ELIGIBLE",
+    "message": "当前会员状态不符合升级条件",
+    "http_status": 409,
+    "retryable": false
+  },
+  {
+    "code": 2402005,
+    "error_key": "MEMBERSHIP_PLAN_DISABLED",
+    "message": "该会员套餐已停用，请重新选择",
+    "http_status": 409,
+    "retryable": false
+  },
+  {
+    "code": 2403001,
+    "error_key": "MEMBERSHIP_BENEFIT_NOT_ELIGIBLE",
+    "message": "当前不符合该会员权益的使用条件",
+    "http_status": 403,
+    "retryable": false
+  },
+  {
+    "code": 2403002,
+    "error_key": "MEMBERSHIP_BENEFIT_EXHAUSTED",
+    "message": "该会员权益已用完",
+    "http_status": 409,
+    "retryable": false
+  }
+]

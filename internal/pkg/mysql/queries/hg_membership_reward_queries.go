@@ -16,9 +16,9 @@ const (
 	HGMembershipProfileAdvanceSQL = `UPDATE membership_user_profiles
 		SET experience=?,level=?,level_config_version=?,version=version+1,updated_at=UTC_TIMESTAMP(3)
 		WHERE user_id=? AND version=?`
-	// HGMembershipInboxReadSQL 和 HGMembershipInboxInsertSQL 以用户和可信事件 ID 为主键去重。
-	HGMembershipInboxReadSQL   = `SELECT grant_key FROM membership_event_inbox WHERE user_id=? AND event_id=?`
-	HGMembershipInboxInsertSQL = `INSERT INTO membership_event_inbox(user_id,event_id,grant_key,created_at) VALUES (?,?,?,UTC_TIMESTAMP(3))`
+	// HGMembershipInboxReadSQL 和 HGMembershipInboxInsertSQL 按用户、消费入口和事件 ID 去重。
+	HGMembershipInboxReadSQL   = `SELECT grant_key FROM membership_event_inbox WHERE user_id=? AND consumer_name='membership_growth' AND event_id=?`
+	HGMembershipInboxInsertSQL = `INSERT INTO membership_event_inbox(user_id,consumer_name,event_id,grant_key,created_at) VALUES (?,'membership_growth',?,?,UTC_TIMESTAMP(3))`
 	// HGMembershipRewardReadSQL 按业务唯一键补读，独立于 Kafka 的事件 ID。
 	HGMembershipRewardReadSQL = `SELECT ledger_id,delta FROM membership_exp_ledgers WHERE user_id=? AND grant_key=?`
 	// HGMembershipRewardInsertSQL 写入不可变奖励凭证；失败时与档案、日计数及 Outbox 都回滚。

@@ -207,7 +207,8 @@ var corsAllowedHeaders = []string{
 	"Accept",
 	"Authorization",
 	"Content-Type",
-	"Range", // 私有 IM 媒体采用逐次鉴权的单段字节读取；Origin 仍由既有白名单校验。
+	"Idempotency-Key", // 会员写请求的幂等键，仍须通过原有来源、签名和身份校验。
+	"Range",           // 私有 IM 媒体采用逐次鉴权的单段字节读取；Origin 仍由既有白名单校验。
 	"X-API-Version",
 	"X-Client-Type",
 	"X-Client-Version",

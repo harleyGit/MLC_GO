@@ -38,6 +38,8 @@ func main() {
 	hgSpecAfterProduct := flag.String("spec-after-product", "", "回填续跑：已处理的最后一个商品 ID")
 	hgSpecAfterVersion := flag.Uint64("spec-after-version", 0, "回填续跑：该商品已处理的最后一个内容版本")
 	hgSpecBatch := flag.Int("spec-batch", 20, "每次回填最多扫描的商品版本数，1–100")
+	hgBackfillMembership := flag.Bool("backfill-membership-profiles", false, "在本机 debug 库回填一批历史用户初始成长档案")
+	hgMembershipBatch := flag.Int("membership-batch", 50, "每次会员档案回填最多扫描的账号数，1–100")
 
 	// flag.Parse() 和 flag.String() 属于 Go 标准库 flag 包，主要作用是：解析命令行参数，让 Go 程序启动时可以通过命令行传入配置
 	flag.Parse()
@@ -55,6 +57,15 @@ func main() {
 	mysqlConfig, err := ConfigPackage.GetMySQLConfig()
 	if err != nil {
 		exitWithError(err)
+	}
+	if *hgBackfillMembership {
+		if *env != "debug" || *migrationsDir != "" || *check != "" || *hgBackfillSpecs {
+			exitWithError(fmt.Errorf("会员档案回填须单独指定本机 debug，不与迁移、检查或规格回填混用"))
+		}
+		if err := hgBackfillMembershipProfiles(mysqlConfig, *hgMembershipBatch); err != nil {
+			exitWithError(err)
+		}
+		return
 	}
 	if *hgBackfillSpecs {
 		if *migrationsDir != "" || *check != "" {

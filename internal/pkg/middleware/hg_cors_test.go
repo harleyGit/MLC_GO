@@ -18,7 +18,7 @@ func TestCORSMiddlewareAllowsConfiguredOriginAndSignedHeaders(t *testing.T) {
 	req := httptest.NewRequest(http.MethodOptions, "/api/v1/ops/bilibili/tags", nil)
 	req.Header.Set("Origin", "https://ops.example.com")
 	req.Header.Set("Access-Control-Request-Method", http.MethodPost)
-	req.Header.Set("Access-Control-Request-Headers", "content-type, authorization, x-device-id, x-client-type, x-client-version, x-api-version, x-language, x-request-id, x-timestamp, x-signature, range")
+	req.Header.Set("Access-Control-Request-Headers", "content-type, authorization, x-device-id, x-client-type, x-client-version, x-api-version, x-language, x-request-id, x-timestamp, x-signature, range, idempotency-key")
 	rec := httptest.NewRecorder()
 
 	handler.ServeHTTP(rec, req)
@@ -35,7 +35,7 @@ func TestCORSMiddlewareAllowsConfiguredOriginAndSignedHeaders(t *testing.T) {
 	if !headerContainsToken(rec.Header().Values("Vary"), "Origin") {
 		t.Fatalf("Vary = %q, want Origin", rec.Header().Values("Vary"))
 	}
-	for _, header := range []string{"X-Device-ID", "X-Client-Type", "X-Client-Version", "X-API-Version", "X-Language", "X-Request-ID", "X-Timestamp", "X-Signature", "Range"} {
+	for _, header := range []string{"X-Device-ID", "X-Client-Type", "X-Client-Version", "X-API-Version", "X-Language", "X-Request-ID", "X-Timestamp", "X-Signature", "Range", "Idempotency-Key"} {
 		if !headerContainsToken(rec.Header().Values("Access-Control-Allow-Headers"), header) {
 			t.Fatalf("Access-Control-Allow-Headers = %q, missing %s", rec.Header().Values("Access-Control-Allow-Headers"), header)
 		}

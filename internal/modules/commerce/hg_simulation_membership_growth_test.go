@@ -35,15 +35,8 @@ func TestHGSimMembershipOrderGrowthMySQL(t *testing.T) {
 	if testing.Short() {
 		t.Skip("隔离会员订单集成验收")
 	}
-	if os.Getenv("MLC_COMMERCE_TEST_CONFIG_DIR") == "" || os.Getenv("MLC_COMMERCE_INTEGRATION") != "1" ||
-		os.Getenv("MLC_MEMBERSHIP_TEST_SOCKET") == "" ||
-		os.Getenv("MLC_TRADE_SIMULATION_ID") != "mlc-membership-p04-isolated" {
-		t.Skip("未指定专用会员订单隔离环境")
-	}
+	db, ctx := hgSimMembershipTestDB(t)
 	t.Setenv("MLC_MEMBERSHIP_ENABLED", "true")
-	db, initial := hgSimTestDB(t, 135)
-	ctx, stop := context.WithTimeout(initial, 120*time.Second)
-	defer stop()
 	store := hgSimTestStore(t, db, ctx)
 	if err := store.HGConfigureSimLogisticsKey("6363636363636363636363636363636363636363636363636363636363636363"); err != nil {
 		t.Fatal(err)

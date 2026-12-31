@@ -22,11 +22,12 @@ type hgGrowthReader interface {
 type HGRepository struct {
 	db     *sql.DB            // 应用持有的连接池，仓储不负责关闭。
 	outbox *outbox.Repository // 与成长事务同库的领域事件发件箱。
+	clock  hgClock            // 事务内可信时钟，默认读取数据库 UTC 毫秒。
 }
 
 // HGNewRepository 装配成长仓储和同库 Outbox，topic 为空时沿用领域事件默认主题。
 func HGNewRepository(db *sql.DB, topic string) *HGRepository {
-	return &HGRepository{db: db, outbox: outbox.NewRepository(db, topic)}
+	return &HGRepository{db: db, outbox: outbox.NewRepository(db, topic), clock: hgDatabaseClock}
 }
 
 // HGLevels 返回当前完整等级配置，缺行及错误排序作为配置失效处理。

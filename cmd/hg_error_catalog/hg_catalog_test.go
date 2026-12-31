@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -16,6 +18,7 @@ func TestHGPublishedCatalogMatchesGo(t *testing.T) {
 		{"../../docs/error-codes.v1.json", "../../migrations/000090_error_code_catalog.up.sql"},
 		{"../../docs/error-codes.v2.delta.json", "../../migrations/000111_commerce_error_codes.up.sql"},
 		{"../../docs/error-codes.v3.delta.json", "../../migrations/000121_trade_simulation_error_codes.up.sql"},
+		{"../../docs/error-codes.v4.delta.json", "../../migrations/000140_membership_error_codes.up.sql"},
 	} {
 		hgFrozen, err := os.ReadFile(hgRelease[0])
 		if err != nil {
@@ -43,5 +46,39 @@ func TestHGPublishedCatalogMatchesGo(t *testing.T) {
 	slices.SortFunc(hgPublished, func(a, b hgerrors.Definition) int { return cmp.Compare(a.Code, b.Code) })
 	if !slices.Equal(hgPublished, hgerrors.HGDefinitions()) {
 		t.Fatal("当前 Go 字典与已发布基线及增量字典不一致")
+	}
+}
+
+func TestHGMembershipCatalogRollback(t *testing.T) {
+	hgDown, err := os.ReadFile("../../migrations/000140_membership_error_codes.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hgDelta, err := os.ReadFile("../../docs/error-codes.v4.delta.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hgDefinitions []hgerrors.Definition
+	if err := json.Unmarshal(hgDelta, &hgDefinitions); err != nil {
+		t.Fatal(err)
+	}
+	var hgCodes []string
+	for _, hgDefinition := range hgDefinitions {
+		if hgDefinition.Code.HGModule() != "MEMBERSHIP" {
+			t.Fatalf("v4 包含非会员错误：%s", hgDefinition.Key)
+		}
+		switch hgDefinition.Key {
+		case "MEMBERSHIP_ALREADY_CHECKED_IN", "MEMBERSHIP_FULFILLMENT_PENDING":
+			t.Fatalf("成功状态不能注册为错误：%s", hgDefinition.Key)
+		}
+		hgCodes = append(hgCodes, strconv.Itoa(int(hgDefinition.Code)))
+	}
+	if len(hgCodes) != 14 {
+		t.Fatalf("会员失败定义数量错误：%d", len(hgCodes))
+	}
+	_, hgSQL, _ := strings.Cut(string(hgDown), "\n")
+	hgExpected := "DELETE FROM hg_error_code_catalog WHERE code IN (" + strings.Join(hgCodes, ",") + ");"
+	if strings.Join(strings.Fields(hgSQL), "") != strings.ReplaceAll(hgExpected, " ", "") {
+		t.Fatal("会员字典回退必须仅删除 v4 新增编号")
 	}
 }
