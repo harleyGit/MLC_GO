@@ -4,6 +4,11 @@
 
 MLC_GO 是 MLC 后端，提供业务/运维 API、事件消费和数据投影。本文件记录始终适用的项目事实与硬约束；通用方法按任务读取 `~/HGFiles/GitHub/AITools/Skills/mlc-engineering/go/SKILL.md` 及其 common 引用，不强制加载全部技能。中文交付，标识符与路径保留原样；交付与提交遵循 `~/HGFiles/GitHub/AITools/Skills/dev_general_skill/SKILL.md`。
 
+## 跨会话记忆
+
+- 在 OpenCode 中，每次开始新任务（含子任务）先通过 `functions.execute` 搜索 `magpie-memory__memory_search`，按返回的签名调用 `tools.magpie["magpie-memory__memory_search"]({scope: "all", limit: 10})`。在向用户询问可能已说明的信息前，按关键词再查一次。只使用与当前请求相关的记忆，当前指令和本工程规则优先。
+- 查询成功但无匹配时继续执行。工具不可用或调用失败时说明具体原因，依据当前上下文继续。用户明确要求记住的长期偏好通过 `memory_save` 保存，项目约定写入工程文档。禁止把凭据、源码或临时任务进度写入记忆。
+
 ## 版本与关键依赖
 
 - module `MLC_GO`，`go.mod` 声明 Go `1.24.1`，Docker 构建镜像 `golang:1.26.4`；两者不擅自统一，也不据此推断部署版本。
